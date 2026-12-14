@@ -54,11 +54,12 @@ check_recipes() {
 
 [ -n "$JDK_FOUND" ] && [ -n "$SDK_FOUND" ] || { echo "Missing tools: run tools/doctor.sh"; exit 1; }
 
-if ./gradlew -q :app:testDebugUnitTest 2>/dev/null; then
+if ./gradlew -q :app:testDebugUnitTest; then
   pass "unit tests and launcher.json"
 else
   problem "unit tests or launcher.json. Details: app/build/reports/tests/testDebugUnitTest/index.html"
   config_problems | sed 's/^/        /'
+  test_failures | sed 's/^/        /'
 fi
 if ./gradlew -q :app:assembleDebug; then
   pass "the app builds"
