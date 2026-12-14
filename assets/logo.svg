@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="16 16 76 76" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060B16"/>
+      <stop offset="52%" stop-color="#0B1A34"/>
+      <stop offset="100%" stop-color="#102E56"/>
+    </linearGradient>
+    <radialGradient id="auroraGlow" cx="53%" cy="56%" r="55%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="62%" stop-color="#6366F1" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#060B16" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vWaveGrad" x1="26" y1="36" x2="83" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="46%" stop-color="#E0F2FE"/>
+      <stop offset="78%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="underWaveGrad" x1="46" y1="80" x2="81" y2="45" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.60"/>
+    </linearGradient>
+    <linearGradient id="tileLaunchGrad" x1="53" y1="26" x2="62" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16.8" y="16.8" width="74.4" height="74.4" rx="20.5" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="0.75"/>
+  <rect x="16.8" y="16.8" width="74.4" height="74.4" rx="20.5" fill="url(#auroraGlow)"/>
+
+  <path d="M 45.00,28.40 L 48.00,28.40 A 2.20,2.20 0 0 1 50.20,30.60 L 50.20,33.60 A 2.20,2.20 0 0 1 48.00,35.80 L 45.00,35.80 A 2.20,2.20 0 0 1 42.80,33.60 L 42.80,30.60 A 2.20,2.20 0 0 1 45.00,28.40 Z" fill="#E6F4FF" fill-opacity="0.88"/>
+  <path d="M 45.00,38.20 L 48.00,38.20 A 2.20,2.20 0 0 1 50.20,40.40 L 50.20,43.40 A 2.20,2.20 0 0 1 48.00,45.60 L 45.00,45.60 A 2.20,2.20 0 0 1 42.80,43.40 L 42.80,40.40 A 2.20,2.20 0 0 1 45.00,38.20 Z" fill="#7DD3FC" fill-opacity="0.54"/>
+  <path d="M 54.80,38.20 L 57.80,38.20 A 2.20,2.20 0 0 1 60.00,40.40 L 60.00,43.40 A 2.20,2.20 0 0 1 57.80,45.60 L 54.80,45.60 A 2.20,2.20 0 0 1 52.60,43.40 L 52.60,40.40 A 2.20,2.20 0 0 1 54.80,38.20 Z" fill="#E6F4FF" fill-opacity="0.88"/>
+  <path d="M 60.10,27.00 L 60.44,27.12 L 60.76,27.28 L 61.05,27.50 L 61.30,27.76 L 61.51,28.05 L 61.67,28.37 L 61.78,28.72 L 61.83,29.07 L 61.83,29.44 L 61.77,29.79 L 61.00,32.90 L 60.88,33.24 L 60.72,33.56 L 60.50,33.85 L 60.24,34.10 L 59.95,34.31 L 59.63,34.47 L 59.28,34.58 L 58.93,34.63 L 58.56,34.63 L 58.21,34.57 L 55.10,33.80 L 54.76,33.68 L 54.44,33.52 L 54.15,33.30 L 53.90,33.04 L 53.69,32.75 L 53.53,32.43 L 53.42,32.08 L 53.37,31.73 L 53.37,31.36 L 53.43,31.01 L 54.20,27.90 L 54.32,27.56 L 54.48,27.24 L 54.70,26.95 L 54.96,26.70 L 55.25,26.49 L 55.57,26.33 L 55.92,26.22 L 56.27,26.17 L 56.64,26.17 L 56.99,26.23 Z" fill="url(#tileLaunchGrad)"/>
+
+  <path d="M 46.40,78.60 C 53.60,81.20 60.60,76.80 66.20,66.80 C 70.80,58.60 75.40,49.40 81.20,45.20 C 78.80,51.20 74.20,60.40 69.40,68.80 C 62.80,80.20 54.20,83.40 46.40,78.60 Z" fill="url(#underWaveGrad)"/>
+  <path d="M 25.80,37.20 C 28.20,34.40 32.80,35.00 36.00,40.60 C 40.40,48.30 47.80,63.40 51.60,63.40 C 56.20,63.40 64.40,39.20 71.60,33.40 C 76.20,29.70 81.20,31.20 82.80,35.80 C 80.00,35.40 76.80,37.40 73.60,43.20 C 68.00,53.30 59.20,76.60 51.60,76.60 C 44.20,76.60 35.80,55.60 30.20,45.20 C 28.00,41.10 26.60,38.80 25.80,37.20 Z" fill="url(#vWaveGrad)"/>
+</svg>

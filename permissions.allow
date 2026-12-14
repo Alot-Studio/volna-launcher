@@ -1,0 +1,25 @@
+# Every permission the app may have, one per line. tools/check.sh fails on anything else.
+# Adding one is the user's decision: AGENTS.md says to ask first and explain why.
+
+# Private apps: asking for the fingerprint, face or screen lock. Gives no access to anything by itself.
+android.permission.USE_BIOMETRIC
+# Android's uninstall screen, which always asks first.
+android.permission.REQUEST_DELETE_PACKAGES
+# Dedicated low-latency hardware haptics via VibratorManager / Vibrator.
+android.permission.VIBRATE
+# Normal permission allowing swipe-down on home screen to expand the Android notification shade.
+android.permission.EXPAND_STATUS_BAR
+# Optional runtime permission: used only if granted to resolve a phone number to a local contact name/avatar.
+android.permission.READ_CONTACTS
+# User-approved runtime permission: up-to-40s microphone recording for on-device GigaAM speech transcription in Search.
+android.permission.RECORD_AUDIO
+# User-approved permission: direct in-launcher download of the public GigaAM-v3-e2e INT8 speech model.
+android.permission.INTERNET
+# AppWidgetHost deck and per-app pop-up widgets (bound via system consent intent).
+android.permission.BIND_APPWIDGET
+# Service permission for inline notifications, snooze, and active MediaSession tracking.
+android.permission.BIND_NOTIFICATION_LISTENER_SERVICE
+# Service permission for optional double-tap screen lock and OEM shade fallback.
+android.permission.BIND_ACCESSIBILITY_SERVICE
+# Added by AndroidX for private broadcast receivers: gives no access to anything.
+studio.alot.volna.launcher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION

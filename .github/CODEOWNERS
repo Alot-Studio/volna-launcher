@@ -1,0 +1,10 @@
+# Maintainer review paths for Alot-Studio/volna-launcher
+/AGENTS.md             @Alot-Studio
+/CLAUDE.md             @Alot-Studio
+/build.sh              @Alot-Studio
+/tools/                @Alot-Studio
+/recipes/              @Alot-Studio
+/permissions.allow     @Alot-Studio
+/.github/              @Alot-Studio
+/gradle/               @Alot-Studio
+/app/build.gradle.kts  @Alot-Studio

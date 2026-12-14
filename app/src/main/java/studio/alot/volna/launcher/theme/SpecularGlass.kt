@@ -1,0 +1,359 @@
+package studio.alot.volna.launcher.theme
+
+import android.graphics.Bitmap
+import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import studio.alot.volna.launcher.core.LocalNightDimmerActive
+import studio.alot.volna.launcher.core.LocalSpecularTiltAngle
+import kotlin.math.cos
+import kotlin.math.sin
+
+val LocalIsDarkTheme = staticCompositionLocalOf { true }
+
+val DarkObsidianSurface = Color(0xFF090B10)
+val LightPearlSurface = Color(0xFFF4F7FC)
+val ObsidianElevated = Color(0xFF10141D)
+val WarmAlabasterText = Color(0xFFE8DFD1)
+val CrispSnowText = Color(0xFFF5F7FA)
+val DeepInkText = Color(0xFF0F172A)
+
+@get:Composable
+val ObsidianSurface: Color
+    get() = if (LocalIsDarkTheme.current) DarkObsidianSurface else LightPearlSurface
+
+@get:Composable
+val MutedFrostText: Color
+    get() = if (LocalIsDarkTheme.current) Color(0xC2D5DCE6) else Color(0xCC334155)
+
+/**
+ * Primary foreground text color adapting automatically to System/Launcher Dark & Light themes,
+ * while respecting the Night Charging OLED Dimmer (23:00–07:00) in Dark mode.
+ */
+@Composable
+fun adaptivePrimaryTextColor(): Color {
+    return if (LocalIsDarkTheme.current) {
+        if (LocalNightDimmerActive.current) WarmAlabasterText else CrispSnowText
+    } else {
+        DeepInkText
+    }
+}
+
+/**
+ * Subtle halo/drop-shadow that keeps clock digits and app labels engraved and crisp over
+ * both dark obsidian auroras and bright pearlescent daylight auroras.
+ */
+@Composable
+fun adaptiveLabelShadow(): Shadow {
+    return if (LocalIsDarkTheme.current) {
+        Shadow(color = Color.Black.copy(alpha = 0.52f), offset = Offset(0f, 1.2f), blurRadius = 6f)
+    } else {
+        Shadow(color = Color.White.copy(alpha = 0.88f), offset = Offset(0f, 1.0f), blurRadius = 6f)
+    }
+}
+
+/**
+ * Jewel-like micro-pedestal around app icons so white icons pop cleanly against bright Light-mode
+ * dawn/daylight backgrounds and black/dark icons stand out crisply against Dark-mode midnight backgrounds.
+ */
+@Composable
+fun Modifier.adaptiveIconJewelFrame(
+    shape: Shape,
+    accentTint: Color = Color(0xFF8AB4F8),
+): Modifier {
+    val isDark = LocalIsDarkTheme.current
+    val pedestalFill = if (isDark) {
+        Color.White.copy(alpha = 0.045f)
+    } else {
+        Color.White.copy(alpha = 0.44f)
+    }
+    val rimBrush = if (isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.20f),
+                accentTint.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.06f),
+            ),
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.85f),
+                Color(0xFF0F172A).copy(alpha = 0.13f),
+                accentTint.copy(alpha = 0.20f),
+            ),
+        )
+    }
+    return this
+        .clip(shape)
+        .background(pedestalFill, shape)
+        .border(width = 0.85.dp, brush = rimBrush, shape = shape)
+}
+
+/**
+ * AGSL RuntimeShader (Android 13+ / API 33+) computing anisotropic gyro-reactive specular rim lighting
+ * across 1dp hairline borders, supporting both Dark Obsidian Glass and Light Pearl Quartz Glass.
+ */
+private const val SPECULAR_BORDER_AGSL = """
+    uniform float2 uResolution;
+    uniform float uAngle;
+    uniform half4 uAccent;
+    uniform half4 uBaseRim;
+    uniform half4 uPeakRim;
+
+    half4 main(float2 fragCoord) {
+        float2 uv = (fragCoord / max(uResolution, float2(1.0, 1.0))) * 2.0 - 1.0;
+        float2 dir = normalize(uv + float2(0.0001, 0.0001));
+        float2 lightDir = float2(cos(uAngle), sin(uAngle));
+        float primarySpec = pow(max(0.0, dot(dir, lightDir)), 4.0);
+        float rimBounce = pow(max(0.0, dot(dir, -lightDir)), 6.0) * 0.38;
+        half4 highlight = mix(uPeakRim, uAccent, 0.38);
+        float intensity = clamp(primarySpec + rimBounce, 0.0, 1.0);
+        return mix(uBaseRim, highlight, half(intensity));
+    }
+"""
+
+/**
+ * Adaptive Specular Glass surface:
+ * - Dark Theme: Deep translucent obsidian & frosted glass (`#090B10`) with luminous specular rim.
+ * - Light Theme: Frosted pearlescent quartz glass (`#FFFFFF` + delicate pastel sheen) with crisp jewel rim.
+ */
+@Composable
+fun Modifier.specularGlass(
+    shape: Shape,
+    accentTint: Color = Color(0xFF90CAF9),
+    fillAlpha: Float = 0.62f,
+    cornerRadiusDp: Dp = 22.dp,
+    borderWidth: Dp = 1.dp,
+): Modifier {
+    val tiltAngle = LocalSpecularTiltAngle.current
+    val isDark = LocalIsDarkTheme.current
+
+    val baseFill = if (isDark) {
+        Color(0xFF0A0E17).copy(alpha = (fillAlpha + 0.16f).coerceIn(0.64f, 0.92f))
+    } else {
+        Color.White.copy(alpha = (fillAlpha + 0.20f).coerceIn(0.74f, 0.95f))
+    }
+    val topSheen = if (isDark) {
+        Color.White.copy(alpha = 0.045f)
+    } else {
+        Color.White.copy(alpha = 0.42f)
+    }
+    val accentWash = accentTint.copy(alpha = if (isDark) 0.065f else 0.055f)
+    val secondaryWash = if (isDark) {
+        ObsidianElevated.copy(alpha = 0.32f)
+    } else {
+        LightPearlSurface.copy(alpha = 0.38f)
+    }
+
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        this
+            .clip(shape)
+            .background(baseFill, shape)
+            .background(
+                brush = Brush.linearGradient(
+                    colors = listOf(topSheen, accentWash, secondaryWash),
+                    start = Offset.Zero,
+                    end = Offset(520f, 560f),
+                ),
+                shape = shape,
+            )
+            .agslSpecularBorder(tiltAngle, accentTint, isDark, cornerRadiusDp, borderWidth)
+    } else {
+        val dx = cos(tiltAngle)
+        val dy = sin(tiltAngle)
+        val fallbackBrush = remember(tiltAngle, accentTint, isDark) {
+            val c1 = if (isDark) Color.White.copy(alpha = 0.44f) else Color.White.copy(alpha = 0.92f)
+            val c2 = accentTint.copy(alpha = 0.30f)
+            val c3 = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+            val c4 = if (isDark) Color.White.copy(alpha = 0.24f) else Color(0xFF0F172A).copy(alpha = 0.18f)
+            Brush.linearGradient(
+                colors = listOf(c1, c2, c3, c4),
+                start = Offset(200f - dx * 220f, 200f - dy * 220f),
+                end = Offset(200f + dx * 220f, 200f + dy * 220f),
+            )
+        }
+        this
+            .clip(shape)
+            .background(baseFill, shape)
+            .background(accentWash, shape)
+            .border(borderWidth, fallbackBrush, shape)
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun Modifier.agslSpecularBorder(
+    tiltAngle: Float,
+    accentTint: Color,
+    isDark: Boolean,
+    cornerRadiusDp: Dp,
+    borderWidth: Dp,
+): Modifier = drawWithCache {
+    val shader = RuntimeShader(SPECULAR_BORDER_AGSL)
+    shader.setFloatUniform("uResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+    shader.setFloatUniform("uAngle", tiltAngle)
+    shader.setFloatUniform(
+        "uAccent",
+        accentTint.red,
+        accentTint.green,
+        accentTint.blue,
+        if (isDark) 0.58f else 0.50f,
+    )
+    if (isDark) {
+        shader.setFloatUniform("uBaseRim", 1f, 1f, 1f, 0.12f)
+        shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.64f)
+    } else {
+        shader.setFloatUniform("uBaseRim", 0.06f, 0.09f, 0.16f, 0.13f)
+        shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.92f)
+    }
+    val brush = ShaderBrush(shader)
+    val strokePx = borderWidth.toPx()
+    val rPx = cornerRadiusDp.toPx()
+    onDrawWithContent {
+        drawContent()
+        drawRoundRect(
+            brush = brush,
+            cornerRadius = CornerRadius(rPx, rPx),
+            style = Stroke(width = strokePx),
+        )
+    }
+}
+
+/**
+ * Extracts a vivid, readable adaptive accent tint from album artwork or an app icon bitmap
+ * off the main thread without requiring external palette libraries.
+ */
+fun extractAdaptiveAccent(bitmap: Bitmap?, fallback: Color = Color(0xFF8AB4F8)): Color {
+    if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0 || bitmap.isRecycled) return fallback
+    var rSum = 0L
+    var gSum = 0L
+    var bSum = 0L
+    var weightSum = 0L
+    val stepX = (bitmap.width / 6).coerceAtLeast(1)
+    val stepY = (bitmap.height / 6).coerceAtLeast(1)
+    var x = stepX / 2
+    while (x < bitmap.width) {
+        var y = stepY / 2
+        while (y < bitmap.height) {
+            val px = bitmap.getPixel(x, y)
+            val a = (px ushr 24) and 0xFF
+            if (a > 96) {
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                val satWeight = (maxC - minC + 24).toLong()
+                rSum += r * satWeight
+                gSum += g * satWeight
+                bSum += b * satWeight
+                weightSum += satWeight
+            }
+            y += stepY
+        }
+        x += stepX
+    }
+    if (weightSum == 0L) return fallback
+    val avgRgb = (((rSum / weightSum).toInt() and 0xFF) shl 16) or
+        (((gSum / weightSum).toInt() and 0xFF) shl 8) or
+        ((bSum / weightSum).toInt() and 0xFF)
+    val readable = WallpaperAccent.readable(avgRgb, darkBackground = true)
+    return Color(0xFF000000 or readable.toLong())
+}
+
+/**
+ * Signature visual grammar for **Dynamic / Ephemeral Contextual Cards**
+ * (Clipboard reactions, Bluetooth Music & New Device prompt, Live Navigation, Downloads, KDE Connect):
+ * - Visually distinguishes temporary contextual widgets from calm neutral permanent dashboard blocks
+ *   via a prismatic diagonal tint wash, a glowing 3.5dp left vertical light-spine, and a 1.35dp iridescent rim.
+ */
+@Composable
+fun Modifier.ephemeralLiveGlass(
+    shape: Shape,
+    accentTint: Color = Color(0xFF38BDF8),
+    fillAlpha: Float = 0.70f,
+    cornerRadiusDp: Dp = 20.dp,
+): Modifier {
+    val isDark = LocalIsDarkTheme.current
+    val baseFill = if (isDark) {
+        Color(0xFF0B101B).copy(alpha = (fillAlpha + 0.15f).coerceIn(0.84f, 0.93f))
+    } else {
+        Color.White.copy(alpha = (fillAlpha + 0.19f).coerceIn(0.86f, 0.95f))
+    }
+    val topPrism = accentTint.copy(alpha = if (isDark) 0.13f else 0.10f)
+    val midPrism = accentTint.copy(alpha = if (isDark) 0.035f else 0.03f)
+    val botPrism = accentTint.copy(alpha = if (isDark) 0.075f else 0.06f)
+    val rimBrush = remember(accentTint, isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                accentTint.copy(alpha = if (isDark) 0.62f else 0.54f),
+                Color.White.copy(alpha = if (isDark) 0.28f else 0.88f),
+                accentTint.copy(alpha = if (isDark) 0.34f else 0.28f),
+            ),
+            start = Offset.Zero,
+            end = Offset(720f, 420f),
+        )
+    }
+
+    return this
+        .clip(shape)
+        .background(baseFill, shape)
+        .background(
+            brush = Brush.linearGradient(
+                colors = listOf(topPrism, midPrism, botPrism),
+                start = Offset.Zero,
+                end = Offset(680f, 460f),
+            ),
+            shape = shape,
+        )
+        .drawWithContent {
+            drawContent()
+            val spineW = 2.5.dp.toPx()
+            val insetX = 5.5.dp.toPx()
+            val insetY = 14.dp.toPx()
+            val spineH = (size.height - insetY * 2f).coerceAtLeast(spineW * 2f)
+            if (size.height > insetY * 2.4f) {
+                drawRoundRect(
+                    color = accentTint.copy(alpha = if (isDark) 0.16f else 0.13f),
+                    topLeft = Offset(insetX - 1.5.dp.toPx(), insetY - 1.5.dp.toPx()),
+                    size = Size(spineW + 3.dp.toPx(), spineH + 3.dp.toPx()),
+                    cornerRadius = CornerRadius(spineW, spineW),
+                )
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            accentTint.copy(alpha = 0.88f),
+                            Color.White.copy(alpha = if (isDark) 0.68f else 0.86f),
+                            accentTint.copy(alpha = 0.76f),
+                        ),
+                        startY = insetY,
+                        endY = insetY + spineH,
+                    ),
+                    topLeft = Offset(insetX, insetY),
+                    size = Size(spineW, spineH),
+                    cornerRadius = CornerRadius(spineW, spineW),
+                )
+            }
+        }
+        .border(width = 1.1.dp, brush = rimBrush, shape = shape)
+}

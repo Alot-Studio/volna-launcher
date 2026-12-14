@@ -1,0 +1,1338 @@
+package studio.alot.volna.launcher.core
+
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.Notification
+import java.util.Locale
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
+import android.os.UserHandle
+import android.graphics.Bitmap
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Parcelable
+import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.LruCache
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.RemoteViews
+import android.widget.TextView
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import studio.alot.volna.launcher.theme.extractAdaptiveAccent
+import java.time.Duration
+import java.time.LocalDateTime
+import java.util.concurrent.ConcurrentHashMap
+
+@Immutable
+data class InlineNotificationAction(
+    val title: String,
+    val actionIntent: PendingIntent?,
+    val remoteInputs: List<RemoteInput> = emptyList(),
+) {
+    val supportsInlineReply: Boolean get() = remoteInputs.any { it.allowFreeFormInput }
+
+    // android.app.RemoteInput does not override equals/hashCode, which previously caused
+    // false inequality and UI flicker on every NotificationListener ranking callback!
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InlineNotificationAction) return false
+        return title == other.title &&
+            supportsInlineReply == other.supportsInlineReply &&
+            (actionIntent == null) == (other.actionIntent == null)
+    }
+
+    override fun hashCode(): Int {
+        var result = title.hashCode()
+        result = 31 * result + supportsInlineReply.hashCode()
+        result = 31 * result + (actionIntent != null).hashCode()
+        return result
+    }
+}
+
+@Immutable
+data class InlineNotificationItem(
+    val key: String,
+    val packageName: String,
+    val title: String,
+    val text: String,
+    val postTimeMs: Long,
+    val contentIntent: PendingIntent?,
+    val autoCancel: Boolean = false,
+    val shortcutId: String? = null,
+    val userHandle: UserHandle? = null,
+    val actions: List<InlineNotificationAction> = emptyList(),
+    val channelId: String = "",
+    val channelName: String = "",
+    val category: String = "",
+    val isConversation: Boolean = false,
+    val isOngoing: Boolean = false,
+    val importance: Int = NotificationManager.IMPORTANCE_DEFAULT,
+) {
+    private val displayMinuteBucket: Long get() = postTimeMs / 60_000L
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InlineNotificationItem) return false
+        return key == other.key &&
+            packageName == other.packageName &&
+            title == other.title &&
+            text == other.text &&
+            displayMinuteBucket == other.displayMinuteBucket &&
+            autoCancel == other.autoCancel &&
+            shortcutId == other.shortcutId &&
+            channelId == other.channelId &&
+            channelName == other.channelName &&
+            category == other.category &&
+            isConversation == other.isConversation &&
+            isOngoing == other.isOngoing &&
+            actions == other.actions
+    }
+
+    override fun hashCode(): Int {
+        var result = key.hashCode()
+        result = 31 * result + packageName.hashCode()
+        result = 31 * result + title.hashCode()
+        result = 31 * result + text.hashCode()
+        result = 31 * result + displayMinuteBucket.hashCode()
+        result = 31 * result + autoCancel.hashCode()
+        result = 31 * result + (shortcutId?.hashCode() ?: 0)
+        result = 31 * result + actions.hashCode()
+        return result
+    }
+}
+
+@Immutable
+data class NowPlayingState(
+    val packageName: String,
+    val title: String,
+    val artist: String,
+    val isPlaying: Boolean,
+    val albumArt: ImageBitmap?,
+    val accentTint: Color,
+    val sessionActivity: PendingIntent?,
+    val notificationIntent: PendingIntent? = null,
+)
+
+object LauncherNotificationHub {
+    private val _byPackage = MutableStateFlow<Map<String, List<InlineNotificationItem>>>(emptyMap())
+    val byPackage: StateFlow<Map<String, List<InlineNotificationItem>>> = _byPackage
+
+    /** Always holds the latest unmarshalled Binder PendingIntent & RemoteInput tokens per notification key. */
+    private val latestLiveItemsByKey = ConcurrentHashMap<String, InlineNotificationItem>()
+
+    private val _nowPlaying = MutableStateFlow<NowPlayingState?>(null)
+    val nowPlaying: StateFlow<NowPlayingState?> = _nowPlaying
+
+    private val _activeNavigation = MutableStateFlow<ActiveNavigationState?>(null)
+    val activeNavigation: StateFlow<ActiveNavigationState?> = _activeNavigation
+
+    private val _activeDownloads = MutableStateFlow<List<ActiveDownloadItem>>(emptyList())
+    val activeDownloads: StateFlow<List<ActiveDownloadItem>> = _activeDownloads
+
+    private val _connectedDeviceBridge = MutableStateFlow<ConnectedDeviceBridgeState?>(null)
+    val connectedDeviceBridge: StateFlow<ConnectedDeviceBridgeState?> = _connectedDeviceBridge
+
+    /** Currently minimized live-activity session IDs (`"nav"`, `"downloads"`, `"music"`). */
+    private val _collapsedLiveSessions = MutableStateFlow<Set<String>>(emptySet())
+    val collapsedLiveSessions: StateFlow<Set<String>> = _collapsedLiveSessions
+
+    private val _connected = MutableStateFlow(false)
+    val connected: StateFlow<Boolean> = _connected
+
+    @Volatile
+    private var lastNavPkg: String? = null
+
+    @Volatile
+    private var lastMusicPkg: String? = null
+
+    @Volatile
+    internal var serviceInstance: LauncherNotificationService? = null
+
+    @Volatile
+    internal var activeMediaController: MediaController? = null
+
+    fun setLiveSessionCollapsed(sessionId: String, collapsed: Boolean) {
+        _collapsedLiveSessions.value = if (collapsed) {
+            _collapsedLiveSessions.value + sessionId
+        } else {
+            _collapsedLiveSessions.value - sessionId
+        }
+    }
+
+    private fun unwrapActivityContext(context: Context): Context {
+        var cur: Context? = context
+        var depth = 0
+        while (cur is ContextWrapper && depth < 12) {
+            if (cur is Activity) return cur
+            cur = cur.baseContext
+            depth++
+        }
+        return context
+    }
+
+    /**
+     * Builds Android 14–16 (`API 34..37+`) `ActivityOptions` granting `PendingIntent` background
+     * activity start privileges so tapping any notification card/pill in Volna Launcher behaves
+     * identically to tapping the original notification in Android SystemUI's notification shade.
+     *
+     * On API 36+, `MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE` is the official Android 16 mode
+     * granting BAL whenever the visible foreground launcher dispatches a notification `PendingIntent`.
+     */
+    fun buildNotificationClickOptionsBundle(allowAlwaysFallback: Boolean = false): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return runCatching {
+            val opts = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= 36) {
+                val mode = if (allowAlwaysFallback) {
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                } else {
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE
+                }
+                opts.setPendingIntentBackgroundActivityStartMode(mode)
+            } else {
+                @Suppress("DEPRECATION")
+                opts.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+            }
+            opts.toBundle()
+        }.getOrNull()
+    }
+
+    private fun dispatchPendingIntentCompat(
+        callerCtx: Context,
+        pi: PendingIntent,
+        fillInIntent: Intent? = null,
+    ): Boolean {
+        val primaryOptions = buildNotificationClickOptionsBundle(allowAlwaysFallback = false)
+        val sentPrimary = runCatching {
+            if (primaryOptions != null) {
+                pi.send(callerCtx, 0, fillInIntent, null, null, null, primaryOptions)
+            } else if (fillInIntent != null) {
+                pi.send(callerCtx, 0, fillInIntent)
+            } else {
+                pi.send()
+            }
+            true
+        }.getOrDefault(false)
+        if (sentPrimary) return true
+
+        if (Build.VERSION.SDK_INT >= 36) {
+            val secondaryOptions = buildNotificationClickOptionsBundle(allowAlwaysFallback = true)
+            val sentSecondary = runCatching {
+                if (secondaryOptions != null) {
+                    pi.send(callerCtx, 0, fillInIntent, null, null, null, secondaryOptions)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (sentSecondary) return true
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && primaryOptions != null && fillInIntent == null) {
+            return runCatching {
+                pi.send(primaryOptions)
+                true
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    /**
+     * Dispatches a notification's primary `contentIntent` with full SystemUI parity:
+     * - Passes unwrapped foreground `Activity` context + Android 14–16 `ActivityOptions` BAL grant.
+     * - Automatically cancels `FLAG_AUTO_CANCEL` notifications upon click.
+     * - Falls back cleanly to conversation shortcut or [fallbackPackage] only if [intent] was null/cancelled.
+     */
+    fun fireNotificationClick(
+        context: Context,
+        intent: PendingIntent?,
+        notificationKey: String? = null,
+        autoCancel: Boolean = false,
+        fallbackPackage: String? = null,
+        shortcutId: String? = null,
+        userHandle: UserHandle? = null,
+    ): Boolean {
+        val callerCtx = unwrapActivityContext(context)
+
+        // Prefer the freshest PendingIntent from live state in case the app updated its token milliseconds ago
+        val liveMatch = (if (!notificationKey.isNullOrBlank()) latestLiveItemsByKey[notificationKey] else null)
+            ?: if (!fallbackPackage.isNullOrBlank()) {
+                val pkgItems = _byPackage.value[fallbackPackage].orEmpty()
+                pkgItems.firstOrNull { it.key == notificationKey }
+                    ?: if (!shortcutId.isNullOrBlank()) pkgItems.firstOrNull { it.shortcutId == shortcutId } else null
+            } else {
+                null
+            }
+        val candidateIntents = listOfNotNull(liveMatch?.contentIntent, intent).distinct()
+
+        var sent = false
+        for (pi in candidateIntents) {
+            if (dispatchPendingIntentCompat(callerCtx, pi)) {
+                sent = true
+                break
+            }
+        }
+
+        // Fallback 1: Conversation Shortcut deep-link when a notification omitted or cancelled contentIntent
+        if (!sent && !fallbackPackage.isNullOrBlank() && !shortcutId.isNullOrBlank()) {
+            val options = buildNotificationClickOptionsBundle()
+            sent = runCatching {
+                val launcherApps = callerCtx.getSystemService(LauncherApps::class.java)
+                val targetUser = userHandle ?: android.os.Process.myUserHandle()
+                if (launcherApps != null && launcherApps.hasShortcutHostPermission()) {
+                    launcherApps.startShortcut(fallbackPackage, shortcutId, null, options, targetUser)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+
+        if (sent) {
+            if (autoCancel && !notificationKey.isNullOrBlank()) {
+                dismiss(notificationKey)
+            }
+            return true
+        }
+
+        // Fallback 2: Launch target package main Activity if notification had no valid PendingIntent at all
+        if (!fallbackPackage.isNullOrBlank()) {
+            return runCatching {
+                val launch = callerCtx.packageManager.getLaunchIntentForPackage(fallbackPackage)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (launch != null) {
+                    callerCtx.startActivity(launch)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    /**
+     * Dispatches a notification action button's `actionIntent` with Android 14–16 `ActivityOptions`.
+     */
+    fun fireActionClick(
+        context: Context,
+        actionIntent: PendingIntent?,
+        notificationKey: String? = null,
+        actionTitle: String? = null,
+    ): Boolean {
+        val freshActionIntent = if (!notificationKey.isNullOrBlank() && !actionTitle.isNullOrBlank()) {
+            latestLiveItemsByKey[notificationKey]?.actions?.firstOrNull { it.title == actionTitle }?.actionIntent
+        } else {
+            null
+        }
+        val intent = freshActionIntent ?: actionIntent ?: return false
+        val callerCtx = unwrapActivityContext(context)
+        return dispatchPendingIntentCompat(callerCtx, intent)
+    }
+
+    /**
+     * Pushes the current clipboard text to a connected KDE Connect / Zorin Connect computer:
+     * 1. Prefers KDE Connect's native notification `Send clipboard` PendingIntent (0-UI instant push!).
+     * 2. Falls back to targeted `ACTION_SEND` `text/plain` share into KDE Connect if the button wasn't on the notification.
+     */
+    fun sendClipboardToConnectedBridge(
+        context: Context,
+        bridge: ConnectedDeviceBridgeState,
+        rawText: String,
+    ): Boolean {
+        if (bridge.sendClipboardIntent != null && fireActionClick(context, bridge.sendClipboardIntent)) {
+            return true
+        }
+        val clean = rawText.trim()
+        if (clean.isNotEmpty()) {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                setPackage(bridge.packageName)
+                putExtra(Intent.EXTRA_TEXT, clean)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(share); true }.getOrDefault(false)) {
+                return true
+            }
+        }
+        return fireNotificationClick(
+            context = context,
+            intent = bridge.contentIntent,
+            notificationKey = bridge.key,
+            fallbackPackage = bridge.packageName,
+        )
+    }
+
+    fun isListenerAllowed(context: Context): Boolean =
+        context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+
+    fun ensureComponentEnabled(context: Context) {
+        val component = ComponentName(context, LauncherNotificationService::class.java)
+        val pm = context.packageManager
+        if (pm.getComponentEnabledSetting(component) != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            pm.setComponentEnabledSetting(
+                component,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+    }
+
+    fun requestRebindAndRefresh(context: Context) {
+        ensureComponentEnabled(context)
+        if (!isListenerAllowed(context)) return
+        val instance = serviceInstance
+        if (instance != null) {
+            instance.forceRefreshFromForeground()
+        } else {
+            runCatching {
+                NotificationListenerService.requestRebind(
+                    ComponentName(context, LauncherNotificationService::class.java),
+                )
+            }
+        }
+    }
+
+    fun dismiss(key: String) {
+        _byPackage.value = _byPackage.value.mapValues { (_, list) -> list.filterNot { it.key == key } }
+            .filterValues { it.isNotEmpty() }
+        runCatching { serviceInstance?.cancelNotification(key) }
+    }
+
+    fun dismissMany(keys: Collection<String>) {
+        val keySet = keys.toSet()
+        if (keySet.isEmpty()) return
+        _byPackage.value = _byPackage.value.mapValues { (_, list) -> list.filterNot { it.key in keySet } }
+            .filterValues { it.isNotEmpty() }
+        val svc = serviceInstance
+        if (svc != null) {
+            keySet.forEach { k -> runCatching { svc.cancelNotification(k) } }
+        }
+    }
+
+    /**
+     * Teleports the user directly to Android's exact Notification Channel screen (when [channelId] is available),
+     * falling back gracefully to the app's Notifications Settings screen so spam channels can be disabled in 1 tap!
+     */
+    fun openChannelOrAppSettings(context: Context, packageName: String, channelId: String) {
+        if (packageName.isBlank()) return
+        if (channelId.isNotBlank()) {
+            val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(channelIntent); true }.getOrDefault(false)) {
+                return
+            }
+        }
+        val appNotifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(appNotifIntent); true }.getOrDefault(false)) {
+            return
+        }
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
+    fun snooze(key: String, durationMs: Long = SNOOZE_1_HOUR_MS) {
+        _byPackage.value = _byPackage.value.mapValues { (_, list) -> list.filterNot { it.key == key } }
+            .filterValues { it.isNotEmpty() }
+        runCatching { serviceInstance?.snoozeNotification(key, durationMs.coerceAtLeast(60_000L)) }
+    }
+
+    fun durationUntilEveningMs(now: LocalDateTime = LocalDateTime.now()): Long {
+        var target = now.withHour(20).withMinute(0).withSecond(0)
+        if (!target.isAfter(now.plusMinutes(15))) {
+            target = target.plusDays(1)
+        }
+        return Duration.between(now, target).toMillis().coerceAtLeast(15 * 60_000L)
+    }
+
+    fun sendInlineReply(
+        context: Context,
+        action: InlineNotificationAction,
+        replyText: String,
+        notificationKey: String? = null,
+    ): Boolean {
+        val freshAct = if (!notificationKey.isNullOrBlank()) {
+            latestLiveItemsByKey[notificationKey]?.actions?.firstOrNull { it.title == action.title && it.supportsInlineReply }
+        } else {
+            null
+        }
+        val effectiveAct = freshAct ?: action
+        val pending = effectiveAct.actionIntent ?: return false
+        val clean = replyText.trim()
+        if (clean.isEmpty() || effectiveAct.remoteInputs.isEmpty()) return false
+        val callerCtx = unwrapActivityContext(context)
+        return runCatching {
+            val fillIn = Intent()
+            val results = Bundle()
+            for (input in effectiveAct.remoteInputs) {
+                results.putCharSequence(input.resultKey, clean)
+            }
+            RemoteInput.addResultsToIntent(effectiveAct.remoteInputs.toTypedArray(), fillIn, results)
+            dispatchPendingIntentCompat(callerCtx, pending, fillIn)
+        }.getOrDefault(false)
+    }
+
+    fun playOrToggleMedia(): Boolean {
+        val controller = activeMediaController ?: return false
+        val state = controller.playbackState?.state
+        return runCatching {
+            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                controller.transportControls.pause()
+            } else {
+                controller.transportControls.play()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun skipToNextTrack(): Boolean {
+        val controller = activeMediaController ?: return false
+        return runCatching {
+            controller.transportControls.skipToNext()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun skipToPreviousTrack(): Boolean {
+        val controller = activeMediaController ?: return false
+        return runCatching {
+            controller.transportControls.skipToPrevious()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun playOrToggleForPackage(targetPackage: String): Boolean {
+        val active = activeMediaController
+        val matched = if (active != null && active.packageName == targetPackage) {
+            active
+        } else {
+            serviceInstance?.findControllerForPackage(targetPackage)
+        } ?: return false
+        val state = matched.playbackState?.state
+        return runCatching {
+            if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                matched.transportControls.pause()
+            } else {
+                matched.transportControls.play()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun updateNotifications(
+        grouped: Map<String, List<InlineNotificationItem>>,
+        navigation: ActiveNavigationState?,
+        downloads: List<ActiveDownloadItem>,
+        deviceBridge: ConnectedDeviceBridgeState? = null,
+    ) {
+        latestLiveItemsByKey.clear()
+        grouped.values.forEach { list ->
+            list.forEach { item -> latestLiveItemsByKey[item.key] = item }
+        }
+        if (_byPackage.value != grouped) {
+            _byPackage.value = grouped
+        }
+        _activeNavigation.value = navigation
+        _activeDownloads.value = downloads
+        _connectedDeviceBridge.value = deviceBridge
+
+        // Auto-clear collapsed flag when a session finishes or switches navigator app so the next route opens fresh!
+        var nextCollapsed = _collapsedLiveSessions.value
+        if (navigation == null || (lastNavPkg != null && lastNavPkg != navigation.packageName)) {
+            nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_NAVIGATION
+        }
+        lastNavPkg = navigation?.packageName
+        if (downloads.isEmpty()) {
+            nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_DOWNLOADS
+        }
+        if (nextCollapsed != _collapsedLiveSessions.value) {
+            _collapsedLiveSessions.value = nextCollapsed
+        }
+
+        NotificationDots.update(grouped.keys)
+    }
+
+    internal fun updateMedia(state: NowPlayingState?, controller: MediaController?) {
+        activeMediaController = controller
+        _nowPlaying.value = state
+        if (state == null || (lastMusicPkg != null && lastMusicPkg != state.packageName)) {
+            _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_MUSIC
+        }
+        lastMusicPkg = state?.packageName
+    }
+
+    internal fun updateConnection(isConnected: Boolean) {
+        _connected.value = isConnected
+        NotificationDots.setConnected(isConnected)
+        if (!isConnected) {
+            _byPackage.value = emptyMap()
+            _nowPlaying.value = null
+            _activeNavigation.value = null
+            _activeDownloads.value = emptyList()
+            _collapsedLiveSessions.value = emptySet()
+            activeMediaController = null
+        }
+    }
+
+    const val SNOOZE_15_MIN_MS = 15 * 60_000L
+    const val SNOOZE_1_HOUR_MS = 60 * 60_000L
+}
+
+private data class RemoteViewsTelemetry(
+    val texts: List<String> = emptyList(),
+    val maneuverArrow: ImageBitmap? = null,
+    val laneGuidanceStrip: ImageBitmap? = null,
+)
+
+class LauncherNotificationService : NotificationListenerService() {
+
+    internal fun findControllerForPackage(pkg: String): MediaController? {
+        return runCatching {
+            val comp = ComponentName(this, LauncherNotificationService::class.java)
+            mediaSessionManager?.getActiveSessions(comp)?.firstOrNull { it.packageName == pkg }
+        }.getOrNull()
+    }
+
+    private var mediaSessionManager: MediaSessionManager? = null
+    private var trackedController: MediaController? = null
+    private val mediaNotificationIntents = ConcurrentHashMap<String, PendingIntent>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastRefreshElapsedMs: Long = 0L
+    private var refreshScheduled: Boolean = false
+    private val refreshRunnable = Runnable {
+        refreshScheduled = false
+        lastRefreshElapsedMs = SystemClock.elapsedRealtime()
+        refreshNotifications()
+    }
+    private val appIconCache = LruCache<String, ImageBitmap>(36)
+    private val appLabelCache = LruCache<String, String>(48)
+    private val anchoredOrderTimeByKey = ConcurrentHashMap<String, Long>()
+    private val lastSeenTitleByKey = ConcurrentHashMap<String, String>()
+    private val lastUpdateWallTimeByKey = ConcurrentHashMap<String, Long>()
+
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+        bindActiveMediaController(controllers)
+    }
+
+    private val controllerCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) = refreshMediaState()
+        override fun onMetadataChanged(metadata: MediaMetadata?) = refreshMediaState()
+        override fun onSessionDestroyed() {
+            trackedController = null
+            refreshAvailableSessions()
+        }
+    }
+
+    private fun resolveCachedAppLabel(pkg: String): String {
+        appLabelCache.get(pkg)?.let { return it }
+        val resolved = runCatching {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString().trim()
+        }.getOrDefault("").ifEmpty { pkg.substringAfterLast('.') }
+        appLabelCache.put(pkg, resolved)
+        return resolved
+    }
+
+    private fun resolveCachedAppIcon(pkg: String): ImageBitmap? {
+        appIconCache.get(pkg)?.let { return it }
+        val bmp = runCatching {
+            packageManager.getApplicationIcon(pkg).toBitmap(56, 56).asImageBitmap()
+        }.getOrNull()
+        if (bmp != null) appIconCache.put(pkg, bmp)
+        return bmp
+    }
+
+    private fun scheduleCoalescedRefresh(minIntervalMs: Long = 180L) {
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastRefreshElapsedMs
+        if (elapsed >= minIntervalMs && !refreshScheduled) {
+            lastRefreshElapsedMs = now
+            refreshNotifications()
+        } else if (!refreshScheduled) {
+            refreshScheduled = true
+            mainHandler.postDelayed(refreshRunnable, (minIntervalMs - elapsed).coerceIn(32L, minIntervalMs))
+        }
+    }
+
+    override fun onListenerConnected() {
+        LauncherNotificationHub.serviceInstance = this
+        LauncherNotificationHub.updateConnection(true)
+        refreshNotifications()
+        startMediaTracking()
+    }
+
+    override fun onListenerDisconnected() {
+        stopMediaTracking()
+        LauncherNotificationHub.serviceInstance = null
+        LauncherNotificationHub.updateConnection(false)
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(refreshRunnable)
+        stopMediaTracking()
+        if (LauncherNotificationHub.serviceInstance === this) {
+            LauncherNotificationHub.serviceInstance = null
+        }
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val key = sbn?.key
+        // Brand-new notification keys appear briskly (65ms); rapid in-place streaming edits coalesce calmly (210ms)!
+        val isInPlaceUpdate = key != null && anchoredOrderTimeByKey.containsKey(key)
+        scheduleCoalescedRefresh(minIntervalMs = if (isInPlaceUpdate) 210L else 65L)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        sbn?.key?.let { k ->
+            anchoredOrderTimeByKey.remove(k)
+            lastSeenTitleByKey.remove(k)
+            lastUpdateWallTimeByKey.remove(k)
+        }
+        scheduleCoalescedRefresh(minIntervalMs = 55L)
+    }
+
+    override fun onNotificationRankingUpdate(rankingMap: RankingMap?) {
+        // Ranking updates fire frequently across the OS; coalesce gently so active text never flickers.
+        scheduleCoalescedRefresh(minIntervalMs = 450L)
+    }
+
+    internal fun forceRefreshFromForeground() {
+        refreshNotifications()
+        refreshAvailableSessions()
+    }
+
+    /**
+     * Safely inspects custom `RemoteViews` (`bigContentView` / `contentView` / `headsUpContentView`)
+     * posted by navigators (Yandex Maps, Yandex Navigator, 2GIS, Google Maps) to extract:
+     * - All visible `TextView` strings (distances, streets, camera warnings, ETA, chained turns, transit stops)
+     * - Dynamic Maneuver Turn Arrow bitmap (when not supplied in `EXTRA_LARGE_ICON`)
+     * - Horizontal Multi-Lane Guidance Strip bitmap (`[↰ | ↑ | ↑ | ↱]`).
+     */
+    @Suppress("DEPRECATION")
+    private fun inspectNavigatorRemoteViews(notif: Notification): RemoteViewsTelemetry = runCatching {
+        val rv: RemoteViews = notif.bigContentView ?: notif.contentView ?: notif.headsUpContentView
+            ?: return RemoteViewsTelemetry()
+        val themed = ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault)
+        val root = rv.apply(themed, FrameLayout(themed))
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val minManeuverPx = (22f * density).toInt()
+        val maxManeuverPx = (140f * density).toInt()
+        val minLaneHeightPx = (12f * density).toInt()
+        val maxLaneHeightPx = (68f * density).toInt()
+        val minLaneWidthPx = (48f * density).toInt()
+
+        val texts = ArrayList<String>(10)
+        var bestArrowBmp: ImageBitmap? = null
+        var bestArrowArea = 0
+        var laneStripBmp: ImageBitmap? = null
+
+        fun walk(node: View) {
+            if (node.visibility != View.VISIBLE) return
+            when (node) {
+                is TextView -> {
+                    val t = node.text?.toString()?.trim().orEmpty()
+                    if (t.isNotEmpty()) texts.add(t)
+                    val cd = node.contentDescription?.toString()?.trim().orEmpty()
+                    if (cd.length >= 3 && !cd.equals(t, ignoreCase = true)) texts.add(cd)
+                }
+
+                is ImageView -> {
+                    val cd = node.contentDescription?.toString()?.trim().orEmpty()
+                    if (cd.length >= 4 && !cd.equals("icon", ignoreCase = true)) {
+                        texts.add(cd)
+                    }
+                    val dr = node.drawable
+                    if (dr != null) {
+                        val w = dr.intrinsicWidth.takeIf { it > 0 } ?: node.layoutParams?.width ?: 0
+                        val h = dr.intrinsicHeight.takeIf { it > 0 } ?: node.layoutParams?.height ?: 0
+                        if (w > 0 && h > 0) {
+                            val ratio = w.toFloat() / h.toFloat()
+                            if (laneStripBmp == null &&
+                                ratio >= 1.85f &&
+                                w >= minLaneWidthPx &&
+                                h in minLaneHeightPx..maxLaneHeightPx
+                            ) {
+                                val targetW = w.coerceAtMost(320)
+                                val targetH = ((targetW / ratio).toInt()).coerceIn(16, 96)
+                                laneStripBmp = runCatching { dr.toBitmap(targetW, targetH).asImageBitmap() }.getOrNull()
+                            } else if (ratio in 0.65f..1.55f &&
+                                w in minManeuverPx..maxManeuverPx &&
+                                h in minManeuverPx..maxManeuverPx
+                            ) {
+                                val area = w * h
+                                if (area > bestArrowArea) {
+                                    bestArrowArea = area
+                                    bestArrowBmp = runCatching { dr.toBitmap(84, 84).asImageBitmap() }.getOrNull()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is ViewGroup -> {
+                    for (i in 0 until node.childCount) {
+                        walk(node.getChildAt(i))
+                    }
+                }
+            }
+        }
+        walk(root)
+        RemoteViewsTelemetry(
+            texts = texts.distinct(),
+            maneuverArrow = bestArrowBmp,
+            laneGuidanceStrip = laneStripBmp,
+        )
+    }.getOrDefault(RemoteViewsTelemetry())
+
+    private fun extractTrafficSegmentsAndroid16(notif: Notification): List<RouteTrafficSegment> {
+        if (Build.VERSION.SDK_INT < 36) return emptyList()
+        return runCatching {
+            val recovered = Notification.Builder.recoverBuilder(this, notif)
+            val style = recovered.style as? Notification.ProgressStyle ?: return emptyList()
+            val segs = style.progressSegments
+            if (segs.isEmpty()) return emptyList()
+            val totalLen = segs.sumOf { it.length.coerceAtLeast(1) }.toFloat().coerceAtLeast(1f)
+            segs.mapNotNull { seg ->
+                val col = seg.color
+                if (col == 0) return@mapNotNull null
+                val argb = (col.toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                RouteTrafficSegment(
+                    weight = (seg.length.coerceAtLeast(1) / totalLen).coerceIn(0.04f, 1f),
+                    colorArgb = argb,
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun refreshNotifications() {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val ranking = runCatching { currentRanking }.getOrNull()
+
+        // Scan active Bluetooth / Fast Pair / audio companion notifications for earbud/headset battery %
+        var detectedBtBattery: String? = null
+        val activeBtName = BluetoothAudioStateBridge.connectedDevice.value?.deviceName?.lowercase(Locale.ROOT).orEmpty()
+        val btCompanionHints = listOf(
+            "bluetooth", "bisto", "fastpair", "melody", "songpal", "smartcenter",
+            "soundcore", "wearable", "buds", "earphone", "headphone", "airpods", "iconnect",
+        )
+        val pctRegex = Regex("""\b(100|[1-9]?\d)\s*%""")
+        for (sbn in active) {
+            val pkgLow = sbn.packageName.lowercase(Locale.ROOT)
+            val ex = sbn.notification?.extras ?: continue
+            val tStr = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val bStr = ex.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            val sStr = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+            val combined = "$tStr $bStr $sStr"
+            val matchesBtPkg = btCompanionHints.any { pkgLow.contains(it) } ||
+                (pkgLow == "com.google.android.gms" && (
+                    combined.contains("buds", ignoreCase = true) ||
+                        combined.contains("bluetooth", ignoreCase = true) ||
+                        (activeBtName.length >= 3 && combined.lowercase(Locale.ROOT).contains(activeBtName))
+                    )) ||
+                (activeBtName.length >= 3 && tStr.lowercase(Locale.ROOT).contains(activeBtName))
+            if (matchesBtPkg) {
+                val found = pctRegex.findAll(combined).map { it.groupValues[1] + "%" }.distinct().take(2).toList()
+                if (found.isNotEmpty()) {
+                    detectedBtBattery = found.joinToString(" · ")
+                    break
+                }
+            }
+        }
+        BluetoothAudioStateBridge.updateNotificationBatteryHint(detectedBtBattery)
+
+        val nonSummaryGroupCounts = HashMap<String, Int>()
+        val groupSummaryIntents = HashMap<String, PendingIntent>()
+        for (sbn in active) {
+            val notif = sbn.notification ?: continue
+            val isSummary = notif.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            val gk = sbn.groupKey
+            if (!gk.isNullOrEmpty()) {
+                if (isSummary) {
+                    notif.contentIntent?.let { groupSummaryIntents[gk] = it }
+                } else {
+                    nonSummaryGroupCounts[gk] = (nonSummaryGroupCounts[gk] ?: 0) + 1
+                }
+            }
+        }
+
+        val items = ArrayList<InlineNotificationItem>(active.size)
+        val liveDownloads = ArrayList<ActiveDownloadItem>(4)
+        var bestNavigation: ActiveNavigationState? = null
+        var bestDeviceBridge: ConnectedDeviceBridgeState? = null
+        var mediaIntentUpdated = false
+
+        for (sbn in active) {
+            if (sbn.packageName == packageName || sbn.packageName == "android" || sbn.packageName == "com.android.systemui") continue
+            val notif = sbn.notification ?: continue
+
+            val isSummary = notif.flags and Notification.FLAG_GROUP_SUMMARY != 0
+            if (isSummary && (nonSummaryGroupCounts[sbn.groupKey] ?: 0) > 0) continue
+
+            // Capture original media notification contentIntent so tapping Music opens the exact player screen!
+            if (notif.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true) {
+                notif.contentIntent?.let { pi ->
+                    if (mediaNotificationIntents.put(sbn.packageName, pi) !== pi) {
+                        mediaIntentUpdated = true
+                    }
+                }
+                continue
+            }
+
+            val extras = notif.extras ?: Bundle.EMPTY
+            val titleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()?.trim()
+            val rawTitle = (titleBig?.takeIf { it.isNotEmpty() }
+                ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()).orEmpty()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+            val summaryText = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim().orEmpty()
+            val infoText = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim().orEmpty()
+            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+            val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+            val textLinesArr = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+            val plainBody = listOfNotNull(bigText, rawText, textLinesArr.lastOrNull()).firstOrNull { it.isNotEmpty() }.orEmpty()
+
+            val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+            val progressCur = extras.getInt(Notification.EXTRA_PROGRESS, 0)
+            val progressIndet = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+            val isOngoingLike = sbn.isOngoing || (notif.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
+            val isAutoCancel = (notif.flags and Notification.FLAG_AUTO_CANCEL) != 0
+
+            val quickActions = notif.actions
+                ?.filter { it.remoteInputs.isNullOrEmpty() }
+                ?.mapNotNull { act ->
+                    val actTitle = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    LiveQuickAction(
+                        title = actTitle,
+                        actionIntent = act.actionIntent,
+                        isDestructive = LiveNotificationTelemetry.isDestructiveActionTitle(actTitle),
+                    )
+                }.orEmpty().take(2)
+
+            // 1. Live File / App / Store Downloads
+            if (LiveNotificationTelemetry.isDownloadNotification(
+                    packageName = sbn.packageName,
+                    category = notif.category,
+                    isOngoing = isOngoingLike,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    progress = progressCur,
+                    progressMax = progressMax,
+                    progressIndeterminate = progressIndet,
+                )
+            ) {
+                val appLabel = resolveCachedAppLabel(sbn.packageName)
+                val parsedDl = LiveNotificationTelemetry.parseDownloadFields(
+                    fallbackAppName = appLabel,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    progress = progressCur,
+                    progressMax = progressMax,
+                    progressIndeterminate = progressIndet,
+                )
+                liveDownloads.add(
+                    ActiveDownloadItem(
+                        key = sbn.key,
+                        packageName = sbn.packageName,
+                        appName = appLabel,
+                        title = parsedDl.title,
+                        detailLine = parsedDl.detailLine,
+                        progressPercent = parsedDl.progressPercent,
+                        progressFraction = parsedDl.progressFraction,
+                        isIndeterminate = parsedDl.isIndeterminate,
+                        postTimeMs = sbn.postTime,
+                        appIcon = resolveCachedAppIcon(sbn.packageName),
+                        contentIntent = notif.contentIntent ?: sbn.groupKey?.let { groupSummaryIntents[it] },
+                        autoCancel = isAutoCancel,
+                        actions = quickActions,
+                    ),
+                )
+                continue
+            }
+
+            // 2. Live Turn-by-Turn Navigation (with RemoteViews deep introspection for Yandex, 2GIS & Google Maps!)
+            val potentialNav = isOngoingLike && LiveNotificationTelemetry.isPotentialNavigatorPackage(sbn.packageName, notif.category)
+            val rvTelemetry = if (potentialNav) inspectNavigatorRemoteViews(notif) else RemoteViewsTelemetry()
+            val extraNavStrings = buildList {
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                rawText?.takeIf { it.isNotEmpty() }?.let(::add)
+                textLinesArr.forEach(::add)
+                if (summaryText.isNotEmpty()) add(summaryText)
+                if (infoText.isNotEmpty()) add(infoText)
+                if (Build.VERSION.SDK_INT >= 36) {
+                    runCatching { notif.shortCriticalText?.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let(::add)
+                }
+                notif.tickerText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                addAll(rvTelemetry.texts)
+            }
+
+            if (LiveNotificationTelemetry.isNavigationNotification(
+                    packageName = sbn.packageName,
+                    category = notif.category,
+                    isOngoing = isOngoingLike,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    progress = progressCur,
+                    progressMax = progressMax,
+                    progressIndeterminate = progressIndet,
+                    extraTexts = extraNavStrings,
+                )
+            ) {
+                if (bestNavigation == null || sbn.postTime >= bestNavigation.postTimeMs) {
+                    val appLabel = resolveCachedAppLabel(sbn.packageName)
+                    val parsedNav = LiveNotificationTelemetry.parseNavigationFields(
+                        packageName = sbn.packageName,
+                        fallbackAppName = appLabel,
+                        title = rawTitle,
+                        text = plainBody,
+                        subText = subText,
+                        progress = progressCur,
+                        progressMax = progressMax,
+                        progressIndeterminate = progressIndet,
+                        extraTexts = extraNavStrings,
+                        actionTitles = quickActions.map { it.title },
+                    )
+                    val largeIconBmp = runCatching {
+                        notif.getLargeIcon()?.loadDrawable(this)?.toBitmap(84, 84)?.asImageBitmap()
+                    }.getOrNull() ?: rvTelemetry.maneuverArrow
+
+                    bestNavigation = ActiveNavigationState(
+                        key = sbn.key,
+                        packageName = sbn.packageName,
+                        appName = parsedNav.defaultAppName,
+                        brandTint = Color(parsedNav.brandTintArgb),
+                        distanceStep = parsedNav.distanceStep,
+                        primaryInstruction = parsedNav.primaryInstruction,
+                        secondaryDetail = parsedNav.secondaryDetail,
+                        nextTurnOrLaneHint = parsedNav.nextTurnOrLaneHint,
+                        roadAlertBadge = parsedNav.roadAlertBadge,
+                        transitBadge = parsedNav.transitBadge,
+                        remainingDuration = parsedNav.remainingDuration,
+                        remainingDistance = parsedNav.remainingDistance,
+                        arrivalTime = parsedNav.arrivalTime,
+                        etaSummary = parsedNav.etaSummary,
+                        maneuver = parsedNav.maneuver,
+                        maneuverBitmap = largeIconBmp,
+                        laneBitmap = rvTelemetry.laneGuidanceStrip,
+                        appIcon = resolveCachedAppIcon(sbn.packageName),
+                        routeProgress = parsedNav.routeProgress,
+                        trafficSegments = extractTrafficSegmentsAndroid16(notif),
+                        postTimeMs = sbn.postTime,
+                        contentIntent = notif.contentIntent ?: sbn.groupKey?.let { groupSummaryIntents[it] },
+                        autoCancel = isAutoCancel,
+                        actions = quickActions,
+                    )
+                }
+                continue
+            }
+
+            val actions = notif.actions?.mapNotNull { act ->
+                val actTitle = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                InlineNotificationAction(
+                    title = actTitle,
+                    actionIntent = act.actionIntent,
+                    remoteInputs = act.remoteInputs?.toList().orEmpty(),
+                )
+            }.orEmpty().take(4)
+
+            // 3. Connected Computer Bridge (KDE Connect / Zorin Connect) — inspect BEFORE IMPORTANCE_MIN filter!
+            var matchedBridgeForSbn = false
+            if (LiveNotificationTelemetry.isKdeConnectBridgePackage(sbn.packageName)) {
+                val parsedBridge = LiveNotificationTelemetry.parseConnectedDeviceBridge(
+                    packageName = sbn.packageName,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    actionTitles = actions.map { it.title },
+                )
+                if (parsedBridge != null) {
+                    matchedBridgeForSbn = true
+                    if (bestDeviceBridge == null ||
+                        (parsedBridge.sendClipboardActionIndex >= 0 && bestDeviceBridge.sendClipboardIntent == null) ||
+                        sbn.postTime >= bestDeviceBridge.postTimeMs
+                    ) {
+                        val appLabel = resolveCachedAppLabel(sbn.packageName)
+                        val primaryPi = notif.contentIntent ?: sbn.groupKey?.let { groupSummaryIntents[it] }
+                        bestDeviceBridge = ConnectedDeviceBridgeState(
+                            key = sbn.key,
+                            packageName = sbn.packageName,
+                            appName = appLabel,
+                            deviceName = parsedBridge.deviceName,
+                            statusLine = parsedBridge.statusLine,
+                            contentIntent = primaryPi,
+                            sendClipboardIntent = actions.getOrNull(parsedBridge.sendClipboardActionIndex)?.actionIntent,
+                            sendFilesIntent = actions.getOrNull(parsedBridge.sendFilesActionIndex)?.actionIntent,
+                            postTimeMs = sbn.postTime,
+                        )
+                    }
+                }
+            }
+
+            val rank = Ranking()
+            val hasRank = ranking != null && ranking.getRanking(sbn.key, rank)
+            if (!matchedBridgeForSbn) {
+                if (hasRank && rank.importance <= NotificationManager.IMPORTANCE_MIN) continue
+                if (sbn.isOngoing && notif.actions.isNullOrEmpty() && hasRank && rank.importance <= NotificationManager.IMPORTANCE_LOW) {
+                    continue
+                }
+            }
+
+            val (msgSender, msgBody) = extractLatestMessagingStylePair(extras)
+            val convTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+
+            val title = listOfNotNull(
+                convTitle,
+                msgSender,
+                rawTitle.takeIf { it.isNotEmpty() },
+                subText.takeIf { it.isNotEmpty() },
+            ).firstOrNull { it.isNotEmpty() }.orEmpty()
+            val body = listOfNotNull(msgBody, plainBody.takeIf { it.isNotEmpty() })
+                .firstOrNull { it.isNotEmpty() }.orEmpty()
+
+            if (title.isEmpty() && body.isEmpty()) continue
+            if (sbn.isOngoing && body.isEmpty() && !matchedBridgeForSbn) continue
+            if (!matchedBridgeForSbn) {
+                val isForegroundService = (notif.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+                val isBackgroundServiceCat = notif.category == Notification.CATEGORY_SERVICE ||
+                    notif.category == Notification.CATEGORY_PROGRESS
+                if ((isForegroundService || isBackgroundServiceCat) && actions.isEmpty()) continue
+                val lowerBody = body.lowercase()
+                val isEphemeralMessengerSync = actions.isEmpty() && (
+                    lowerBody == "поиск новых сообщений" ||
+                        lowerBody == "проверка новых сообщений" ||
+                        lowerBody == "обновление сообщений" ||
+                        lowerBody == "checking for new messages" ||
+                        lowerBody == "checking for messages…" ||
+                        lowerBody == "syncing messages"
+                    )
+                if (isEphemeralMessengerSync) continue
+            }
+
+            val primaryContentIntent = notif.contentIntent
+                ?: sbn.groupKey?.let { groupSummaryIntents[it] }
+                ?: (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) notif.bubbleMetadata?.intent else null)
+                ?: notif.fullScreenIntent
+            val convShortcutId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                notif.shortcutId?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+
+            // Stabilize sort timestamp across rapid in-place streaming edits (e.g., Telegram AI bots updating every 200ms)
+            val prevTitle = lastSeenTitleByKey[sbn.key]
+            val prevWall = lastUpdateWallTimeByKey[sbn.key] ?: 0L
+            val nowWall = System.currentTimeMillis()
+            val existingAnchor = anchoredOrderTimeByKey[sbn.key]
+            val stablePostTime = if (existingAnchor != null && prevTitle == title && (nowWall - prevWall) < 35_000L) {
+                existingAnchor
+            } else {
+                anchoredOrderTimeByKey[sbn.key] = sbn.postTime
+                sbn.postTime
+            }
+            lastSeenTitleByKey[sbn.key] = title
+            lastUpdateWallTimeByKey[sbn.key] = nowWall
+
+            val resolvedChannelId = notif.channelId.orEmpty()
+            val resolvedChannelName = if (hasRank) rank.channel?.name?.toString()?.trim().orEmpty() else ""
+            val resolvedIsConversation = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasRank) rank.isConversation else false) ||
+                !convShortcutId.isNullOrBlank() ||
+                notif.category == Notification.CATEGORY_MESSAGE ||
+                actions.any { it.supportsInlineReply }
+            val resolvedImportance = if (hasRank) rank.importance else NotificationManager.IMPORTANCE_DEFAULT
+
+            items.add(
+                InlineNotificationItem(
+                    key = sbn.key,
+                    packageName = sbn.packageName,
+                    title = title,
+                    text = body,
+                    postTimeMs = stablePostTime,
+                    contentIntent = primaryContentIntent,
+                    autoCancel = isAutoCancel,
+                    shortcutId = convShortcutId,
+                    userHandle = sbn.user,
+                    actions = actions,
+                    channelId = resolvedChannelId,
+                    channelName = resolvedChannelName,
+                    category = notif.category.orEmpty(),
+                    isConversation = resolvedIsConversation,
+                    isOngoing = isOngoingLike,
+                    importance = resolvedImportance,
+                ),
+            )
+        }
+
+        val activeKeySet = items.mapTo(HashSet(items.size)) { it.key }
+        anchoredOrderTimeByKey.keys.retainAll(activeKeySet)
+        lastSeenTitleByKey.keys.retainAll(activeKeySet)
+        lastUpdateWallTimeByKey.keys.retainAll(activeKeySet)
+
+        val grouped = items
+            .sortedWith(compareByDescending<InlineNotificationItem> { it.postTimeMs }.thenBy { it.key })
+            .groupBy { it.packageName }
+        val sortedDownloads = liveDownloads.sortedByDescending { it.postTimeMs }
+        LauncherNotificationHub.updateNotifications(
+            grouped = grouped,
+            navigation = bestNavigation,
+            downloads = sortedDownloads,
+            deviceBridge = bestDeviceBridge,
+        )
+        if (mediaIntentUpdated && trackedController != null) {
+            refreshMediaState()
+        }
+    }
+
+    private fun extractLatestMessagingStylePair(extras: Bundle): Pair<String?, String?> = runCatching {
+        @Suppress("DEPRECATION")
+        val parcels: Array<Parcelable>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
+        } else {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        }
+        val lastBundle = parcels?.lastOrNull() as? Bundle ?: return null to null
+        val sender = lastBundle.getCharSequence("sender")?.toString()?.trim()
+        val text = lastBundle.getCharSequence("text")?.toString()?.trim()
+        sender to text
+    }.getOrDefault(null to null)
+
+    private fun startMediaTracking() {
+        val msm = getSystemService(MediaSessionManager::class.java) ?: return
+        mediaSessionManager = msm
+        val component = ComponentName(this, LauncherNotificationService::class.java)
+        runCatching {
+            msm.addOnActiveSessionsChangedListener(sessionsListener, component)
+            bindActiveMediaController(msm.getActiveSessions(component))
+        }
+    }
+
+    private fun refreshAvailableSessions() {
+        val msm = mediaSessionManager ?: return
+        val component = ComponentName(this, LauncherNotificationService::class.java)
+        runCatching { bindActiveMediaController(msm.getActiveSessions(component)) }
+    }
+
+    private fun stopMediaTracking() {
+        runCatching { trackedController?.unregisterCallback(controllerCallback) }
+        trackedController = null
+        runCatching { mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsListener) }
+        mediaSessionManager = null
+    }
+
+    private fun bindActiveMediaController(controllers: List<MediaController>?) {
+        val chosen = controllers?.firstOrNull { ctrl ->
+            val st = ctrl.playbackState?.state
+            st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+        } ?: controllers?.firstOrNull { ctrl ->
+            val st = ctrl.playbackState?.state
+            st == PlaybackState.STATE_PAUSED && ctrl.metadata != null
+        }
+
+        if (trackedController?.sessionToken != chosen?.sessionToken) {
+            runCatching { trackedController?.unregisterCallback(controllerCallback) }
+            trackedController = chosen
+            runCatching { chosen?.registerCallback(controllerCallback) }
+        }
+        refreshMediaState()
+    }
+
+    private fun refreshMediaState() {
+        val controller = trackedController
+        if (controller == null) {
+            LauncherNotificationHub.updateMedia(null, null)
+            return
+        }
+        val playback = controller.playbackState?.state ?: PlaybackState.STATE_NONE
+        val isActive = playback == PlaybackState.STATE_PLAYING ||
+            playback == PlaybackState.STATE_BUFFERING ||
+            playback == PlaybackState.STATE_PAUSED
+        val meta = controller.metadata
+        if (!isActive || meta == null) {
+            LauncherNotificationHub.updateMedia(null, null)
+            return
+        }
+
+        val title = (meta.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE))
+            ?.trim().orEmpty()
+        val artist = (meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE))
+            ?.trim().orEmpty()
+
+        if (title.isEmpty() && artist.isEmpty()) {
+            LauncherNotificationHub.updateMedia(null, null)
+            return
+        }
+
+        val rawArt: Bitmap? = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+        val scaledArt = rawArt?.let { bmp ->
+            runCatching {
+                if (bmp.width > 192 || bmp.height > 192) {
+                    Bitmap.createScaledBitmap(bmp, 160, 160, true)
+                } else {
+                    bmp
+                }
+            }.getOrNull()
+        }
+
+        val tint = extractAdaptiveAccent(scaledArt)
+        LauncherNotificationHub.updateMedia(
+            state = NowPlayingState(
+                packageName = controller.packageName,
+                title = title.ifEmpty { controller.packageName },
+                artist = artist,
+                isPlaying = playback == PlaybackState.STATE_PLAYING || playback == PlaybackState.STATE_BUFFERING,
+                albumArt = scaledArt?.asImageBitmap(),
+                accentTint = tint,
+                sessionActivity = controller.sessionActivity,
+                notificationIntent = mediaNotificationIntents[controller.packageName],
+            ),
+            controller = controller,
+        )
+    }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "Волна Лаунчер",
+  "language": "ru",
+  "theme": {
+    "mode": "auto",
+    "background": "aurora",
+    "accent": "wallpaper",
+    "font": "sans"
+  },
+  "home": {
+    "style": "wave",
+    "widgets": [],
+    "favorites": [
+      "org.telegram.messenger",
+      "ru.oneme.app",
+      "com.whatsapp",
+      "org.mozilla.firefox",
+      "com.google.android.apps.bard",
+      "com.deepseek.chat",
+      "com.android.settings"
+    ],
+    "iconSize": 44
+  },
+  "drawer": {
+    "hidden": [],
+    "search": true
+  }
+}

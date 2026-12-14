@@ -1,0 +1,1354 @@
+package studio.alot.volna.launcher.home.wave
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import studio.alot.volna.launcher.R
+import studio.alot.volna.launcher.core.ActiveDownloadItem
+import studio.alot.volna.launcher.core.ActiveNavigationState
+import studio.alot.volna.launcher.core.AppCatalogMemoryCache
+import studio.alot.volna.launcher.core.AppEntry
+import studio.alot.volna.launcher.core.BluetoothAudioStateBridge
+import studio.alot.volna.launcher.core.HapticsEngine
+import studio.alot.volna.launcher.core.LauncherNotificationHub
+import studio.alot.volna.launcher.core.LiveNotificationTelemetry
+import studio.alot.volna.launcher.core.ManeuverDirection
+import studio.alot.volna.launcher.core.NowPlayingState
+import studio.alot.volna.launcher.core.WaveLauncherState
+import studio.alot.volna.launcher.theme.LocalIsDarkTheme
+import studio.alot.volna.launcher.theme.MutedFrostText
+import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
+import studio.alot.volna.launcher.theme.ephemeralLiveGlass
+import studio.alot.volna.launcher.theme.specularGlass
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+/**
+ * Unified 120Hz Live Activities Hub hosting:
+ * 1. Rich Turn-by-Turn Navigation Cockpit (`WaveLiveNavigationCard` — Yandex Maps/Navigator, 2GIS, Google Maps, OSM)
+ * 2. Shimmering GigaAM-style File & Store Downloads (`WaveLiveDownloadsCard`)
+ * 3. Active Media Player (`WaveCollapsibleNowPlayingCard`)
+ *
+ * Every card supports:
+ * - Elastic horizontal swipe-to-minimize OR 1-tap `−` minimize button, folding smoothly into a
+ *   compact Dynamic-Island-style Orbit Micro-Chip strip (`WaveCollapsedLiveOrbitRow`) so the user
+ *   can declutter Home anytime and restore in 1 tap (or long-press a micro-chip to jump straight to the app!).
+ * - SystemUI-grade `PendingIntent` dispatching (`LauncherNotificationHub.fireNotificationClick`) with
+ *   Android 14–16 `ActivityOptions` background-activity-start privileges, behaving identically to
+ *   tapping the original notification in Android's notification shade.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveLiveActivitiesHub(
+    waveState: WaveLauncherState,
+    nowPlaying: NowPlayingState?,
+    accent: Color,
+    allApps: List<AppEntry> = AppCatalogMemoryCache.latest,
+    insideHorizontalPager: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val liveEnabled = waveState.ergonomics.showLiveActivities
+    val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
+    val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
+    val collapsedSessions by LauncherNotificationHub.collapsedLiveSessions.collectAsState()
+    val btDevice by BluetoothAudioStateBridge.connectedDevice.collectAsState()
+
+    val activeNav = if (liveEnabled) rawNav else null
+    val activeDownloads = if (liveEnabled) rawDownloads else emptyList()
+    val btMusicWidgetPinned = remember(waveState, btDevice, allApps) {
+        isPinnedBluetoothMusicWidgetActive(waveState, btDevice, allApps)
+    }
+
+    val navCollapsed = activeNav != null && LiveNotificationTelemetry.SESSION_NAVIGATION in collapsedSessions
+    val dlCollapsed = activeDownloads.isNotEmpty() && LiveNotificationTelemetry.SESSION_DOWNLOADS in collapsedSessions
+    val musicCollapsed = !btMusicWidgetPinned && nowPlaying != null && LiveNotificationTelemetry.SESSION_MUSIC in collapsedSessions
+
+    val hasAnyOrbitChip = navCollapsed || dlCollapsed || musicCollapsed
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = waveSpring()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // 0. Top Bluetooth Audio Onboarding & Pinned Music Player Widget
+        VolnaBluetoothMusicTopSection(
+            waveState = waveState,
+            allApps = allApps,
+            nowPlaying = nowPlaying,
+            accent = accent,
+        )
+
+        // 1. Compact Orbit Micro-Chip Strip for minimized live cards
+        AnimatedVisibility(
+            visible = hasAnyOrbitChip,
+            enter = fadeIn(waveSpring()) + scaleIn(waveSpring(), initialScale = 0.92f) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + scaleOut(waveSpring(), targetScale = 0.92f) + shrinkVertically(waveSpring()),
+        ) {
+            WaveCollapsedLiveOrbitRow(
+                collapsedNav = if (navCollapsed) activeNav else null,
+                collapsedDownloads = if (dlCollapsed) activeDownloads else emptyList(),
+                collapsedMusic = if (musicCollapsed) nowPlaying else null,
+                accent = accent,
+            )
+        }
+
+        // 2. Expanded Rich Navigation Cockpit Card
+        AnimatedVisibility(
+            visible = activeNav != null && !navCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            activeNav?.let { nav ->
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_NAVIGATION}:${nav.key}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = { LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_NAVIGATION, true) },
+                ) {
+                    WaveLiveNavigationCard(
+                        nav = nav,
+                        onMinimize = {
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_NAVIGATION, true)
+                        },
+                    )
+                }
+            }
+        }
+
+        // 3. Expanded Shimmering Downloads Card
+        AnimatedVisibility(
+            visible = activeDownloads.isNotEmpty() && !dlCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            if (activeDownloads.isNotEmpty()) {
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_DOWNLOADS}:${activeDownloads.first().key}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = { LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_DOWNLOADS, true) },
+                ) {
+                    WaveLiveDownloadsCard(
+                        downloads = activeDownloads,
+                        accent = accent,
+                        onMinimize = {
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_DOWNLOADS, true)
+                        },
+                    )
+                }
+            }
+        }
+
+        // 4. Expanded Now Playing Media Card
+        AnimatedVisibility(
+            visible = !btMusicWidgetPinned && nowPlaying != null && !musicCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            nowPlaying?.let { media ->
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_MUSIC}:${media.packageName}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = { LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_MUSIC, true) },
+                ) {
+                    WaveNowPlayingPill(
+                        nowPlaying = media,
+                        onMinimize = {
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_MUSIC, true)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Wraps any Live Activity card with 120Hz elastic horizontal drag-to-minimize physics + haptic tick.
+ */
+@Composable
+private fun SwipeCollapsibleLiveContainer(
+    sessionKey: String,
+    insideHorizontalPager: Boolean = false,
+    onMinimize: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val offsetX = remember(sessionKey) { Animatable(0f) }
+    val thresholdPx = with(density) { 64.dp.toPx() }
+    var tensionFired by remember(sessionKey) { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val progress = (abs(offsetX.value) / (thresholdPx * 1.6f)).coerceIn(0f, 1f)
+                translationX = offsetX.value
+                scaleX = 1f - 0.05f * progress
+                scaleY = 1f - 0.05f * progress
+                alpha = (1f - 0.55f * progress).coerceIn(0.35f, 1f)
+            }
+            .pointerInput(sessionKey, insideHorizontalPager) {
+                if (insideHorizontalPager) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { tensionFired = false },
+                    onDragEnd = {
+                        if (abs(offsetX.value) >= thresholdPx) {
+                            HapticsEngine.stage1Snap(context)
+                            onMinimize()
+                            scope.launch { offsetX.snapTo(0f) }
+                        } else {
+                            scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                    },
+                ) { change, dragAmount ->
+                    change.consume()
+                    val damped = offsetX.value + dragAmount * 0.85f
+                    if (!tensionFired && abs(damped) >= thresholdPx) {
+                        tensionFired = true
+                        HapticsEngine.swipeTensionTick(context)
+                    } else if (tensionFired && abs(damped) < thresholdPx * 0.8f) {
+                        tensionFired = false
+                    }
+                    scope.launch { offsetX.snapTo(damped) }
+                }
+            },
+    ) {
+        content()
+    }
+}
+
+/**
+ * Dynamic-Island-inspired Orbit Row displaying compact living micro-chips for minimized
+ * Navigation, Music, and Download cards:
+ * - Single tap: smoothly expands the card back onto the Home screen.
+ * - Long press: fires the original notification `PendingIntent` directly!
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun WaveCollapsedLiveOrbitRow(
+    collapsedNav: ActiveNavigationState?,
+    collapsedDownloads: List<ActiveDownloadItem>,
+    collapsedMusic: NowPlayingState?,
+    accent: Color,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+
+    val eqTransition = rememberInfiniteTransition(label = "orbitEq")
+    val eqPhase by eqTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "orbitEqPhase",
+    )
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("collapsed-live-orbit-row"),
+    ) {
+        // 1. Minimized Navigation Orbit Chip
+        if (collapsedNav != null) {
+            val navSummary = buildString {
+                if (!collapsedNav.distanceStep.isNullOrBlank()) {
+                    append(collapsedNav.distanceStep)
+                } else {
+                    append(collapsedNav.primaryInstruction.take(18))
+                }
+                val tripPart = collapsedNav.remainingDuration ?: collapsedNav.arrivalTime
+                if (!tripPart.isNullOrBlank()) {
+                    append(" · ")
+                    append(tripPart)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = collapsedNav.brandTint,
+                        fillAlpha = if (isDark) 0.72f else 0.86f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.9.dp, collapsedNav.brandTint.copy(alpha = 0.48f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_NAVIGATION, false)
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = collapsedNav.contentIntent,
+                                notificationKey = collapsedNav.key,
+                                autoCancel = collapsedNav.autoCancel,
+                                fallbackPackage = collapsedNav.packageName,
+                            )
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("orbit-chip-navigation"),
+            ) {
+                if (collapsedNav.maneuverBitmap != null) {
+                    Image(
+                        bitmap = collapsedNav.maneuverBitmap,
+                        contentDescription = collapsedNav.appName,
+                        modifier = Modifier.size(15.dp),
+                    )
+                } else {
+                    ManeuverArrowGlyph(maneuver = collapsedNav.maneuver, size = 14.dp, color = collapsedNav.brandTint)
+                }
+                Text(
+                    text = navSummary,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                ExpandChevronMicroGlyph(color = collapsedNav.brandTint)
+            }
+        }
+
+        // 2. Minimized Downloads Orbit Chip
+        if (collapsedDownloads.isNotEmpty()) {
+            val lead = collapsedDownloads.first()
+            val avgPct = collapsedDownloads.mapNotNull { it.progressPercent }.takeIf { it.isNotEmpty() }?.average()?.toInt()
+            val dlLabel = buildString {
+                if (avgPct != null) {
+                    append("$avgPct%")
+                } else {
+                    append(lead.title.take(14))
+                }
+                if (collapsedDownloads.size > 1) {
+                    append(" (${collapsedDownloads.size})")
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = accent,
+                        fillAlpha = if (isDark) 0.72f else 0.86f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.9.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_DOWNLOADS, false)
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = lead.contentIntent,
+                                notificationKey = lead.key,
+                                autoCancel = lead.autoCancel,
+                                fallbackPackage = lead.packageName,
+                            )
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("orbit-chip-downloads"),
+            ) {
+                Canvas(Modifier.size(14.dp)) {
+                    val sw = 2.dp.toPx()
+                    drawCircle(color = primaryText.copy(alpha = 0.16f), style = Stroke(width = sw))
+                    val sweep = if (avgPct != null) (avgPct / 100f) * 360f else 110f
+                    val start = if (avgPct != null) -90f else (eqPhase / (2f * PI.toFloat())) * 360f
+                    drawArc(
+                        color = accent,
+                        startAngle = start,
+                        sweepAngle = sweep.coerceAtLeast(24f),
+                        useCenter = false,
+                        style = Stroke(width = sw, cap = StrokeCap.Round),
+                    )
+                }
+                Text(
+                    text = dlLabel,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                ExpandChevronMicroGlyph(color = accent)
+            }
+        }
+
+        // 3. Minimized Music Orbit Chip (with inline Play/Pause tap + 1-tap restore!)
+        if (collapsedMusic != null) {
+            val mColor = collapsedMusic.accentTint
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = mColor,
+                        fillAlpha = if (isDark) 0.72f else 0.86f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.9.dp, mColor.copy(alpha = 0.44f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_MUSIC, false)
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = collapsedMusic.notificationIntent ?: collapsedMusic.sessionActivity,
+                                fallbackPackage = collapsedMusic.packageName,
+                            )
+                        },
+                    )
+                    .padding(start = 8.dp, end = 9.dp, top = 5.dp, bottom = 5.dp)
+                    .testTag("orbit-chip-music"),
+            ) {
+                if (collapsedMusic.albumArt != null) {
+                    Image(
+                        bitmap = collapsedMusic.albumArt,
+                        contentDescription = collapsedMusic.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(18.dp).clip(CircleShape),
+                    )
+                } else {
+                    HeadphonesVectorGlyph(size = 14.dp, color = mColor)
+                }
+
+                // Animated 3-bar equalizer pulse when playing
+                Canvas(Modifier.width(11.dp).height(12.dp)) {
+                    val barW = 2.2.dp.toPx()
+                    val xs = floatArrayOf(barW * 0.6f, size.width * 0.5f, size.width - barW * 0.6f)
+                    xs.forEachIndexed { i, cx ->
+                        val frac = if (collapsedMusic.isPlaying) {
+                            0.35f + 0.65f * abs(sin(eqPhase + i * 1.05f))
+                        } else {
+                            0.30f
+                        }
+                        val bh = size.height * frac
+                        drawLine(
+                            color = mColor,
+                            start = Offset(cx, (size.height + bh) / 2f),
+                            end = Offset(cx, (size.height - bh) / 2f),
+                            strokeWidth = barW,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                Text(
+                    text = collapsedMusic.title.take(18),
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(mColor.copy(alpha = 0.24f))
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.playOrToggleMedia()
+                        },
+                ) {
+                    PlayPauseVectorGlyph(isPlaying = collapsedMusic.isPlaying, size = 10.dp, color = primaryText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MinimizeCardMicroButton(
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primaryText = adaptivePrimaryTextColor()
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(primaryText.copy(alpha = 0.08f))
+            .border(0.7.dp, tint.copy(alpha = 0.28f), CircleShape)
+            .clickable(
+                onClickLabel = stringResource(R.string.live_card_minimize_cd),
+                onClick = onClick,
+            ),
+    ) {
+        Canvas(Modifier.size(10.dp)) {
+            val sw = 1.6.dp.toPx()
+            // Sleek collapse chevron-bar glyph
+            drawLine(
+                color = primaryText.copy(alpha = 0.78f),
+                start = Offset(size.width * 0.16f, size.height * 0.50f),
+                end = Offset(size.width * 0.84f, size.height * 0.50f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpandChevronMicroGlyph(color: Color) {
+    Canvas(Modifier.size(9.dp)) {
+        val p = Path().apply {
+            moveTo(size.width * 0.20f, size.height * 0.36f)
+            lineTo(size.width * 0.50f, size.height * 0.68f)
+            lineTo(size.width * 0.80f, size.height * 0.36f)
+        }
+        drawPath(
+            path = p,
+            color = color,
+            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveLiveNavigationCard(
+    nav: ActiveNavigationState,
+    onMinimize: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val brandColor = nav.brandTint
+    val shape = RoundedCornerShape(22.dp)
+
+    val pulseTransition = rememberInfiniteTransition(label = "navBeacon")
+    val beaconAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "navBeaconAlpha",
+    )
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = shape,
+                accentTint = brandColor,
+                fillAlpha = if (isDark) 0.72f else 0.86f,
+                cornerRadiusDp = 22.dp,
+            )
+            .border(1.dp, brandColor.copy(alpha = 0.40f), shape)
+            .clickable {
+                HapticsEngine.stage1Snap(context)
+                LauncherNotificationHub.fireNotificationClick(
+                    context = context,
+                    intent = nav.contentIntent,
+                    notificationKey = nav.key,
+                    autoCancel = nav.autoCancel,
+                    fallbackPackage = nav.packageName,
+                )
+            }
+            .padding(13.dp)
+            .testTag("live-navigation-card"),
+    ) {
+        // 1. Top Header Bar: App Badge + Camera/Alert or Public Transit Pill + Minimize Button
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (nav.appIcon != null) {
+                Image(
+                    bitmap = nav.appIcon,
+                    contentDescription = nav.appName,
+                    modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
+                )
+            } else {
+                Canvas(Modifier.size(6.5.dp)) {
+                    drawCircle(color = brandColor.copy(alpha = beaconAlpha))
+                }
+            }
+            Text(
+                text = nav.appName,
+                color = brandColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (!nav.roadAlertBadge.isNullOrBlank()) {
+                val warnColor = Color(0xFFFFB74D)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(warnColor.copy(alpha = if (isDark) 0.22f else 0.18f))
+                        .border(0.75.dp, warnColor.copy(alpha = 0.50f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = nav.roadAlertBadge,
+                        color = if (isDark) warnColor else Color(0xFFB45309),
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            } else if (!nav.transitBadge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(brandColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = nav.transitBadge,
+                        color = primaryText,
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (onMinimize != null) {
+                MinimizeCardMicroButton(
+                    tint = brandColor,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onMinimize()
+                    },
+                )
+            }
+        }
+
+        // 2. Hero Maneuver Section: 52dp Turn Pedestal + Bold Distance & Street Hierarchy
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(brandColor.copy(alpha = if (isDark) 0.22f else 0.16f))
+                    .border(1.dp, brandColor.copy(alpha = 0.45f), RoundedCornerShape(15.dp)),
+            ) {
+                if (nav.maneuverBitmap != null) {
+                    Image(
+                        bitmap = nav.maneuverBitmap,
+                        contentDescription = nav.primaryInstruction,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(32.dp),
+                    )
+                } else {
+                    ManeuverArrowGlyph(
+                        maneuver = nav.maneuver,
+                        size = 26.dp,
+                        color = brandColor,
+                    )
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (!nav.distanceStep.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = nav.distanceStep,
+                            color = primaryText,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp,
+                        )
+                        if (!nav.nextTurnOrLaneHint.isNullOrBlank()) {
+                            Text(
+                                text = nav.nextTurnOrLaneHint,
+                                color = brandColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 2.5.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = nav.primaryInstruction,
+                        color = primaryText.copy(alpha = 0.94f),
+                        fontSize = 14.5.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = nav.primaryInstruction,
+                        color = primaryText,
+                        fontSize = 16.sp,
+                        lineHeight = 20.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!nav.nextTurnOrLaneHint.isNullOrBlank()) {
+                        Text(
+                            text = nav.nextTurnOrLaneHint,
+                            color = brandColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (!nav.secondaryDetail.isNullOrBlank()) {
+                    Text(
+                        text = nav.secondaryDetail,
+                        color = MutedFrostText,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 3. Visual Lane Guidance Strip extracted from custom RemoteViews (Yandex / 2GIS / Google Maps)
+        if (nav.laneBitmap != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.10f))
+                    .border(0.75.dp, primaryText.copy(alpha = 0.10f), RoundedCornerShape(11.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Image(
+                    bitmap = nav.laneBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.height(24.dp),
+                )
+            }
+        }
+
+        // 4. Structured 3-Gauge Trip Dashboard (Time Left · Remaining Distance · Arrival Time)
+        val hasStructuredGauges = !nav.remainingDuration.isNullOrBlank() ||
+            !nav.remainingDistance.isNullOrBlank() ||
+            !nav.arrivalTime.isNullOrBlank()
+
+        if (hasStructuredGauges) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                nav.remainingDuration?.takeIf { it.isNotBlank() }?.let { dur ->
+                    NavMetricPill(
+                        label = stringResource(R.string.nav_metric_time),
+                        value = dur,
+                        accent = brandColor,
+                        primaryText = primaryText,
+                        isDark = isDark,
+                        highlight = true,
+                    )
+                }
+                nav.remainingDistance?.takeIf { it.isNotBlank() }?.let { dist ->
+                    NavMetricPill(
+                        label = stringResource(R.string.nav_metric_distance),
+                        value = dist,
+                        accent = brandColor,
+                        primaryText = primaryText,
+                        isDark = isDark,
+                        highlight = false,
+                    )
+                }
+                nav.arrivalTime?.takeIf { it.isNotBlank() }?.let { eta ->
+                    NavMetricPill(
+                        label = stringResource(R.string.nav_metric_eta),
+                        value = eta,
+                        accent = brandColor,
+                        primaryText = primaryText,
+                        isDark = isDark,
+                        highlight = false,
+                    )
+                }
+            }
+        } else if (!nav.etaSummary.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(brandColor.copy(alpha = if (isDark) 0.18f else 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Canvas(Modifier.size(5.5.dp)) {
+                    drawCircle(color = brandColor.copy(alpha = beaconAlpha))
+                }
+                Text(
+                    text = nav.etaSummary,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // 5. Multi-Segment Traffic / Route Progress Bar (Android 16 ProgressStyle segments or classic progress)
+        if (nav.trafficSegments.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.5.dp)
+                    .clip(CircleShape),
+            ) {
+                nav.trafficSegments.forEach { seg ->
+                    Box(
+                        modifier = Modifier
+                            .weight(seg.weight.coerceAtLeast(0.05f))
+                            .fillMaxHeight()
+                            .background(Color(seg.colorArgb)),
+                    )
+                }
+            }
+        } else if (nav.routeProgress != null) {
+            val animRoute by animateFloatAsState(
+                targetValue = nav.routeProgress.coerceIn(0.03f, 1f),
+                animationSpec = waveSpring(),
+                label = "navRouteProgress",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(primaryText.copy(alpha = 0.10f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(animRoute)
+                        .clip(CircleShape)
+                        .background(brandColor),
+                )
+            }
+        }
+
+        // 6. Quick Action Buttons from the Original Navigator Notification (e.g. "Завершить", "Звук")
+        if (nav.actions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                nav.actions.forEach { act ->
+                    val chipColor = if (act.isDestructive) Color(0xFFFF8A80) else brandColor
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(chipColor.copy(alpha = 0.16f))
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                LauncherNotificationHub.fireActionClick(context, act.actionIntent)
+                            }
+                            .padding(horizontal = 11.dp, vertical = 5.5.dp),
+                    ) {
+                        Text(
+                            text = act.title,
+                            color = if (act.isDestructive) chipColor else primaryText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavMetricPill(
+    label: String,
+    value: String,
+    accent: Color,
+    primaryText: Color,
+    isDark: Boolean,
+    highlight: Boolean,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (highlight) {
+                    accent.copy(alpha = if (isDark) 0.22f else 0.15f)
+                } else {
+                    primaryText.copy(alpha = if (isDark) 0.07f else 0.06f)
+                },
+            )
+            .border(
+                width = 0.7.dp,
+                color = if (highlight) accent.copy(alpha = 0.38f) else primaryText.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .padding(horizontal = 9.dp, vertical = 4.5.dp),
+    ) {
+        Text(
+            text = label,
+            color = MutedFrostText,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            color = if (highlight) primaryText else primaryText.copy(alpha = 0.92f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * GigaAM-inspired Shimmering Specular Glass Downloads & App Updates Card with Minimize support
+ * and SystemUI-grade `PendingIntent` click handling.
+ */
+@Composable
+fun WaveLiveDownloadsCard(
+    downloads: List<ActiveDownloadItem>,
+    accent: Color,
+    onMinimize: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val visibleItems = downloads.take(3)
+    val extraCount = (downloads.size - visibleItems.size).coerceAtLeast(0)
+
+    val shimmerTransition = rememberInfiniteTransition(label = "dlCaustic")
+    val shimmerPhase by shimmerTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "dlShimmerPhase",
+    )
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = accent,
+                fillAlpha = if (isDark) 0.68f else 0.82f,
+                cornerRadiusDp = 18.dp,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("live-downloads-card"),
+    ) {
+        visibleItems.forEachIndexed { idx, item ->
+            key(item.key) {
+                if (idx > 0) {
+                    HorizontalDivider(color = primaryText.copy(alpha = 0.08f))
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = item.contentIntent,
+                                notificationKey = item.key,
+                                autoCancel = item.autoCancel,
+                                fallbackPackage = item.packageName,
+                            )
+                        },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (item.appIcon != null) {
+                            Image(
+                                bitmap = item.appIcon,
+                                contentDescription = item.appName,
+                                modifier = Modifier.size(18.dp).clip(RoundedCornerShape(4.5.dp)),
+                            )
+                        } else {
+                            DownloadArrowVectorGlyph(size = 15.dp, color = accent)
+                        }
+
+                        Text(
+                            text = item.title,
+                            color = primaryText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        if (item.progressPercent != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(accent.copy(alpha = if (isDark) 0.22f else 0.15f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "${item.progressPercent}%",
+                                    color = accent,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        } else {
+                            DownloadArrowVectorGlyph(size = 13.dp, color = accent)
+                        }
+
+                        if (idx == 0 && onMinimize != null) {
+                            MinimizeCardMicroButton(
+                                tint = accent,
+                                onClick = {
+                                    HapticsEngine.stage1Snap(context)
+                                    onMinimize()
+                                },
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = item.detailLine,
+                            color = MutedFrostText,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        item.actions.forEach { act ->
+                            Text(
+                                text = act.title,
+                                color = if (act.isDestructive) Color(0xFFFF8A80) else accent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        HapticsEngine.stage1Snap(context)
+                                        LauncherNotificationHub.fireActionClick(context, act.actionIntent)
+                                    }
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    val targetFrac = (item.progressFraction ?: 0f).coerceIn(0.03f, 1f)
+                    val smoothFrac by animateFloatAsState(
+                        targetValue = targetFrac,
+                        animationSpec = waveSpring(),
+                        label = "dlSmoothFrac",
+                    )
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.5.dp)
+                            .clip(CircleShape),
+                    ) {
+                        val r = CornerRadius(size.height / 2f, size.height / 2f)
+                        drawRoundRect(
+                            color = primaryText.copy(alpha = 0.12f),
+                            size = size,
+                            cornerRadius = r,
+                        )
+                        if (item.isIndeterminate) {
+                            val segW = size.width * 0.36f
+                            val startX = -segW + (size.width + segW) * shimmerPhase
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(accent.copy(alpha = 0.25f), accent, accent.copy(alpha = 0.25f)),
+                                    startX = startX,
+                                    endX = startX + segW,
+                                ),
+                                topLeft = Offset(startX.coerceAtLeast(0f), 0f),
+                                size = Size((startX + segW).coerceAtMost(size.width) - startX.coerceAtLeast(0f), size.height),
+                                cornerRadius = r,
+                            )
+                        } else {
+                            val barW = (size.width * smoothFrac).coerceAtLeast(size.height)
+                            val sheenCenter = barW * shimmerPhase
+                            val sheenHalf = (barW * 0.35f).coerceAtLeast(16.dp.toPx())
+                            drawRoundRect(
+                                color = accent,
+                                size = Size(barW, size.height),
+                                cornerRadius = r,
+                            )
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.42f),
+                                        Color.Transparent,
+                                    ),
+                                    startX = sheenCenter - sheenHalf,
+                                    endX = sheenCenter + sheenHalf,
+                                ),
+                                size = Size(barW, size.height),
+                                cornerRadius = r,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (extraCount > 0) {
+            Text(
+                text = stringResource(R.string.live_downloads_more_fmt, extraCount),
+                color = MutedFrostText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+/**
+ * Custom 120Hz Canvas Vector Maneuver Glyph for turn-by-turn navigation fallback when a navigator
+ * notification omits a `largeIcon` or `RemoteViews` arrow bitmap.
+ */
+@Composable
+fun ManeuverArrowGlyph(
+    maneuver: ManeuverDirection,
+    size: Dp,
+    color: Color,
+) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        when (maneuver) {
+            ManeuverDirection.ARRIVED -> {
+                drawCircle(color = color, radius = w * 0.30f, center = Offset(w * 0.5f, h * 0.44f), style = stroke)
+                drawCircle(color = color, radius = w * 0.11f, center = Offset(w * 0.5f, h * 0.44f))
+            }
+
+            ManeuverDirection.ROUNDABOUT -> {
+                drawCircle(color = color, radius = w * 0.23f, center = Offset(w * 0.5f, h * 0.52f), style = stroke)
+                val p = Path().apply {
+                    moveTo(w * 0.5f, h * 0.88f)
+                    lineTo(w * 0.5f, h * 0.75f)
+                    moveTo(w * 0.5f, h * 0.29f)
+                    lineTo(w * 0.5f, h * 0.12f)
+                    moveTo(w * 0.36f, h * 0.24f)
+                    lineTo(w * 0.5f, h * 0.11f)
+                    lineTo(w * 0.64f, h * 0.24f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.UTURN -> {
+                val p = Path().apply {
+                    moveTo(w * 0.66f, h * 0.84f)
+                    lineTo(w * 0.66f, h * 0.38f)
+                    cubicTo(w * 0.66f, h * 0.16f, w * 0.30f, h * 0.16f, w * 0.30f, h * 0.38f)
+                    lineTo(w * 0.30f, h * 0.70f)
+                    moveTo(w * 0.17f, h * 0.57f)
+                    lineTo(w * 0.30f, h * 0.72f)
+                    lineTo(w * 0.43f, h * 0.57f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.LEFT, ManeuverDirection.SHARP_LEFT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.64f, h * 0.86f)
+                    lineTo(w * 0.64f, h * 0.44f)
+                    quadraticTo(w * 0.64f, h * 0.32f, w * 0.50f, h * 0.32f)
+                    lineTo(w * 0.20f, h * 0.32f)
+                    moveTo(w * 0.35f, h * 0.18f)
+                    lineTo(w * 0.18f, h * 0.32f)
+                    lineTo(w * 0.35f, h * 0.46f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.RIGHT, ManeuverDirection.SHARP_RIGHT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.36f, h * 0.86f)
+                    lineTo(w * 0.36f, h * 0.44f)
+                    quadraticTo(w * 0.36f, h * 0.32f, w * 0.50f, h * 0.32f)
+                    lineTo(w * 0.80f, h * 0.32f)
+                    moveTo(w * 0.65f, h * 0.18f)
+                    lineTo(w * 0.82f, h * 0.32f)
+                    lineTo(w * 0.65f, h * 0.46f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.SLIGHT_LEFT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.60f, h * 0.86f)
+                    lineTo(w * 0.60f, h * 0.52f)
+                    lineTo(w * 0.26f, h * 0.20f)
+                    moveTo(w * 0.25f, h * 0.39f)
+                    lineTo(w * 0.25f, h * 0.19f)
+                    lineTo(w * 0.45f, h * 0.19f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.SLIGHT_RIGHT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.40f, h * 0.86f)
+                    lineTo(w * 0.40f, h * 0.52f)
+                    lineTo(w * 0.74f, h * 0.20f)
+                    moveTo(w * 0.55f, h * 0.19f)
+                    lineTo(w * 0.75f, h * 0.19f)
+                    lineTo(w * 0.75f, h * 0.39f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+
+            ManeuverDirection.STRAIGHT -> {
+                val p = Path().apply {
+                    moveTo(w * 0.50f, h * 0.86f)
+                    lineTo(w * 0.50f, h * 0.16f)
+                    moveTo(w * 0.32f, h * 0.34f)
+                    lineTo(w * 0.50f, h * 0.15f)
+                    lineTo(w * 0.68f, h * 0.34f)
+                }
+                drawPath(p, color = color, style = stroke)
+            }
+        }
+    }
+}
