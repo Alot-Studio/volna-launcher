@@ -224,3 +224,4 @@ cd volna-launcher
 - Разработка и поддержка: **[Alot Studio](https://alot.studio)** — [`github.com/Alot-Studio/volna-launcher`](https://github.com/Alot-Studio/volna-launcher).
 - Благодарим открытые проекты [`MedTahiri/ai-launcher-android`](https://github.com/MedTahiri/ai-launcher-android) (MIT) и [`k2-fsa/sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0, офлайн-распознавание речи).
 - Код распространяется по лицензии **[Apache License 2.0](LICENSE)** (уведомления об атрибуции — в [`NOTICE`](NOTICE)). Названия **Волна Лаунчер**, **Volna Launcher**, **Alot Studio** и фирменная айдентика защищены разделом 6 лицензии Apache 2.0.
+- Политика конфиденциальности (Google Play / APK): **[`PRIVACY.md`](PRIVACY.md)** — 0% сбора данных, вся обработка локально на устройстве.

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Политика конфиденциальности · Privacy Policy — Волна Лаунчер (Volna Launcher)</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #071522;
+      --card: rgba(14, 34, 52, 0.82);
+      --border: rgba(82, 229, 208, 0.28);
+      --text: #eef6fb;
+      --muted: #9ec0d4;
+      --accent: #52e5d0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 80% 10%, #10324a 0%, #071522 60%);
+      color: var(--text);
+      line-height: 1.62;
+      padding: 32px 16px 64px;
+    }
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+    }
+    h1 { font-size: 1.75rem; margin-top: 0; line-height: 1.25; }
+    h2 { font-size: 1.22rem; color: var(--accent); margin-top: 28px; }
+    p, li { color: var(--text); font-size: 0.98rem; }
+    .meta, .muted { color: var(--muted); font-size: 0.92rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .pill {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(82, 229, 208, 0.14);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.86rem;
+      margin-right: 8px;
+      margin-bottom: 12px;
+    }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 10px; }
+    .divider {
+      height: 1px;
+      background: var(--border);
+      margin: 40px 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div>
+      <span class="pill">0% сбора данных</span>
+      <span class="pill">Без рекламы и трекеров</span>
+      <span class="pill"><a href="#en">English below ↓</a></span>
+    </div>
+    <h1>Политика конфиденциальности — Волна Лаунчер</h1>
+    <p class="meta">Дата вступления в силу: 15 декабря 2026 г. · Пакет: <code>studio.alot.volna.launcher</code> · Разработчик: <a href="https://alot.studio">Alot Studio</a> · Исходный код: <a href="https://github.com/Alot-Studio/volna-launcher">GitHub (Apache 2.0)</a></p>
+
+    <h2>1. Главное простыми словами</h2>
+    <p><strong>«Волна Лаунчер» не собирает, не хранит на серверах, не продаёт и не передаёт третьим лицам ваши персональные данные.</strong> В приложении нет рекламы, аналитических SDK, облачных аккаунтов и собственных серверов. Все данные обрабатываются исключительно внутри вашего телефона.</p>
+
+    <h2>2. Как работают разрешения (только на вашем устройстве)</h2>
+    <ul>
+      <li><strong>Календарь (<code>READ_CALENDAR</code>, по желанию):</strong> читает ближайшие события системного календаря Android, чтобы показать карточку встреч и кнопку быстрого входа на онлайн-звонок на главном экране. Данные не изменяются и не покидают телефон.</li>
+      <li><strong>Контакты (<code>READ_CONTACTS</code>, по желанию):</strong> позволяет находить контакты в поиске лаунчера локально на телефоне.</li>
+      <li><strong>Микрофон (<code>RECORD_AUDIO</code>, по желанию):</strong> записывает речь до 40 секунд только при нажатии вами кнопки микрофона для офлайн-диктовки прямо на процессоре смартфона (<code>sherpa-onnx</code>). Аудио никуда не отправляется.</li>
+      <li><strong>Уведомления (<code>NotificationListenerService</code>, по желанию):</strong> показывает предпросмотр сообщений у избранных иконок, позволяет откладывать уведомления на час и управлять активным плеером и маршрутом на главном экране.</li>
+      <li><strong>Специальные возможности (<code>AccessibilityService</code>, по желанию):</strong> используются исключительно для блокировки экрана двойным касанием и открытия шторки уведомлений. Служба не читает текст с экрана, не анализирует окна других приложений и не собирает данные (<code>isAccessibilityTool = false</code>).</li>
+      <li><strong>Буфер обмена:</strong> локально в оперативной памяти определяет телефон, адрес или ссылку при возврате домой, чтобы предложить кнопки звонка, чата или маршрута.</li>
+      <li><strong>Интернет (<code>INTERNET</code>):</strong> используется только по вашему нажатию для разового скачивания открытой офлайн-модели распознавания речи с GitHub. Фоновых запросов нет.</li>
+    </ul>
+
+    <h2>3. Хранение и удаление данных</h2>
+    <p>Все настройки хранятся только во внутренней памяти приложения на вашем устройстве. Чтобы полностью стереть их, очистите хранилище приложения в системных настройках Android или удалите «Волна Лаунчер» с телефона.</p>
+
+    <h2>4. Контакты</h2>
+    <p>Сайт разработчика: <a href="https://alot.studio">https://alot.studio</a> · Обращения: <a href="https://github.com/Alot-Studio/volna-launcher/issues">GitHub Issues</a>.</p>
+
+    <div class="divider" id="en"></div>
+
+    <h1>Privacy Policy — Volna Launcher</h1>
+    <p class="meta">Effective date: December 15, 2026 · Package: <code>studio.alot.volna.launcher</code> · Developer: <a href="https://alot.studio">Alot Studio</a> · Source code: <a href="https://github.com/Alot-Studio/volna-launcher">GitHub (Apache 2.0)</a></p>
+
+    <h2>1. Summary</h2>
+    <p><strong>Volna Launcher does not collect, store on external servers, sell, or share any personal or sensitive user data.</strong> There are zero ads, zero analytics or tracking SDKs, zero cloud accounts, and zero developer servers.</p>
+
+    <h2>2. Optional Permissions (Strictly On-Device)</h2>
+    <ul>
+      <li><strong>Calendar (<code>READ_CALENDAR</code>, optional):</strong> Reads local Android Calendar events on-device to show upcoming meetings and 1-tap video-call join buttons on your home screen.</li>
+      <li><strong>Contacts (<code>READ_CONTACTS</code>, optional):</strong> Enables local contact lookup in launcher search on your device.</li>
+      <li><strong>Microphone (<code>RECORD_AUDIO</code>, optional):</strong> Captures up to 40s of speech solely when you tap the microphone button for on-device offline transcription (<code>sherpa-onnx</code>). Audio never leaves your device.</li>
+      <li><strong>Notification Access (<code>NotificationListenerService</code>, optional):</strong> Powers inline message previews, 1-hour snooze, media controls, and live navigation cues locally in RAM.</li>
+      <li><strong>Accessibility Service (<code>AccessibilityService</code>, optional):</strong> Used strictly to execute user-initiated double-tap screen lock (<code>GLOBAL_ACTION_LOCK_SCREEN</code>) and notification shade expansion (<code>GLOBAL_ACTION_NOTIFICATIONS</code>). It never reads screen text, UI trees, or keystrokes, and never transmits data (<code>isAccessibilityTool = false</code>).</li>
+      <li><strong>Internet (<code>INTERNET</code>):</strong> Used only when you explicitly request to download the open-source offline speech recognition model from GitHub.</li>
+    </ul>
+
+    <h2>3. Data Deletion &amp; Contact</h2>
+    <p>All settings live solely in local device storage and are permanently deleted when you clear app storage in Android Settings or uninstall Volna Launcher. Contact Alot Studio at <a href="https://alot.studio">https://alot.studio</a> or <a href="https://github.com/Alot-Studio/volna-launcher/issues">GitHub Issues</a>.</p>
+  </main>
+</body>
+</html>
