@@ -1132,15 +1132,14 @@ class HardwareAndRoutersTest {
             calendarReady = false,
             offlineVoiceReady = false,
             contactsReady = false,
-            doubleTapLockReady = false,
         )
-        assertEquals(6, empty.totalCount)
+        assertEquals(5, empty.totalCount)
         assertEquals(0, empty.completedCount)
         assertEquals(0f, empty.progressFraction, 0.001f)
 
         val partial = empty.copy(isDefaultHome = true, notificationsReady = true, calendarReady = true)
         assertEquals(3, partial.completedCount)
-        assertEquals(0.5f, partial.progressFraction, 0.001f)
+        assertEquals(0.6f, partial.progressFraction, 0.001f)
 
         val full = studio.alot.volna.launcher.home.wave.OnboardingReadinessSnapshot(
             isDefaultHome = true,
@@ -1148,9 +1147,8 @@ class HardwareAndRoutersTest {
             calendarReady = true,
             offlineVoiceReady = true,
             contactsReady = true,
-            doubleTapLockReady = true,
         )
-        assertEquals(6, full.completedCount)
+        assertEquals(5, full.completedCount)
         assertEquals(1.0f, full.progressFraction, 0.001f)
     }
 

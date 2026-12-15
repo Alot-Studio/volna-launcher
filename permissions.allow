@@ -22,6 +22,5 @@ android.permission.BIND_APPWIDGET
 # Service permission for inline notifications, snooze, and active MediaSession tracking.
 android.permission.BIND_NOTIFICATION_LISTENER_SERVICE
 # Service permission for optional double-tap screen lock and OEM shade fallback.
-android.permission.BIND_ACCESSIBILITY_SERVICE
 # Added by AndroidX for private broadcast receivers: gives no access to anything.
 studio.alot.volna.launcher.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION

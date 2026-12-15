@@ -78,7 +78,6 @@
       <li><strong>Контакты (<code>READ_CONTACTS</code>, по желанию):</strong> позволяет находить контакты в поиске лаунчера локально на телефоне.</li>
       <li><strong>Микрофон (<code>RECORD_AUDIO</code>, по желанию):</strong> записывает речь до 40 секунд только при нажатии вами кнопки микрофона для офлайн-диктовки прямо на процессоре смартфона (<code>sherpa-onnx</code>). Аудио никуда не отправляется.</li>
       <li><strong>Уведомления (<code>NotificationListenerService</code>, по желанию):</strong> показывает предпросмотр сообщений у избранных иконок, позволяет откладывать уведомления на час и управлять активным плеером и маршрутом на главном экране.</li>
-      <li><strong>Специальные возможности (<code>AccessibilityService</code>, по желанию):</strong> используются исключительно для блокировки экрана двойным касанием и открытия шторки уведомлений. Служба не читает текст с экрана, не анализирует окна других приложений и не собирает данные (<code>isAccessibilityTool = false</code>).</li>
       <li><strong>Буфер обмена:</strong> локально в оперативной памяти определяет телефон, адрес или ссылку при возврате домой, чтобы предложить кнопки звонка, чата или маршрута.</li>
       <li><strong>Интернет (<code>INTERNET</code>):</strong> используется только по вашему нажатию для разового скачивания открытой офлайн-модели распознавания речи с GitHub. Фоновых запросов нет.</li>
     </ul>
@@ -103,7 +102,6 @@
       <li><strong>Contacts (<code>READ_CONTACTS</code>, optional):</strong> Enables local contact lookup in launcher search on your device.</li>
       <li><strong>Microphone (<code>RECORD_AUDIO</code>, optional):</strong> Captures up to 40s of speech solely when you tap the microphone button for on-device offline transcription (<code>sherpa-onnx</code>). Audio never leaves your device.</li>
       <li><strong>Notification Access (<code>NotificationListenerService</code>, optional):</strong> Powers inline message previews, 1-hour snooze, media controls, and live navigation cues locally in RAM.</li>
-      <li><strong>Accessibility Service (<code>AccessibilityService</code>, optional):</strong> Used strictly to execute user-initiated double-tap screen lock (<code>GLOBAL_ACTION_LOCK_SCREEN</code>) and notification shade expansion (<code>GLOBAL_ACTION_NOTIFICATIONS</code>). It never reads screen text, UI trees, or keystrokes, and never transmits data (<code>isAccessibilityTool = false</code>).</li>
       <li><strong>Internet (<code>INTERNET</code>):</strong> Used only when you explicitly request to download the open-source offline speech recognition model from GitHub.</li>
     </ul>
 

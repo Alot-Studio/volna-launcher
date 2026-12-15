@@ -117,7 +117,6 @@ import studio.alot.volna.launcher.core.IconOverrideSpec
 import studio.alot.volna.launcher.core.IconPack
 import studio.alot.volna.launcher.core.IconPackManager
 import studio.alot.volna.launcher.core.InlineFolderState
-import studio.alot.volna.launcher.core.LauncherAccessibilityService
 import studio.alot.volna.launcher.core.LauncherBackupManager
 import studio.alot.volna.launcher.core.LauncherConfig
 import studio.alot.volna.launcher.core.LocalVolnaPosture
@@ -418,15 +417,6 @@ fun WaveRestrictedSettingsDialog(
                         runCatching {
                             context.startActivity(
                                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    }
-                    RestrictedAccessTarget.ACCESSIBILITY -> {
-                        LauncherAccessibilityService.ensureEnabledInManifest(context, true)
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         }
@@ -1429,7 +1419,6 @@ fun WaveSettingsSheet(
     val notifAllowed = remember(notifConnected) {
         notifConnected || LauncherNotificationHub.isListenerAllowed(context)
     }
-    val accConnected = remember { LauncherAccessibilityService.isConnected() }
     var localRestrictedGuide by remember { mutableStateOf<RestrictedAccessTarget?>(null) }
 
     val requestContacts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -3370,7 +3359,6 @@ fun WaveSettingsSheet(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf(
                                             "none" to stringResource(R.string.gesture_opt_none),
-                                            "lock" to stringResource(R.string.gesture_opt_lock),
                                             "notifications" to stringResource(R.string.gesture_opt_shade),
                                             "quick_settings" to stringResource(R.string.gesture_opt_quick_settings),
                                             "search" to stringResource(R.string.gesture_opt_search),
@@ -3381,13 +3369,6 @@ fun WaveSettingsSheet(
                                                         it.copy(gestures = it.gestures.copy(doubleTap = opt))
                                                     }
                                                     applyDraftLive(draft.copy(gestures = draft.gestures.copy(doubleTap = opt)))
-                                                    if (opt == "lock") {
-                                                        studio.alot.volna.launcher.core.Gestures.setEnabled(context, true)
-                                                        LauncherAccessibilityService.ensureEnabledInManifest(context, true)
-                                                        if (!LauncherAccessibilityService.isConnected()) {
-                                                            localRestrictedGuide = RestrictedAccessTarget.ACCESSIBILITY
-                                                        }
-                                                    }
                                                 })
                                         }
                                     }
@@ -3796,22 +3777,6 @@ fun WaveSettingsSheet(
                                         tone = if (contactsGranted) VolnaButtonTone.Connected else VolnaButtonTone.Tinted,
                                         onClick = {
                                             if (!contactsGranted) requestContacts.launch(Manifest.permission.READ_CONTACTS)
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-
-                                    VolnaGlassButton(
-                                        text = stringResource(R.string.grant_accessibility_btn) +
-                                            if (accConnected) " · ${stringResource(R.string.status_connected)}" else "",
-                                        accent = accent,
-                                        tone = if (accConnected) VolnaButtonTone.Connected else VolnaButtonTone.Tinted,
-                                        onClick = {
-                                            LauncherAccessibilityService.ensureEnabledInManifest(context, true)
-                                            if (!accConnected && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                localRestrictedGuide = RestrictedAccessTarget.ACCESSIBILITY
-                                            } else {
-                                                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                                            }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     )

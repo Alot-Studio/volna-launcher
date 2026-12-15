@@ -131,7 +131,6 @@ import studio.alot.volna.launcher.core.GigaModelState
 import studio.alot.volna.launcher.core.GigaTranscribeManager
 import studio.alot.volna.launcher.core.HapticIntensity
 import studio.alot.volna.launcher.core.HapticsEngine
-import studio.alot.volna.launcher.core.LauncherAccessibilityService
 import studio.alot.volna.launcher.core.LauncherBackupManager
 import studio.alot.volna.launcher.core.LauncherConfig
 import studio.alot.volna.launcher.core.LauncherNotificationHub
@@ -174,16 +173,14 @@ data class OnboardingReadinessSnapshot(
     val calendarReady: Boolean = false,
     val offlineVoiceReady: Boolean,
     val contactsReady: Boolean,
-    val doubleTapLockReady: Boolean,
 ) {
-    val totalCount: Int get() = 6
+    val totalCount: Int get() = 5
     val completedCount: Int
         get() = (if (isDefaultHome) 1 else 0) +
             (if (notificationsReady) 1 else 0) +
             (if (calendarReady) 1 else 0) +
             (if (offlineVoiceReady) 1 else 0) +
-            (if (contactsReady) 1 else 0) +
-            (if (doubleTapLockReady) 1 else 0)
+            (if (contactsReady) 1 else 0)
 
     val progressFraction: Float
         get() = (completedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
@@ -2383,7 +2380,6 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
     var micGranted by remember { mutableStateOf(GigaTranscribeManager.hasMicPermission(context)) }
     val gigaModelState by GigaTranscribeManager.modelState.collectAsState()
     var contactsGranted by remember { mutableStateOf(ContactResolver.hasContactsPermission(context)) }
-    var accConnected by remember { mutableStateOf(LauncherAccessibilityService.isConnected()) }
     var restrictedGuideTarget by remember { mutableStateOf<RestrictedAccessTarget?>(null) }
 
     fun refreshAllReadinessStates() {
@@ -2393,7 +2389,6 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
         VolnaCalendarAgendaBridge.refresh(context)
         micGranted = GigaTranscribeManager.hasMicPermission(context)
         contactsGranted = ContactResolver.hasContactsPermission(context)
-        accConnected = LauncherAccessibilityService.isConnected()
         GigaTranscribeManager.refreshModelState(context)
     }
 
@@ -2472,7 +2467,6 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
         calendarGranted,
         voiceFullyReady,
         contactsGranted,
-        accConnected,
     ) {
         OnboardingReadinessSnapshot(
             isDefaultHome = probedDefaultHome,
@@ -2480,7 +2474,6 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
             calendarReady = calendarGranted,
             offlineVoiceReady = voiceFullyReady,
             contactsReady = contactsGranted,
-            doubleTapLockReady = accConnected,
         )
     }
 
@@ -2737,35 +2730,6 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
             HapticsEngine.stage1Snap(context)
             if (!readiness.contactsReady) {
                 requestContactsLauncher.launch(Manifest.permission.READ_CONTACTS)
-            }
-        },
-    )
-
-    OnboardingChecklistItemCard(
-        title = stringResource(R.string.onb_s5_chk_lock_title),
-        whyText = stringResource(R.string.onb_s5_chk_lock_why),
-        isDone = readiness.doubleTapLockReady,
-        isRequired = false,
-        buttonText = stringResource(
-            if (readiness.doubleTapLockReady) R.string.onb_s5_lock_ok else R.string.onb_s5_lock_btn,
-        ),
-        accent = accent,
-        primaryText = primaryText,
-        isDark = isDark,
-        icon = { col -> ShieldPrivateGlyph(size = 16.dp, color = col) },
-        onActionClick = {
-            HapticsEngine.stage1Snap(context)
-            WaveStateRepository.update(context) { it.copy(onboardingStep = ONBOARDING_PAGE_COUNT - 1) }
-            LauncherAccessibilityService.ensureEnabledInManifest(context, true)
-            if (!readiness.doubleTapLockReady && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                restrictedGuideTarget = RestrictedAccessTarget.ACCESSIBILITY
-            } else {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
             }
         },
     )

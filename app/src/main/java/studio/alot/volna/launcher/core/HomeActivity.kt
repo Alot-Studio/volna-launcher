@@ -231,12 +231,6 @@ class HomeActivity : ComponentActivity() {
             } else {
                 NotificationDots.setEnabled(this@HomeActivity, false)
             }
-            val waveDoubleTapNeedsAcc = WaveStateRepository.state.value.gestures.doubleTap == "lock"
-            val needsAcc = waveDoubleTapNeedsAcc || Gestures.needsService(resolved.parsed.config.gestures)
-            LauncherAccessibilityService.ensureEnabledInManifest(this@HomeActivity, true)
-            if (needsAcc) {
-                Gestures.setEnabled(this@HomeActivity, true)
-            }
         }
     }
 
