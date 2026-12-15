@@ -159,6 +159,8 @@ import studio.alot.volna.launcher.theme.VolnaButtonTone
 import studio.alot.volna.launcher.theme.VolnaDialogSecondaryButton
 import studio.alot.volna.launcher.theme.VolnaGlassButton
 import studio.alot.volna.launcher.theme.VolnaGlassChip
+import studio.alot.volna.launcher.theme.resolveAdaptiveAccent
+import androidx.compose.ui.graphics.luminance
 import studio.alot.volna.launcher.theme.VolnaGlassPillButton
 import studio.alot.volna.launcher.theme.volnaTintedGlassSurface
 import studio.alot.volna.launcher.theme.VolnaGlassDialog
@@ -3955,28 +3957,32 @@ private fun ColorSwatchRow(
     onSelect: (String) -> Unit,
 ) {
     val wallpaperName = stringResource(R.string.wallpaper)
+    val isDark = LocalIsDarkTheme.current
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         colors.forEach { value ->
             val isSelected = value.equals(selected, ignoreCase = true)
-            val ring = if (isSelected) accent else Color.White.copy(alpha = 0.25f)
+            val displayColor = if (value == "wallpaper") {
+                primaryText.copy(alpha = 0.12f)
+            } else {
+                resolveAdaptiveAccent(parseSwatchHex(value), isDarkSurface = isDark)
+            }
+            val outerRing = if (isSelected) accent else primaryText.copy(alpha = 0.18f)
+            val checkColor = if (displayColor.luminance() > 0.45f) Color(0xFF0F172A) else Color.White
             Box(
                 Modifier
-                    .size(38.dp)
-                    .border(if (isSelected) 2.5.dp else 1.dp, ring, CircleShape)
+                    .size(40.dp)
+                    .border(if (isSelected) 2.5.dp else 1.dp, outerRing, CircleShape)
                     .padding(4.dp)
-                    .then(
-                        if (value == "wallpaper") {
-                            Modifier.background(Color.White.copy(alpha = 0.14f), CircleShape)
-                        } else {
-                            Modifier.background(parseSwatchHex(value), CircleShape)
-                        },
-                    )
+                    .background(displayColor, CircleShape)
+                    .border(0.75.dp, primaryText.copy(alpha = 0.18f), CircleShape)
                     .clickable(onClickLabel = value) { onSelect(value) }
                     .semantics { contentDescription = if (value == "wallpaper") wallpaperName else value },
                 contentAlignment = Alignment.Center,
             ) {
                 if (value == "wallpaper") {
                     Text(stringResource(R.string.wallpaper_letter), color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                } else if (isSelected) {
+                    Text("✓", color = checkColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

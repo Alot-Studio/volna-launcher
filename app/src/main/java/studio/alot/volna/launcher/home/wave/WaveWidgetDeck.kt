@@ -30,6 +30,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -484,6 +486,20 @@ fun WaveTopWidgetDeck(
                 }
             }
         }
+        AnimatedVisibility(
+            visible = editingDeck,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            DeckEditorCard(
+                waveState = waveState,
+                accent = accent,
+                primaryText = primaryText,
+                onAddNewWidget = onAddNewWidget,
+                onClose = { onEditingDeckChange(false) },
+            )
+        }
+
         if (deckSlots.isNotEmpty() && !waveState.widgetDeckCollapsed) {
             if (waveState.widgetDeckLayout == "stack") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -622,20 +638,6 @@ fun WaveTopWidgetDeck(
                 }
             }
         }
-
-        AnimatedVisibility(
-            visible = editingDeck,
-            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
-            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
-        ) {
-            DeckEditorCard(
-                waveState = waveState,
-                accent = accent,
-                primaryText = primaryText,
-                onAddNewWidget = onAddNewWidget,
-                onClose = { onEditingDeckChange(false) },
-            )
-        }
     }
 }
 
@@ -744,7 +746,7 @@ fun DeckEditorCard(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(accent.copy(alpha = 0.14f))
                         .clickable {
                             HapticsEngine.stage1Snap(context)
                             WaveStateRepository.update(context) {
@@ -776,6 +778,13 @@ fun DeckEditorCard(
             )
         }
 
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 300.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
         waveState.topWidgetDeck.forEachIndexed { idx, slot ->
             if (slot.isProtocolWidget) {
                 val plugin = discoveredPlugins.firstOrNull { it.grantKey == slot.pluginGrantKey }
@@ -1098,6 +1107,7 @@ fun DeckEditorCard(
             }
         }
 
+        }
         if (waveState.topWidgetDeck.size < WaveStateRepository.MAX_HOME_DECK_WIDGETS) {
             VolnaGlassButton(
                 text = "+  " + stringResource(R.string.home_add_widget_action) +

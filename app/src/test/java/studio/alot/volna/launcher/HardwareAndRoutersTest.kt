@@ -1256,4 +1256,21 @@ class HardwareAndRoutersTest {
         )
         org.junit.Assert.assertNull(mapOnly)
     }
+
+    @Test
+    fun adaptiveAccentGuaranteesWcagReadabilityOnBothLightAndDarkSurfaces() {
+        val swatches = listOf("#FFFFFF", "#A8C7FA", "#81C784", "#FFB74D", "#F48FB1", "#CE93D8", "#4DD0E1", "#FF5252")
+        val lightSurface = androidx.compose.ui.graphics.Color(0xFFFFFFFF)
+        val darkSurface = androidx.compose.ui.graphics.Color(0xFF141821)
+        swatches.forEach { hex ->
+            val raw = androidx.compose.ui.graphics.Color(0xFF000000 or hex.removePrefix("#").toLong(16))
+            val onLight = studio.alot.volna.launcher.theme.resolveAdaptiveAccent(raw, isDarkSurface = false)
+            val lightContrast = studio.alot.volna.launcher.theme.wcagContrastRatio(onLight, lightSurface)
+            assertTrue("Expected >= 4.5 contrast for $hex on light, got $lightContrast", lightContrast >= 4.5f)
+
+            val onDark = studio.alot.volna.launcher.theme.resolveAdaptiveAccent(raw, isDarkSurface = true)
+            val darkContrast = studio.alot.volna.launcher.theme.wcagContrastRatio(onDark, darkSurface)
+            assertTrue("Expected >= 4.5 contrast for $hex on dark, got $darkContrast", darkContrast >= 4.5f)
+        }
+    }
 }

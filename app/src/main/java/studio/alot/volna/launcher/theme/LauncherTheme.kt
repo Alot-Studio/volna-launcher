@@ -34,6 +34,109 @@ fun backgroundColor(theme: ThemeConfig, dark: Boolean): Color? = when (theme.bac
 fun usesDarkText(theme: ThemeConfig, dark: Boolean): Boolean =
     backgroundColor(theme, dark)?.let { it.luminance() > 0.5f } ?: !dark
 
+
+/** WCAG 2.1 relative contrast ratio between two opaque colors (1.0 .. 21.0). */
+fun wcagContrastRatio(fg: Color, bg: Color): Float {
+    val l1 = fg.luminance()
+    val l2 = bg.luminance()
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun rgbToHsl(r: Float, g: Float, b: Float): FloatArray {
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val l = (max + min) / 2f
+    if (max == min) return floatArrayOf(0f, 0f, l)
+    val d = max - min
+    val s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+    val h = when (max) {
+        r -> ((g - b) / d + (if (g < b) 6f else 0f)) / 6f
+        g -> ((b - r) / d + 2f) / 6f
+        else -> ((r - g) / d + 4f) / 6f
+    }
+    return floatArrayOf(h, s, l)
+}
+
+private fun hslToColor(h: Float, s: Float, l: Float): Color {
+    if (s <= 0.0001f) return Color(l, l, l, 1f)
+    fun hue2rgb(p: Float, q: Float, tIn: Float): Float {
+        var t = tIn
+        if (t < 0f) t += 1f
+        if (t > 1f) t -= 1f
+        return when {
+            t < 1f / 6f -> p + (q - p) * 6f * t
+            t < 1f / 2f -> q
+            t < 2f / 3f -> p + (q - p) * (2f / 3f - t) * 6f
+            else -> p
+        }
+    }
+    val q = if (l < 0.5f) l * (1f + s) else l + s - l * s
+    val p = 2f * l - q
+    return Color(
+        red = hue2rgb(p, q, h + 1f / 3f).coerceIn(0f, 1f),
+        green = hue2rgb(p, q, h).coerceIn(0f, 1f),
+        blue = hue2rgb(p, q, h - 1f / 3f).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+/**
+ * Guarantees crisp, high-contrast readability (WCAG AA+ >= 4.7:1) for any chosen accent
+ * across both Light and Dark glass surfaces while preserving its hue family.
+ * For example, white (#FFFFFF) on a Light theme adapts to refined deep graphite (#1E293B),
+ * and pastel sky blue (#A8C7FA) deepens to vivid sapphire (~#1D5FD6) on white cards.
+ */
+fun resolveAdaptiveAccent(raw: Color, isDarkSurface: Boolean): Color {
+    val surfaceRef = if (isDarkSurface) Color(0xFF141821) else Color(0xFFFFFFFF)
+    val minContrast = 4.7f
+    val hsl = rgbToHsl(raw.red, raw.green, raw.blue)
+    val h = hsl[0]
+    val s = hsl[1]
+    val l = hsl[2]
+
+    if (!isDarkSurface) {
+        // Near-achromatic light/white swatch on light surfaces -> architectural graphite ink
+        if (s < 0.12f && l > 0.50f) return Color(0xFF1E293B)
+        if (wcagContrastRatio(raw, surfaceRef) >= minContrast) return raw
+        val vividS = if (s < 0.12f) s else (s * 1.18f).coerceIn(0.52f, 0.90f)
+        var lo = 0.08f
+        var hi = l.coerceAtMost(0.65f)
+        var best = hslToColor(h, vividS, lo)
+        repeat(14) {
+            val mid = (lo + hi) * 0.5f
+            val cand = hslToColor(h, vividS, mid)
+            if (wcagContrastRatio(cand, surfaceRef) >= minContrast) {
+                best = cand
+                lo = mid // stay as vibrant as possible while passing WCAG
+            } else {
+                hi = mid
+            }
+        }
+        return best
+    } else {
+        // Near-achromatic very dark swatch on dark surfaces -> clean pearl white
+        if (s < 0.12f && l < 0.40f) return Color(0xFFF1F5F9)
+        if (wcagContrastRatio(raw, surfaceRef) >= minContrast) return raw
+        val vividS = if (s < 0.12f) s else s.coerceIn(0.42f, 0.88f)
+        var lo = l.coerceAtLeast(0.35f)
+        var hi = 0.94f
+        var best = hslToColor(h, vividS, hi)
+        repeat(14) {
+            val mid = (lo + hi) * 0.5f
+            val cand = hslToColor(h, vividS, mid)
+            if (wcagContrastRatio(cand, surfaceRef) >= minContrast) {
+                best = cand
+                hi = mid // keep rich saturation while passing WCAG
+            } else {
+                lo = mid
+            }
+        }
+        return best
+    }
+}
+
 fun resolveFontFamily(fontKey: String): FontFamily = when (fontKey) {
     "sans" -> FontFamily.SansSerif
     "serif" -> FontFamily.Serif
@@ -59,8 +162,8 @@ fun LauncherTheme(
     val text = if (darkText) Color(0xFF0F172A) else Color(0xFFF5F7FA)
     val muted = text.copy(alpha = 0.72f)
     val surface = if (darkText) Color(0xFFF3F6FC) else Color(0xFF141821)
-    val accent = hex(theme.accent)
-    val onAccent = if (accent.luminance() > 0.5f) Color.Black else Color.White
+    val accent = resolveAdaptiveAccent(hex(theme.accent), isDarkSurface = isDarkSurface)
+    val onAccent = if (accent.luminance() > 0.45f) Color(0xFF0F172A) else Color.White
     val colors = (if (darkText) lightColorScheme() else darkColorScheme()).copy(
         primary = accent,
         onPrimary = onAccent,
