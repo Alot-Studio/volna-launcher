@@ -13,6 +13,15 @@
 </p>
 
 <p align="center">
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">
+    <img src="docs/assets/google-play-badge-ru.svg" height="58" alt="Доступно в Google Play">
+  </a>
+  <br>
+  <sub><strong>Рекомендуем устанавливать из Google Play:</strong> автоматические обновления и мгновенный доступ к уведомлениям без карантина Android 13–16 &nbsp;·&nbsp; <a href="https://github.com/Alot-Studio/volna-launcher/releases">Прямой APK на GitHub →</a></sub>
+</p>
+
+<p align="center">
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher"><img src="https://img.shields.io/badge/Google_Play-Установить-34A853?style=flat-square&logo=google-play&logoColor=white" alt="Google Play"></a>
   <a href="https://github.com/Alot-Studio/volna-launcher/releases"><img src="https://img.shields.io/github/v/release/Alot-Studio/volna-launcher?include_prereleases&label=Release&color=0EA5E9&style=flat-square" alt="Releases"></a>
   <a href="https://github.com/Alot-Studio/volna-launcher/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alot-Studio/volna-launcher/check.yml?branch=main&label=CI%20Check&color=10B981&style=flat-square" alt="CI Gate"></a>
   <img src="https://img.shields.io/badge/Android-8.0%E2%80%9316%2B%20(API%2026%E2%80%9337)-3B82F6?style=flat-square" alt="Android 8.0+">
@@ -26,7 +35,7 @@
   <a href="#о-проекте">О проекте</a> ·
   <a href="#три-характера-главного-экрана">Три режима</a> ·
   <a href="#забота-в-мелочах-каждого-дня">Возможности</a> ·
-  <a href="#скачать-и-установить">Скачать APK</a> ·
+  <a href="#скачать-и-установить">Google Play и APK</a> ·
   <a href="#как-включить-уведомления-при-установке-apk-не-из-магазина">Лайфхак: уведомления вне сторов</a> ·
   <a href="#открытая-экосистема-плагинов-volnaplugincontract-v1">Плагины и тема</a> ·
   <a href="#сборка-из-исходников-и-cicd">Сборка и CI/CD</a>
@@ -91,19 +100,35 @@
 
 ## Скачать и установить
 
-Готовые подписанные сборки публикуются в разделе **[GitHub Releases](https://github.com/Alot-Studio/volna-launcher/releases)**:
+### 1. Google Play (рекомендуемый способ)
 
-- **`volna-launcher-<версия>-release.apk`** — подписанный релизный APK (`arm64-v8a`, Android 8.0 – Android 16+) для прямой установки на телефон или автообновления через Obtainium.
-- **`volna-launcher-<версия>-play.aab`** — подписанный Android App Bundle для публикации в Google Play и магазинах приложений.
-- **Релиз-кандидаты (`vX.Y.Z-rc.N`, помечены плашкой `Pre-release`)** — свежие тестовые сборки перед стабильным выпуском; устанавливаются поверх стабильной версии без потери настроек (подписаны тем же релизным ключом `SHA-256: bc92fd43...6148ddc`).
+<p>
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">
+    <img src="docs/assets/google-play-badge-ru.svg" height="56" alt="Доступно в Google Play">
+  </a>
+</p>
+
+Для большинства устройств мы рекомендуем устанавливать «Волну» именно из **[Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)**:
+- **Без карантина «Ограниченные настройки» (`Restricted settings`) на Android 13–16** — доступ к живым уведомлениям у иконок и управлению музыкой включается сразу в одно касание без разблокировки через системное меню;
+- **Автоматические обновления в фоне** и проверка подписи через Google Play Защиту;
+- **Компактная загрузка (~20 МБ)** — магазин доставляет оптимизированный под ваш смартфон пакет.
+
+### 2. Прямая установка APK с GitHub (для устройств без Google Play и ранних сборок)
+
+Автономные подписанные сборки публикуются в разделе **[GitHub Releases](https://github.com/Alot-Studio/volna-launcher/releases)**:
+
+- **`volna-launcher-<версия>-release.apk`** — подписанный релизный APK (`arm64-v8a`, Android 8.0 – Android 16+) для смартфонов без сервисов Google (Huawei, AOSP, кастомные прошивки) или автообновления через Obtainium.
+- **Релиз-кандидаты (`vX.Y.Z-rc.N`, помечены плашкой `Pre-release`)** — свежие тестовые сборки перед стабильным выпуском; обновляются поверх предыдущего GitHub-APK без потери настроек. *(При переходе между версией из Google Play и прямым APK с GitHub сначала удалите предыдущую сборку из-за раздельных ключей подписи Google Play App Signing.)*
 
 ## Как включить уведомления при установке APK не из магазина
+
+> 💡 **Совет:** при установке из **[Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)** это ограничение **не появляется вообще** — всё работает сразу из коробки. Инструкция ниже нужна только в том случае, если вы скачали `.apk` вручную из браузера, GitHub или проводника.
 
 <p align="center">
   <img src="docs/assets/restricted-settings-ru.png" width="100%" alt="Как разблокировать Ограниченные настройки Android 13–16 для уведомлений">
 </p>
 
-Начиная с **Android 13 (и в Android 14 / 15 / 16)** система включает защиту **«Ограниченные настройки» (*Restricted settings*)** для любого APK-файла, установленного напрямую из браузера, GitHub, Telegram или файлового менеджера (не из предустановленного магазина приложений). Из-за этого переключатели **«Доступ к уведомлениям»** (живые сообщения у иконок и управление музыкой) и **«Спецвозможности»** (блокировка экрана двойным касанием) поначалу выглядят серыми и выдают окно *«В целях безопасности эта настройка сейчас недоступна»*.
+Начиная с **Android 13 (и в Android 14 / 15 / 16)** система включает защиту **«Ограниченные настройки» (*Restricted settings*)** для любого APK-файла, установленного напрямую из браузера, GitHub, Telegram или файлового менеджера (не из магазина приложений). Из-за этого переключатель **«Доступ к уведомлениям»** (живые сообщения у иконок, навигатор на главном экране и управление музыкой) поначалу выглядит серым и выдаёт окно *«В целях безопасности эта настройка сейчас недоступна»*.
 
 Снимается это ограничение за **15 секунд** — ниже собраны рабочие способы для всех популярных телефонов и два про-лайфхака.
 

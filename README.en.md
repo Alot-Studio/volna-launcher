@@ -13,6 +13,15 @@
 </p>
 
 <p align="center">
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">
+    <img src="docs/assets/google-play-badge-en.svg" height="58" alt="Get it on Google Play">
+  </a>
+  <br>
+  <sub><strong>Recommended install:</strong> automatic updates &amp; instant notification access with zero Android 13–16 Restricted Settings quarantine &nbsp;·&nbsp; <a href="https://github.com/Alot-Studio/volna-launcher/releases">Direct APK on GitHub →</a></sub>
+</p>
+
+<p align="center">
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher"><img src="https://img.shields.io/badge/Google_Play-Install-34A853?style=flat-square&logo=google-play&logoColor=white" alt="Google Play"></a>
   <a href="https://github.com/Alot-Studio/volna-launcher/releases"><img src="https://img.shields.io/github/v/release/Alot-Studio/volna-launcher?include_prereleases&label=Release&color=0EA5E9&style=flat-square" alt="Releases"></a>
   <a href="https://github.com/Alot-Studio/volna-launcher/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alot-Studio/volna-launcher/check.yml?branch=main&label=CI%20Check&color=10B981&style=flat-square" alt="CI Gate"></a>
   <img src="https://img.shields.io/badge/Android-8.0%E2%80%9316%2B%20(API%2026%E2%80%9337)-3B82F6?style=flat-square" alt="Android 8.0+">
@@ -26,7 +35,7 @@
   <a href="#why-volna">Why Volna</a> ·
   <a href="#three-home-screen-personalities">Three Modes</a> ·
   <a href="#flagship-features">Features</a> ·
-  <a href="#download--install">Download APK</a> ·
+  <a href="#download--install">Google Play &amp; APK</a> ·
   <a href="#unlocking-notifications-on-sideloaded-apks-android-1316">Sideload Notification Unlock</a> ·
   <a href="#volna-plugin-contract-v1">Plugin Contract v1</a> ·
   <a href="#building-from-source--cicd">Build &amp; CI/CD</a>
@@ -74,19 +83,35 @@ Switch modes in a single tap anytime — all folders, favorites, widgets, and Fo
 
 ## Download & Install
 
-Grab the latest signed builds from **[GitHub Releases](https://github.com/Alot-Studio/volna-launcher/releases)**:
+### 1. Google Play (Recommended)
 
-- **`volna-launcher-<version>-release.apk`** — Signed R8 Release APK (`arm64-v8a`, Android 8.0 – Android 16+) for direct installation or automatic updates via Obtainium.
-- **`volna-launcher-<version>-play.aab`** — Signed Android App Bundle ready for Google Play distribution.
-- **Release Candidates (`vX.Y.Z-rc.N`, tagged `Pre-release`)** — Early preview builds signed with the same production certificate (`SHA-256: bc92fd43...6148ddc`) so you can upgrade seamlessly without losing settings.
+<p>
+  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">
+    <img src="docs/assets/google-play-badge-en.svg" height="56" alt="Get it on Google Play">
+  </a>
+</p>
+
+For everyday use, installing Volna from **[Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)** gives the smoothest experience:
+- **Zero Android 13–16 `Restricted settings` quarantine** — live notification previews, turn-by-turn route cards, and media controls can be toggled on immediately in one tap;
+- **Automatic background updates** verified by Google Play Protect;
+- **Smaller ~20 MB download** tailored to your device configuration.
+
+### 2. Direct APK from GitHub Releases (De-Googled Devices, Obtainium & Previews)
+
+Standalone signed builds are published on **[GitHub Releases](https://github.com/Alot-Studio/volna-launcher/releases)**:
+
+- **`volna-launcher-<version>-release.apk`** — Signed R8 Release APK (`arm64-v8a`, Android 8.0 – Android 16+) for Huawei / AOSP / de-Googled devices or automated updates via Obtainium.
+- **Release Candidates (`vX.Y.Z-rc.N`, tagged `Pre-release`)** — Early preview builds that upgrade seamlessly over prior GitHub APK installs. *(Note: switching between the Google Play channel and direct GitHub APKs requires uninstalling the previous channel first due to Google Play App Signing key separation.)*
 
 ## Unlocking Notifications on Sideloaded APKs (Android 13–16)
+
+> 💡 **Tip:** Installing Volna from **[Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)** completely avoids Android's sideload quarantine — everything works out of the box. You only need the steps below if you manually sideloaded an `.apk` from a browser, GitHub, or file manager.
 
 <p align="center">
   <img src="docs/assets/restricted-settings-en.png" width="100%" alt="Unlocking Android 13–16 Restricted Settings on sideloaded APKs">
 </p>
 
-Starting with **Android 13 (through Android 16)**, Android applies **Restricted Settings** to any APK installed directly from a browser, GitHub, Telegram, or file manager rather than a pre-installed app store. As a result, **Notification Access** (inline notifications & media player) and **Accessibility** (double-tap screen lock) initially appear greyed out.
+Starting with **Android 13 (through Android 16)**, Android applies **Restricted Settings** to any APK installed directly from a browser, GitHub, Telegram, or file manager rather than an app store. As a result, **Notification Access** (inline notifications, route cards & media player) initially appears greyed out.
 
 Here is how to unlock them in **15 seconds** across every major phone brand — plus two power-user shortcuts:
 
