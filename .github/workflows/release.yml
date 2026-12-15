@@ -188,17 +188,16 @@ jobs:
           TITLE="Волна Лаунчер ${TAG} · ${LABEL}"
 
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-          cat << 'NOTES_EOF' > "$NOTES_FILE"
-<p>
-  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">
-    <img src="https://raw.githubusercontent.com/Alot-Studio/volna-launcher/main/docs/assets/google-play-badge-ru.svg" height="52" alt="Доступно в Google Play">
-  </a>
-</p>
-
-> **Рекомендуем устанавливать из [Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)** — автоматические обновления и мгновенное включение живых уведомлений без карантина *«Ограниченные настройки»* (`Restricted settings`) на Android 13–16.
-> Прямой файл `.apk` ниже предназначен для устройств без сервисов Google, автообновления через Obtainium и тестирования сборок.
-
-NOTES_EOF
+          {
+            echo '<p>'
+            echo '  <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher">'
+            echo '    <img src="https://raw.githubusercontent.com/Alot-Studio/volna-launcher/main/docs/assets/google-play-badge-ru.svg" height="52" alt="Доступно в Google Play">'
+            echo '  </a>'
+            echo '</p>'
+            echo ''
+            echo '> **Рекомендуем устанавливать из [Google Play](https://play.google.com/store/apps/details?id=studio.alot.volna.launcher)** — автоматические обновления и мгновенное включение живых уведомлений без карантина *«Ограниченные настройки»* (`Restricted settings`) на Android 13–16.'
+            echo '> Прямой файл `.apk` ниже предназначен для устройств без сервисов Google, автообновления через Obtainium и тестирования сборок.'
+          } > "$NOTES_FILE"
           GEN_BODY="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="${GITHUB_SHA}" --jq .body 2>/dev/null || true)"
           if [[ -n "$GEN_BODY" ]]; then
             printf '\n%s\n' "$GEN_BODY" >> "$NOTES_FILE"
