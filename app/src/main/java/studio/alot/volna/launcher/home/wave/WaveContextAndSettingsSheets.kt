@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -2205,8 +2206,29 @@ fun WaveSettingsSheet(
 
                                     // 4. Sync Active Atmosphere (Dynamic or Fixed Color) to Lock Screen & Multitasking
                                     if (!isWallpaperBg) {
-                                        val isAuroraSystemLive = remember(draft.theme.background) {
-                                            studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService.isActiveSystemWallpaper(context)
+                                        val wallpaperLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                                        var isAuroraSystemLive by remember(draft.theme.background) {
+                                            mutableStateOf(
+                                                studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService.isActiveSystemWallpaper(context),
+                                            )
+                                        }
+                                        DisposableEffect(wallpaperLifecycleOwner) {
+                                            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                                    val activeNow = studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService
+                                                        .isActiveSystemWallpaper(context)
+                                                    isAuroraSystemLive = activeNow
+                                                    if (activeNow) {
+                                                        studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService
+                                                            .writeDevicePreferredFlag(context, true)
+                                                        WaveStateRepository.update(context) {
+                                                            it.copy(volnaSystemWallpaperPreferred = true)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            wallpaperLifecycleOwner.lifecycle.addObserver(observer)
+                                            onDispose { wallpaperLifecycleOwner.lifecycle.removeObserver(observer) }
                                         }
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2482,6 +2504,58 @@ fun WaveSettingsSheet(
                                         HapticsEngine.stage1Snap(context)
                                         WaveStateRepository.update(context) {
                                             it.copy(ergonomics = it.ergonomics.copy(showLiveActivities = enabled))
+                                        }
+                                    }
+
+                                    var settingsCalGranted by remember {
+                                        mutableStateOf(
+                                            studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.hasCalendarPermission(context),
+                                        )
+                                    }
+                                    val settingsCalPermLauncher = rememberLauncherForActivityResult(
+                                        ActivityResultContracts.RequestPermission(),
+                                    ) { granted ->
+                                        settingsCalGranted = granted ||
+                                            studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.hasCalendarPermission(context)
+                                        studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.refresh(context)
+                                    }
+                                    SettingToggleRow(
+                                        label = stringResource(R.string.settings_calendar_agenda_toggle),
+                                        checked = waveState.showHomeCalendarAgenda,
+                                        primaryText = primaryText,
+                                    ) { enabled ->
+                                        HapticsEngine.stage1Snap(context)
+                                        WaveStateRepository.update(context) {
+                                            it.copy(showHomeCalendarAgenda = enabled)
+                                        }
+                                        if (enabled && !settingsCalGranted) {
+                                            settingsCalPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                        } else {
+                                            studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.refresh(context)
+                                        }
+                                    }
+                                    if (waveState.showHomeCalendarAgenda && !settingsCalGranted) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(accent.copy(alpha = 0.14f))
+                                                .border(0.9.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    HapticsEngine.stage1Snap(context)
+                                                    settingsCalPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        ) {
+                                            CalendarVectorGlyph(size = 14.dp, color = accent)
+                                            Text(
+                                                text = stringResource(R.string.onb_s5_cal_btn),
+                                                color = accent,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
                                         }
                                     }
 

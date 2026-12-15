@@ -138,6 +138,7 @@ import studio.alot.volna.launcher.core.LauncherNotificationHub
 import studio.alot.volna.launcher.core.PhoneSettings
 import studio.alot.volna.launcher.core.RestrictedAccessTarget
 import studio.alot.volna.launcher.core.RuEnSearchMatcher
+import studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge
 import studio.alot.volna.launcher.core.WaveLauncherState
 import studio.alot.volna.launcher.core.WaveStateRepository
 import studio.alot.volna.launcher.core.rememberAppIcon
@@ -170,14 +171,16 @@ private val ConnectedEmerald = Color(0xFF10B981)
 data class OnboardingReadinessSnapshot(
     val isDefaultHome: Boolean,
     val notificationsReady: Boolean,
+    val calendarReady: Boolean = false,
     val offlineVoiceReady: Boolean,
     val contactsReady: Boolean,
     val doubleTapLockReady: Boolean,
 ) {
-    val totalCount: Int get() = 5
+    val totalCount: Int get() = 6
     val completedCount: Int
         get() = (if (isDefaultHome) 1 else 0) +
             (if (notificationsReady) 1 else 0) +
+            (if (calendarReady) 1 else 0) +
             (if (offlineVoiceReady) 1 else 0) +
             (if (contactsReady) 1 else 0) +
             (if (doubleTapLockReady) 1 else 0)
@@ -1793,6 +1796,7 @@ private fun OnboardingStudioColorSwatch(
 private enum class EverydayDemoKind {
     PHONE,
     ADDRESS,
+    WEBINAR_CALENDAR,
     WRONG_LAYOUT,
     MATH_VOICE,
 }
@@ -1858,6 +1862,7 @@ private fun ColumnScope.OnboardingSlideSmartEverydayPlayground(
             listOf(
                 EverydayDemoKind.PHONE to stringResource(R.string.onb_s3_demo_phone_chip),
                 EverydayDemoKind.ADDRESS to stringResource(R.string.onb_s3_demo_map_chip),
+                EverydayDemoKind.WEBINAR_CALENDAR to stringResource(R.string.onb_s3_demo_cal_chip),
                 EverydayDemoKind.WRONG_LAYOUT to stringResource(R.string.onb_s3_demo_typo_chip),
                 EverydayDemoKind.MATH_VOICE to stringResource(R.string.onb_s3_demo_calc_chip),
             ).forEach { (kind, label) ->
@@ -1919,6 +1924,16 @@ private fun ColumnScope.OnboardingSlideSmartEverydayPlayground(
                         "ru ↔ en" to accent,
                     )
                 }
+                EverydayDemoKind.WEBINAR_CALENDAR -> {
+                    sampleText = stringResource(R.string.onb_s3_demo_cal_sample)
+                    titleText = stringResource(R.string.onb_s3_demo_cal_title)
+                    descText = stringResource(R.string.onb_s3_demo_cal_desc)
+                    actions = listOf(
+                        stringResource(R.string.onb_s3_demo_cal_join) to ConnectedEmerald,
+                        "Телемост / Zoom" to Color(0xFF38BDF8),
+                        stringResource(R.string.cal_open_app_btn) to accent,
+                    )
+                }
                 EverydayDemoKind.MATH_VOICE -> {
                     sampleText = stringResource(R.string.onb_s3_demo_calc_sample)
                     titleText = stringResource(R.string.onb_s3_demo_calc_title)
@@ -1951,6 +1966,7 @@ private fun ColumnScope.OnboardingSlideSmartEverydayPlayground(
                     when (demo) {
                         EverydayDemoKind.PHONE -> PhoneVectorGlyph(size = 15.dp, color = accent)
                         EverydayDemoKind.ADDRESS -> MapPinVectorGlyph(size = 15.dp, color = accent)
+                        EverydayDemoKind.WEBINAR_CALENDAR -> CalendarVectorGlyph(size = 15.dp, color = accent)
                         EverydayDemoKind.WRONG_LAYOUT -> SearchGlyph(size = 14.dp, color = accent)
                         EverydayDemoKind.MATH_VOICE -> MicVectorGlyph(size = 15.dp, color = accent)
                     }
@@ -2363,6 +2379,7 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
     var notifListenerAllowed by remember(notifConnected) {
         mutableStateOf(notifConnected || LauncherNotificationHub.isListenerAllowed(context))
     }
+    var calendarGranted by remember { mutableStateOf(VolnaCalendarAgendaBridge.hasCalendarPermission(context)) }
     var micGranted by remember { mutableStateOf(GigaTranscribeManager.hasMicPermission(context)) }
     val gigaModelState by GigaTranscribeManager.modelState.collectAsState()
     var contactsGranted by remember { mutableStateOf(ContactResolver.hasContactsPermission(context)) }
@@ -2372,6 +2389,8 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
     fun refreshAllReadinessStates() {
         probedDefaultHome = isCurrentPackageDefaultLauncher(context)
         notifListenerAllowed = notifConnected || LauncherNotificationHub.isListenerAllowed(context)
+        calendarGranted = VolnaCalendarAgendaBridge.hasCalendarPermission(context)
+        VolnaCalendarAgendaBridge.refresh(context)
         micGranted = GigaTranscribeManager.hasMicPermission(context)
         contactsGranted = ContactResolver.hasContactsPermission(context)
         accConnected = LauncherAccessibilityService.isConnected()
@@ -2412,6 +2431,16 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
         }
     }
 
+    val requestCalendarLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        calendarGranted = granted || VolnaCalendarAgendaBridge.hasCalendarPermission(context)
+        if (calendarGranted) {
+            WaveStateRepository.update(context) { it.copy(showHomeCalendarAgenda = true) }
+            VolnaCalendarAgendaBridge.refresh(context)
+        }
+    }
+
     val requestContactsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -2440,6 +2469,7 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
     val readiness = remember(
         probedDefaultHome,
         notifListenerAllowed,
+        calendarGranted,
         voiceFullyReady,
         contactsGranted,
         accConnected,
@@ -2447,6 +2477,7 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
         OnboardingReadinessSnapshot(
             isDefaultHome = probedDefaultHome,
             notificationsReady = notifListenerAllowed,
+            calendarReady = calendarGranted,
             offlineVoiceReady = voiceFullyReady,
             contactsReady = contactsGranted,
             doubleTapLockReady = accConnected,
@@ -2630,6 +2661,26 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 }
+            }
+        },
+    )
+
+    OnboardingChecklistItemCard(
+        title = stringResource(R.string.onb_s5_chk_cal_title),
+        whyText = stringResource(R.string.onb_s5_chk_cal_why),
+        isDone = readiness.calendarReady,
+        isRequired = false,
+        buttonText = stringResource(
+            if (readiness.calendarReady) R.string.onb_s5_cal_ok else R.string.onb_s5_cal_btn,
+        ),
+        accent = accent,
+        primaryText = primaryText,
+        isDark = isDark,
+        icon = { col -> CalendarVectorGlyph(size = 16.dp, color = col) },
+        onActionClick = {
+            HapticsEngine.stage1Snap(context)
+            if (!readiness.calendarReady) {
+                requestCalendarLauncher.launch(Manifest.permission.READ_CALENDAR)
             }
         },
     )

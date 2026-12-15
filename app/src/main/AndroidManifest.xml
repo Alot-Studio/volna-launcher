@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <!-- Optional runtime permission: used ONLY if granted to resolve phone numbers to contact names. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Optional runtime permission: used ONLY if granted to show upcoming local Android Calendar events & webinar join links on Home. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- User-approved runtime permission: up-to-40s voice recording for on-device GigaAM transcription in Search. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- User-approved permission: used ONLY for downloading the GigaAM-v3-e2e ONNX speech model on user request. -->
@@ -51,6 +53,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -304,6 +310,7 @@
         <!-- System Live Wallpaper exporting Volna's Circadian Aurora to Lock Screen & Multitasking (zero extra permissions). -->
         <service
             android:name=".wallpaper.VolnaAuroraLiveWallpaperService"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="true"
             android:label="@string/bg_gemini_aurora"

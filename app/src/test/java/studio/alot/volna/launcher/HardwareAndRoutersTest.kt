@@ -1129,26 +1129,133 @@ class HardwareAndRoutersTest {
         val empty = studio.alot.volna.launcher.home.wave.OnboardingReadinessSnapshot(
             isDefaultHome = false,
             notificationsReady = false,
+            calendarReady = false,
             offlineVoiceReady = false,
             contactsReady = false,
             doubleTapLockReady = false,
         )
-        assertEquals(5, empty.totalCount)
+        assertEquals(6, empty.totalCount)
         assertEquals(0, empty.completedCount)
         assertEquals(0f, empty.progressFraction, 0.001f)
 
-        val partial = empty.copy(isDefaultHome = true, notificationsReady = true, offlineVoiceReady = true)
+        val partial = empty.copy(isDefaultHome = true, notificationsReady = true, calendarReady = true)
         assertEquals(3, partial.completedCount)
-        assertEquals(0.6f, partial.progressFraction, 0.001f)
+        assertEquals(0.5f, partial.progressFraction, 0.001f)
 
         val full = studio.alot.volna.launcher.home.wave.OnboardingReadinessSnapshot(
             isDefaultHome = true,
             notificationsReady = true,
+            calendarReady = true,
             offlineVoiceReady = true,
             contactsReady = true,
             doubleTapLockReady = true,
         )
-        assertEquals(5, full.completedCount)
+        assertEquals(6, full.completedCount)
         assertEquals(1.0f, full.progressFraction, 0.001f)
+    }
+
+    @Test
+    fun waveFavoriteRowRightSwipePrioritizesBoundWidgetAndActionOverNotifications() {
+        assertEquals(
+            studio.alot.volna.launcher.home.wave.WaveRowRightSwipeOutcome.POPUP_WIDGET,
+            studio.alot.volna.launcher.home.wave.resolveWaveRowRightSwipeOutcome(
+                hasPopupWidget = true,
+                hasSecondaryAction = true,
+                hasNotifications = true,
+            ),
+        )
+        assertEquals(
+            studio.alot.volna.launcher.home.wave.WaveRowRightSwipeOutcome.SECONDARY_ACTION,
+            studio.alot.volna.launcher.home.wave.resolveWaveRowRightSwipeOutcome(
+                hasPopupWidget = false,
+                hasSecondaryAction = true,
+                hasNotifications = true,
+            ),
+        )
+        assertEquals(
+            studio.alot.volna.launcher.home.wave.WaveRowRightSwipeOutcome.TOGGLE_NOTIFICATIONS,
+            studio.alot.volna.launcher.home.wave.resolveWaveRowRightSwipeOutcome(
+                hasPopupWidget = false,
+                hasSecondaryAction = false,
+                hasNotifications = true,
+            ),
+        )
+        assertEquals(
+            studio.alot.volna.launcher.home.wave.WaveRowRightSwipeOutcome.NONE,
+            studio.alot.volna.launcher.home.wave.resolveWaveRowRightSwipeOutcome(
+                hasPopupWidget = false,
+                hasSecondaryAction = false,
+                hasNotifications = false,
+            ),
+        )
+    }
+
+    @Test
+    fun systemWallpaperRestoreBannerShowsOnlyAfterPriorActivationAndReset() {
+        val check = studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService.Companion::shouldShowSystemWallpaperRestoreBanner
+        // Fresh install: user never enabled Volna system live wallpaper
+        org.junit.Assert.assertFalse(
+            check(true, false, false, "aurora"),
+        )
+        // Active right now: no restore banner needed
+        org.junit.Assert.assertFalse(
+            check(true, true, true, "aurora"),
+        )
+        // Onboarding still open: wait until onboarding finishes
+        org.junit.Assert.assertFalse(
+            check(false, true, false, "aurora"),
+        )
+        // User explicitly switched Volna theme background to system photo wallpaper
+        org.junit.Assert.assertFalse(
+            check(true, true, false, "wallpaper"),
+        )
+        // User previously activated Volna system wallpaper, and an update reset it (Aurora or Fixed color)
+        org.junit.Assert.assertTrue(
+            check(true, true, false, "aurora"),
+        )
+        org.junit.Assert.assertTrue(
+            check(true, true, false, "#0B132B"),
+        )
+    }
+
+    @Test
+    fun calendarAgendaBridgeExtractsWebinarAndVideoMeetingLinksCleanly() {
+        val telemost = studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.extractMeetingJoinLink(
+            location = "Переговорка 402, https://telemost.yandex.ru/j/9876543210",
+            description = null,
+        )
+        org.junit.Assert.assertNotNull(telemost)
+        assertEquals("Телемост", telemost?.label)
+        assertEquals("https://telemost.yandex.ru/j/9876543210", telemost?.url)
+        assertEquals(
+            "Переговорка 402",
+            studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.cleanPhysicalLocation(
+                "Переговорка 402, https://telemost.yandex.ru/j/9876543210",
+                telemost,
+            ),
+        )
+
+        val htmlZoom = studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.extractMeetingJoinLink(
+            location = null,
+            description = "<p>Подключайтесь: <a href=\"https://us06web.zoom.us/j/8123456789?pwd=abc&amp;uname=guest\">Zoom</a></p>",
+        )
+        org.junit.Assert.assertNotNull(htmlZoom)
+        assertEquals("Zoom", htmlZoom?.label)
+        assertEquals("https://us06web.zoom.us/j/8123456789?pwd=abc&uname=guest", htmlZoom?.url)
+
+        val bizonWebinar = studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.extractMeetingJoinLink(
+            location = null,
+            description = "Ссылка на вход в вебинар: https://start.bizon365.ru/room/alot/design.",
+            title = "Открытый вебинар по продукту",
+        )
+        org.junit.Assert.assertNotNull(bizonWebinar)
+        assertEquals("Вебинар", bizonWebinar?.label)
+        assertEquals("https://start.bizon365.ru/room/alot/design", bizonWebinar?.url)
+
+        val mapOnly = studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.extractMeetingJoinLink(
+            location = "https://yandex.ru/maps/-/CDu1234",
+            description = "Встреча в офисе на Тверской",
+        )
+        org.junit.Assert.assertNull(mapOnly)
     }
 }

@@ -229,6 +229,10 @@ data class WaveLauncherState(
     val bluetoothMusicBindings: Map<String, BluetoothDeviceMusicBinding> = emptyMap(),
     /** Remembers the user's last selected Fixed Designer Color (`#RRGGBB`) when switching between Dynamic & Fixed modes. */
     val lastFixedBackgroundHex: String = "#0B132B",
+    /** True when the user activated Volna's system live wallpaper; triggers 1-tap restore prompt on Home if an APK update resets it. */
+    val volnaSystemWallpaperPreferred: Boolean = false,
+    /** Displays the Specular-Glass Android Calendar & 1-Tap Webinar Agenda card on Home when READ_CALENDAR is granted. */
+    val showHomeCalendarAgenda: Boolean = true,
 ) {
     fun resolveActiveProfile(at: LocalDateTime): WaveFocusProfile? {
         if (selectedProfileMode == "all") return profiles.firstOrNull { it.id == "all" }

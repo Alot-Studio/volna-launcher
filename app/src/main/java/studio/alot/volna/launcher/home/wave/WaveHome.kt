@@ -82,6 +82,7 @@ import studio.alot.volna.launcher.core.SystemGestureExecutor
 import studio.alot.volna.launcher.core.WaveLauncherState
 import studio.alot.volna.launcher.core.WaveStateRepository
 import studio.alot.volna.launcher.home.DefaultPrompt
+import studio.alot.volna.launcher.home.VolnaSystemWallpaperRestoreBanner
 import studio.alot.volna.launcher.home.LocalHomeGestures
 import studio.alot.volna.launcher.home.glass.CloseGlyph
 import studio.alot.volna.launcher.theme.MutedFrostText
@@ -147,6 +148,9 @@ fun WaveHome(
     onDismissAudioReflex: () -> Unit,
     now: LocalDateTime,
     sharedPullState: VolnaSearchPullState? = null,
+    showWallpaperRestoreBanner: Boolean = false,
+    onRestoreSystemWallpaper: () -> Unit = {},
+    onDismissWallpaperRestoreBanner: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -552,7 +556,9 @@ fun WaveHome(
         val hasPinnedBottomBar = showTabletDock ||
             recentResolvedApps.isNotEmpty() ||
             waveState.ergonomics.showBottomSearchBar
-        val hasTopSystemPrompt = configProblems.isNotEmpty() || (!isDefaultLauncher && config.home.showDefaultPrompt)
+        val hasTopSystemPrompt = configProblems.isNotEmpty() ||
+            (!isDefaultLauncher && config.home.showDefaultPrompt) ||
+            showWallpaperRestoreBanner
         val scrollBottomBlurZoneDp = if (hasPinnedBottomBar) 20.dp else (navBarBottomDp + 22.dp)
         val scrollTrailingSpacerDp = if (hasPinnedBottomBar) 6.dp else (navBarBottomDp + 14.dp)
 
@@ -608,6 +614,12 @@ fun WaveHome(
                         Text("launcher.json: $it", color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 4.dp))
                     }
                     DefaultPrompt(config, isDefaultLauncher)
+                    VolnaSystemWallpaperRestoreBanner(
+                        visible = showWallpaperRestoreBanner,
+                        accent = accent,
+                        onActivate = onRestoreSystemWallpaper,
+                        onDismiss = onDismissWallpaperRestoreBanner,
+                    )
                 }
 
                 when {

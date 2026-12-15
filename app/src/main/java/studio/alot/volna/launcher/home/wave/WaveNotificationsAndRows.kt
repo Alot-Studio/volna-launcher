@@ -1,6 +1,17 @@
 package studio.alot.volna.launcher.home.wave
 
 import android.widget.Toast
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import studio.alot.volna.launcher.core.NoisyChannelOffender
@@ -36,6 +47,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -129,6 +141,24 @@ private val DesaturatedMindfulFilter: ColorFilter by lazy {
  * - Mindful Friction ("Дзен-запуск"): 1.5s hold ring with ascending hardware haptic ticks.
  * - Smart Right-Swipe: expands/collapses inline notifications if active, else triggers bound Pop-up Widget or Secondary Action.
  */
+internal enum class WaveRowRightSwipeOutcome {
+    POPUP_WIDGET,
+    SECONDARY_ACTION,
+    TOGGLE_NOTIFICATIONS,
+    NONE,
+}
+
+internal fun resolveWaveRowRightSwipeOutcome(
+    hasPopupWidget: Boolean,
+    hasSecondaryAction: Boolean,
+    hasNotifications: Boolean,
+): WaveRowRightSwipeOutcome = when {
+    hasPopupWidget -> WaveRowRightSwipeOutcome.POPUP_WIDGET
+    hasSecondaryAction -> WaveRowRightSwipeOutcome.SECONDARY_ACTION
+    hasNotifications -> WaveRowRightSwipeOutcome.TOGGLE_NOTIFICATIONS
+    else -> WaveRowRightSwipeOutcome.NONE
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WaveFavoriteAppRow(
@@ -160,8 +190,9 @@ fun WaveFavoriteAppRow(
 
     val swipeOffset = remember { Animatable(0f) }
     val rightCommitPx = with(density) { 68.dp.toPx() }
-    var rightTensionFired by remember { mutableStateOf(false) }
-    var rightCommitFired by remember { mutableStateOf(false) }
+    val leftSnoozeCommitPx = with(density) { 72.dp.toPx() }
+    var swipeTensionFired by remember { mutableStateOf(false) }
+    var swipeCommitFired by remember { mutableStateOf(false) }
 
     // Mindful Friction 1.5s hold progress (0f..1f)
     var holdProgress by remember { mutableFloatStateOf(0f) }
@@ -194,21 +225,37 @@ fun WaveFavoriteAppRow(
         }
     }
 
+    val rightOutcome = resolveWaveRowRightSwipeOutcome(
+        hasPopupWidget = popupBinding != null,
+        hasSecondaryAction = secondaryAction != null,
+        hasNotifications = notifications.isNotEmpty(),
+    )
+    val canSwipeRight = rightOutcome != WaveRowRightSwipeOutcome.NONE
+    val canSwipeLeft = notifications.isNotEmpty()
+    val canSwipeHorizontally = canSwipeRight || canSwipeLeft
+
     fun executeRightSwipe() {
-        when {
-            notifications.isNotEmpty() -> {
+        when (rightOutcome) {
+            WaveRowRightSwipeOutcome.POPUP_WIDGET -> popupBinding?.let { onOpenPopupWidget(displayLabel, it) }
+            WaveRowRightSwipeOutcome.SECONDARY_ACTION -> secondaryAction?.let {
+                executeBoundSecondaryAction(context, app, it, onTriggerQuickNote)
+            }
+            WaveRowRightSwipeOutcome.TOGGLE_NOTIFICATIONS -> {
                 expandedNotifs = !expandedNotifs
             }
-            popupBinding != null -> {
-                onOpenPopupWidget(displayLabel, popupBinding)
-            }
-            secondaryAction != null -> {
-                executeBoundSecondaryAction(context, app, secondaryAction, onTriggerQuickNote)
-            }
+            WaveRowRightSwipeOutcome.NONE -> Unit
         }
     }
 
-    val canSwipeRight = notifications.isNotEmpty() || popupBinding != null || secondaryAction != null
+    fun executeLeftSnoozeAll() {
+        val keys = notifications.map { it.key }
+        if (keys.isNotEmpty()) {
+            expandedNotifs = false
+            LauncherNotificationHub.snoozeMany(keys, LauncherNotificationHub.SNOOZE_1_HOUR_MS)
+            Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val verticalPad = (9f * rowDensity).coerceIn(5f, 15f).dp
     val effectiveIconDp = ((iconSizeDp * 0.78f).coerceIn(30f, 76f) * rowDensity.coerceIn(0.85f, 1.15f)).toInt()
     val iconPx = with(density) { effectiveIconDp.dp.roundToPx() }
@@ -217,6 +264,33 @@ fun WaveFavoriteAppRow(
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Visual cue revealed behind row during Left-Swipe (Snooze All Notifications) or Right-Swipe
+            if (swipeOffset.value < -8f && canSwipeLeft) {
+                val armed = swipeOffset.value <= -leftSnoozeCommitPx
+                val snoozeAmber = Color(0xFFFFB74D)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 12.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(snoozeAmber.copy(alpha = if (armed) 0.28f else 0.14f))
+                        .border(0.85.dp, snoozeAmber.copy(alpha = if (armed) 0.72f else 0.36f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    ClockSnoozeGlyph(size = 13.dp, color = snoozeAmber)
+                    Text(
+                        text = stringResource(R.string.snooze_1h),
+                        color = if (armed) snoozeAmber else MutedFrostText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = false,
+                    )
+                }
+            }
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -224,31 +298,52 @@ fun WaveFavoriteAppRow(
                 .graphicsLayer { translationX = swipeOffset.value }
                 .clip(RoundedCornerShape(16.dp))
                 .then(
-                    if (canSwipeRight) {
+                    if (canSwipeHorizontally) {
                         Modifier.pointerInput(notifications.size, popupBinding, secondaryAction) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
-                                    rightTensionFired = false
-                                    rightCommitFired = false
+                                    swipeTensionFired = false
+                                    swipeCommitFired = false
                                 },
                                 onDragEnd = {
-                                    val triggered = swipeOffset.value >= rightCommitPx
+                                    val finalOffset = swipeOffset.value
+                                    val triggeredRight = canSwipeRight && finalOffset >= rightCommitPx
+                                    val triggeredLeft = canSwipeLeft && finalOffset <= -leftSnoozeCommitPx
                                     scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
-                                    if (triggered) executeRightSwipe()
+                                    if (triggeredRight) {
+                                        executeRightSwipe()
+                                    } else if (triggeredLeft) {
+                                        executeLeftSnoozeAll()
+                                    }
                                 },
                                 onDragCancel = {
                                     scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                 },
                             ) { change, dragAmount ->
-                                val next = (swipeOffset.value + dragAmount * 0.72f).coerceIn(0f, rightCommitPx * 1.45f)
-                                if (next > 4f) change.consume()
-                                if (!rightTensionFired && next >= rightCommitPx * 0.5f) {
-                                    rightTensionFired = true
-                                    HapticsEngine.swipeTensionTick(context)
-                                }
-                                if (!rightCommitFired && next >= rightCommitPx) {
-                                    rightCommitFired = true
-                                    HapticsEngine.stage1Snap(context)
+                                val minBound = if (canSwipeLeft) -leftSnoozeCommitPx * 1.45f else 0f
+                                val maxBound = if (canSwipeRight) rightCommitPx * 1.45f else 0f
+                                val next = (swipeOffset.value + dragAmount * 0.72f).coerceIn(minBound, maxBound)
+                                if (kotlin.math.abs(next) > 4f) change.consume()
+
+                                if (next > 0f && canSwipeRight) {
+                                    if (!swipeTensionFired && next >= rightCommitPx * 0.5f) {
+                                        swipeTensionFired = true
+                                        HapticsEngine.swipeTensionTick(context)
+                                    }
+                                    if (!swipeCommitFired && next >= rightCommitPx) {
+                                        swipeCommitFired = true
+                                        HapticsEngine.stage1Snap(context)
+                                    }
+                                } else if (next < 0f && canSwipeLeft) {
+                                    val absLeft = -next
+                                    if (!swipeTensionFired && absLeft >= leftSnoozeCommitPx * 0.5f) {
+                                        swipeTensionFired = true
+                                        HapticsEngine.swipeTensionTick(context)
+                                    }
+                                    if (!swipeCommitFired && absLeft >= leftSnoozeCommitPx) {
+                                        swipeCommitFired = true
+                                        HapticsEngine.stage2DeepSnoozeSnap(context)
+                                    }
                                 }
                                 scope.launch { swipeOffset.snapTo(next) }
                             }
@@ -389,10 +484,6 @@ fun WaveFavoriteAppRow(
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable {
-                            HapticsEngine.stage1Snap(context)
-                            expandedNotifs = true
-                        },
                     )
                 }
             }
@@ -408,20 +499,31 @@ fun WaveFavoriteAppRow(
             ) {
                 if (notifications.isNotEmpty()) {
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 34.dp, minHeight = 30.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(accent.copy(alpha = 0.22f))
+                            .background(
+                                if (expandedNotifs) accent.copy(alpha = 0.34f)
+                                else accent.copy(alpha = 0.22f),
+                            )
+                            .border(
+                                width = 0.75.dp,
+                                color = accent.copy(alpha = if (expandedNotifs) 0.65f else 0.36f),
+                                shape = RoundedCornerShape(50),
+                            )
                             .clickable {
                                 HapticsEngine.stage1Snap(context)
                                 expandedNotifs = !expandedNotifs
                             }
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("notif-count-${app.packageName}"),
                     ) {
                         Text(
                             text = notifications.size.toString(),
                             color = primaryText,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 } else if (popupBinding != null) {
@@ -445,6 +547,7 @@ fun WaveFavoriteAppRow(
                     }
                 }
             }
+        }
         }
 
         // Expanded Niagara-Pro+ Inline Notification Stack
@@ -1248,12 +1351,21 @@ fun VolnaCalmNotificationDigestBar(
     }
 }
 
+private enum class NotifChannelFilterTab {
+    ALL,
+    PRIORITY,
+    PROMO,
+    HIDDEN,
+}
+
 /**
- * 1-Tap Notification & Spam-Channel Detox Sheet:
- * - Sweeps promo/bulk background noise in 1 tap without touching personal chats.
- * - Lists top noisy `(packageName, channelId)` offenders and opens Android's exact Channel Toggle (`ACTION_CHANNEL_NOTIFICATION_SETTINGS`).
- * - Lets users mute specific apps from the home screen or turn off the home notifications widget completely.
+ * High-Density Specular-Glass Notification & Channel Priority Studio (`b125`):
+ * - Fits 5–6 channels simultaneously with ultra-compact 26dp inline controls (`★ Важное | Обычное | Скрыть | ⚙ | Отложить | ×`),
+ * - Includes active notification channels AND saved `★ Важные` / `Скрытые` rules even when idle,
+ * - Provides plain-Russian collapsible mode descriptions (`? Как работают режимы`) & screen behavior options,
+ * - Uses smooth optical `BlendMode.DstIn` top/bottom scroll dissolve + live frosted scrollbar.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VolnaNotificationDetoxDialog(
     report: NotificationOverloadReport,
@@ -1265,536 +1377,1006 @@ fun VolnaNotificationDetoxDialog(
     val context = LocalContext.current
     val density = LocalDensity.current
     val primaryText = adaptivePrimaryTextColor()
-    val iconPx = with(density) { 38.dp.roundToPx() }
+    val iconPx = remember(density) { with(density) { 30.dp.roundToPx() } }
     val appByPkg = remember(allApps) { allApps.distinctBy { it.packageName }.associateBy { it.packageName } }
-    val warnColor = Color(0xFFF59E0B)
-    val priorityGold = Color(0xFFF59E0B)
-    var expandedChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val warnAmber = Color(0xFFF59E0B)
+    val snoozeAmber = Color(0xFFFFB74D)
 
-    LaunchedEffect(report.totalCount) {
-        if (report.totalCount == 0) onDismiss()
+    var expandedChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showHelpGuide by remember { mutableStateOf(false) }
+    var showScreenOptions by remember { mutableStateOf(false) }
+    var activeFilter by remember { mutableStateOf(NotifChannelFilterTab.ALL) }
+
+    // Combine live active channels with saved Priority / Hidden channel rules so rules remain editable even at 0 unread!
+    val allEntries = remember(
+        report.offenders,
+        waveState.priorityNotificationChannels,
+        waveState.mutedNotificationChannels,
+        waveState.mutedBottomNotificationPackages,
+    ) {
+        val list = ArrayList<NoisyChannelOffender>(report.offenders.size + 8)
+        val seenKeys = HashSet<String>()
+        val seenPackagesWithAnyRule = HashSet<String>()
+
+        for (off in report.offenders) {
+            list.add(off)
+            seenKeys.add(off.channelKey)
+            seenPackagesWithAnyRule.add(off.packageName)
+        }
+
+        val savedRuleKeys = buildSet {
+            addAll(waveState.priorityNotificationChannels)
+            addAll(waveState.mutedNotificationChannels)
+            waveState.mutedBottomNotificationPackages.forEach { pkg ->
+                if (pkg !in seenPackagesWithAnyRule) {
+                    add(NotificationOverloadAnalyzer.buildChannelKey(pkg, ""))
+                }
+            }
+        }
+
+        for (rawKey in savedRuleKeys) {
+            val pkg = rawKey.substringBefore('|').trim()
+            val chId = rawKey.substringAfter('|', "").trim()
+            if (pkg.isEmpty()) continue
+            val normKey = NotificationOverloadAnalyzer.buildChannelKey(pkg, chId)
+            if (normKey in seenKeys) continue
+            if (chId.isEmpty() && list.any { it.packageName == pkg }) continue
+            seenKeys.add(normKey)
+            list.add(
+                NoisyChannelOffender(
+                    packageName = pkg,
+                    channelId = chId,
+                    channelKey = normKey,
+                    channelName = chId,
+                    sampleTitle = "",
+                    count = 0,
+                    isLikelyPromoOrBulk = false,
+                    isUserPriority = NotificationOverloadAnalyzer.isChannelPriority(
+                        pkg,
+                        chId,
+                        waveState.priorityNotificationChannels,
+                    ),
+                    dismissableKeys = emptyList(),
+                    items = emptyList(),
+                ),
+            )
+        }
+        list
     }
+
+    LaunchedEffect(report.totalCount, allEntries.size) {
+        if (report.totalCount == 0 && allEntries.isEmpty()) {
+            onDismiss()
+        }
+    }
+
+    fun isEntryPriority(off: NoisyChannelOffender): Boolean =
+        NotificationOverloadAnalyzer.isChannelPriority(
+            packageName = off.packageName,
+            channelId = off.channelId,
+            priorityChannels = waveState.priorityNotificationChannels,
+        )
+
+    fun isEntryHidden(off: NoisyChannelOffender, prio: Boolean): Boolean =
+        !prio && NotificationOverloadAnalyzer.isChannelMuted(
+            packageName = off.packageName,
+            channelId = off.channelId,
+            mutedPackages = waveState.mutedBottomNotificationPackages,
+            mutedChannels = waveState.mutedNotificationChannels,
+        )
+
+    val prioCount = allEntries.count { isEntryPriority(it) }
+    val hiddenCount = allEntries.count { off -> isEntryHidden(off, isEntryPriority(off)) }
+    val promoCount = allEntries.count { off -> off.isLikelyPromoOrBulk && !isEntryPriority(off) }
+
+    val filteredEntries = remember(
+        allEntries,
+        activeFilter,
+        waveState.priorityNotificationChannels,
+        waveState.mutedNotificationChannels,
+        waveState.mutedBottomNotificationPackages,
+    ) {
+        allEntries.filter { off ->
+            val prio = isEntryPriority(off)
+            val hid = isEntryHidden(off, prio)
+            when (activeFilter) {
+                NotifChannelFilterTab.ALL -> true
+                NotifChannelFilterTab.PRIORITY -> prio
+                NotifChannelFilterTab.PROMO -> off.isLikelyPromoOrBulk && !prio
+                NotifChannelFilterTab.HIDDEN -> hid
+            }
+        }
+    }
+
+    val scrollState = rememberScrollState()
+    var listViewportPx by remember { mutableIntStateOf(0) }
+    val canScrollUp = scrollState.canScrollBackward
+    val canScrollDown = scrollState.canScrollForward
+    val isListScrollable = scrollState.maxValue > 8
+    val topFade by animateFloatAsState(if (canScrollUp) 1f else 0f, tween(160), label = "ndTopFade")
+    val botFade by animateFloatAsState(if (canScrollDown) 1f else 0f, tween(160), label = "ndBotFade")
+    val topFeatherPx = remember(density) { with(density) { 20.dp.toPx() } }
+    val botFeatherPx = remember(density) { with(density) { 26.dp.toPx() } }
 
     VolnaGlassDialog(
         onDismissRequest = onDismiss,
         accent = accent,
-        maxWidth = 456.dp,
-        maxHeight = 700.dp,
+        maxWidth = 468.dp,
+        maxHeight = 760.dp,
     ) {
+        // 1. Header with total notifications + app count + circular × close button
         VolnaDialogHeader(
             title = stringResource(R.string.notif_detox_dialog_title),
             accent = accent,
-            badgeText = "${report.totalCount}",
+            badgeText = stringResource(R.string.notif_detox_header_badge_fmt, report.totalCount, report.appCount),
             onClose = onDismiss,
         )
 
-        Text(
-            text = stringResource(R.string.notif_detox_dialog_subtitle),
-            color = MutedFrostText,
-            fontSize = 12.5.sp,
-            lineHeight = 16.5.sp,
-        )
-
-        if (report.dismissableNoiseKeys.isNotEmpty()) {
-            VolnaGlassButton(
-                text = stringResource(R.string.notif_detox_sweep_noise_fmt, report.dismissableNoiseKeys.size),
-                accent = accent,
-                tone = VolnaButtonTone.Tinted,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    HapticsEngine.stage1Snap(context)
-                    LauncherNotificationHub.dismissMany(report.dismissableNoiseKeys)
-                    Toast.makeText(context, R.string.notif_detox_swept_toast, Toast.LENGTH_SHORT).show()
-                },
+        // 2. Concise human Russian explanation + collapsible "? Как работают режимы" guide
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(R.string.notif_detox_dialog_subtitle),
+                color = MutedFrostText,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.weight(1f),
             )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (showHelpGuide) accent.copy(alpha = 0.22f) else primaryText.copy(alpha = 0.07f))
+                    .border(
+                        width = 0.8.dp,
+                        color = if (showHelpGuide) accent else accent.copy(alpha = 0.32f),
+                        shape = RoundedCornerShape(50),
+                    )
+                    .clickable {
+                        HapticsEngine.stage1Snap(context)
+                        showHelpGuide = !showHelpGuide
+                    }
+                    .padding(horizontal = 9.dp, vertical = 4.5.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.notif_detox_help_chip),
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    softWrap = false,
+                )
+            }
         }
 
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        AnimatedVisibility(
+            visible = showHelpGuide,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(tween(130)) + shrinkVertically(waveSpring()),
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.09f))
+                    .border(0.8.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 11.dp, vertical = 9.dp),
+            ) {
+                listOf(
+                    R.string.notif_detox_help_prio_desc to accent,
+                    R.string.notif_detox_help_norm_desc to primaryText.copy(alpha = 0.86f),
+                    R.string.notif_detox_help_hide_desc to warnAmber,
+                    R.string.notif_detox_help_sys_desc to MutedFrostText,
+                ).forEach { (resId, dotCol) ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotCol),
+                        )
+                        Text(
+                            text = stringResource(resId),
+                            color = primaryText.copy(alpha = 0.90f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Compact 1-Line Sweep Spam Bar (when non-priority noise exists)
+        if (report.dismissableNoiseKeys.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.11f))
+                    .border(0.85.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.notif_detox_noise_bar_title_fmt, report.dismissableNoiseKeys.size),
+                        color = primaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = stringResource(R.string.notif_detox_noise_bar_sub),
+                        color = MutedFrostText,
+                        fontSize = 10.8.sp,
+                        lineHeight = 13.5.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.24f))
+                        .border(0.85.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.dismissMany(report.dismissableNoiseKeys)
+                            Toast.makeText(context, R.string.notif_detox_swept_toast, Toast.LENGTH_SHORT).show()
+                        }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.notif_detox_noise_clear_btn),
+                        color = primaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        // 4. Compact Filter Chips Row (Все / ★ Важные / Рассылки / Скрытые)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            val tabs = buildList {
+                add(NotifChannelFilterTab.ALL to stringResource(R.string.notif_detox_filter_all_fmt, allEntries.size))
+                if (prioCount > 0 || activeFilter == NotifChannelFilterTab.PRIORITY) {
+                    add(NotifChannelFilterTab.PRIORITY to stringResource(R.string.notif_detox_filter_prio_fmt, prioCount))
+                }
+                if (promoCount > 0 || activeFilter == NotifChannelFilterTab.PROMO) {
+                    add(NotifChannelFilterTab.PROMO to stringResource(R.string.notif_detox_filter_promo_fmt, promoCount))
+                }
+                if (hiddenCount > 0 || activeFilter == NotifChannelFilterTab.HIDDEN) {
+                    add(NotifChannelFilterTab.HIDDEN to stringResource(R.string.notif_detox_filter_hidden_fmt, hiddenCount))
+                }
+            }
+            tabs.forEach { (tab, label) ->
+                val sel = activeFilter == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (sel) accent.copy(alpha = 0.22f) else primaryText.copy(alpha = 0.055f))
+                        .border(
+                            width = if (sel) 1.1.dp else 0.7.dp,
+                            color = if (sel) accent else primaryText.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            activeFilter = tab
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (sel) accent else primaryText.copy(alpha = 0.84f),
+                        fontSize = 11.3.sp,
+                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        // 5. High-Density Feathered Scrollable Channel List (fits 5–6 channels at once!)
+        Box(
             modifier = Modifier
                 .weight(1f, fill = false)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .onSizeChanged { listViewportPx = it.height },
         ) {
-            report.offenders.take(14).forEach { offender ->
-                val app = appByPkg[offender.packageName]
-                val appLabel = waveState.customNames[offender.packageName]
-                    ?: app?.label
-                    ?: offender.packageName.substringAfterLast('.')
-                val bmp = app?.let { rememberAppIcon(it, iconPx) }
-
-                val chKey = offender.channelKey
-                val isPriority = NotificationOverloadAnalyzer.isChannelPriority(
-                    packageName = offender.packageName,
-                    channelId = offender.channelId,
-                    priorityChannels = waveState.priorityNotificationChannels,
-                )
-                val isHidden = !isPriority && NotificationOverloadAnalyzer.isChannelMuted(
-                    packageName = offender.packageName,
-                    channelId = offender.channelId,
-                    mutedPackages = waveState.mutedBottomNotificationPackages,
-                    mutedChannels = waveState.mutedNotificationChannels,
-                )
-                val isExpanded = chKey in expandedChannels
-
-                val cleanChannel = offender.channelName.trim()
-                    .takeIf { it.isNotEmpty() && !it.equals(appLabel, ignoreCase = true) }
-                    .orEmpty()
-                val cleanSample = offender.sampleTitle.trim()
-
-                val cardTint = when {
-                    isPriority -> accent
-                    isHidden -> MutedFrostText
-                    offender.isLikelyPromoOrBulk -> warnColor
-                    else -> accent
-                }
-
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        if (topFade > 0.01f && size.height > topFeatherPx * 2f) {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 1f - topFade),
+                                    1f to Color.Black,
+                                    startY = 0f,
+                                    endY = topFeatherPx,
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, topFeatherPx),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                        if (botFade > 0.01f && size.height > botFeatherPx * 2f) {
+                            val ys = size.height - botFeatherPx
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black,
+                                    1f to Color.Black.copy(alpha = 1f - botFade),
+                                    startY = ys,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(0f, ys),
+                                size = Size(size.width, botFeatherPx),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    },
+            ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .volnaTintedGlassSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            cornerRadiusDp = 18.dp,
-                            tint = cardTint,
-                            prominent = isPriority,
-                        )
-                        .animateContentSize(
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        )
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        .verticalScroll(scrollState)
+                        .padding(end = if (isListScrollable) 9.dp else 0.dp, top = 2.dp, bottom = 4.dp),
                 ) {
-                    // 1. Tappable Header: App Icon + Title/Channel/Preview + Expandable Count Pill ("4 шт. ▾" / "Свернуть ▴")
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                expandedChannels = if (isExpanded) expandedChannels - chKey else expandedChannels + chKey
-                            }
-                            .padding(vertical = 2.dp),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .adaptiveIconJewelFrame(RoundedCornerShape(11.dp), accent),
-                        ) {
-                            bmp?.let {
-                                Image(
-                                    bitmap = it,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .graphicsLayer { alpha = if (isHidden) 0.58f else 1f },
-                                )
-                            }
+                    if (filteredEntries.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.notif_detox_empty_filter),
+                            color = MutedFrostText,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                        )
+                    }
+
+                    filteredEntries.take(50).forEach { offender ->
+                        val app = appByPkg[offender.packageName]
+                        val appLabel = waveState.customNames[offender.packageName]
+                            ?: app?.label
+                            ?: offender.packageName.substringAfterLast('.')
+                        val bmp = app?.let { rememberAppIcon(it, iconPx) }
+
+                        val chKey = offender.channelKey
+                        val isPriority = isEntryPriority(offender)
+                        val isHidden = isEntryHidden(offender, isPriority)
+                        val isNormal = !isPriority && !isHidden
+                        val isExpanded = chKey in expandedChannels
+
+                        val cleanChannel = offender.channelName.trim()
+                            .takeIf { it.isNotEmpty() && !it.equals(appLabel, ignoreCase = true) }
+                            .orEmpty()
+                        val cleanSample = offender.sampleTitle.trim()
+                        val newestTime = offender.items.firstOrNull()?.postTimeMs?.let { ts ->
+                            remember(ts) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts)) }
+                        }
+
+                        val cardTint = when {
+                            isPriority -> accent
+                            isHidden -> MutedFrostText
+                            offender.isLikelyPromoOrBulk -> warnAmber
+                            else -> accent
                         }
 
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .volnaTintedGlassSurface(
+                                    shape = RoundedCornerShape(15.dp),
+                                    cornerRadiusDp = 15.dp,
+                                    tint = cardTint,
+                                    prominent = isPriority,
+                                )
+                                .animateContentSize(
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.5.dp),
                         ) {
+                            // Top + Preview clickable header (expands individual messages & mode explanation)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        HapticsEngine.stage1Snap(context)
+                                        expandedChannels = if (isExpanded) expandedChannels - chKey else expandedChannels + chKey
+                                    },
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .adaptiveIconJewelFrame(RoundedCornerShape(9.dp), accent),
+                                ) {
+                                    bmp?.let {
+                                        Image(
+                                            bitmap = it,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .graphicsLayer { alpha = if (isHidden) 0.56f else 1f },
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        val titleWithChannel = if (cleanChannel.isNotEmpty()) {
+                                            "$appLabel · $cleanChannel"
+                                        } else {
+                                            appLabel
+                                        }
+                                        Text(
+                                            text = titleWithChannel,
+                                            color = if (isHidden) primaryText.copy(alpha = 0.68f) else primaryText,
+                                            fontSize = 13.2.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (offender.isLikelyPromoOrBulk && !isPriority) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(warnAmber.copy(alpha = 0.18f))
+                                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.notif_detox_promo_badge),
+                                                    color = warnAmber,
+                                                    fontSize = 9.8.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                        if (newestTime != null) {
+                                            Text(
+                                                text = newestTime,
+                                                color = MutedFrostText,
+                                                fontSize = 10.5.sp,
+                                                softWrap = false,
+                                            )
+                                        }
+                                        if (offender.count > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(accent.copy(alpha = if (isExpanded) 0.24f else 0.14f))
+                                                    .padding(horizontal = 7.dp, vertical = 1.5.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (isExpanded) "${offender.count} ▴" else "${offender.count} ▾",
+                                                    color = accent,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (!isExpanded) {
+                                        Text(
+                                            text = if (cleanSample.isNotEmpty()) {
+                                                cleanSample
+                                            } else {
+                                                stringResource(R.string.notif_detox_saved_rule_idle)
+                                            },
+                                            color = MutedFrostText,
+                                            fontSize = 11.4.sp,
+                                            lineHeight = 14.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Slim 1-Row Compact Action Bar: [ ★ Важное | Обычное | Скрыть ] + [ ⚙ ] + [ 💤 ] + [ × ]
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = appLabel,
-                                    color = if (isHidden) primaryText.copy(alpha = 0.68f) else primaryText,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (offender.isLikelyPromoOrBulk && !isPriority) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(primaryText.copy(alpha = 0.05f))
+                                        .padding(2.dp),
+                                ) {
+                                    // ★ Важное
                                     Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(warnColor.copy(alpha = 0.18f))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isPriority) accent.copy(alpha = 0.25f) else Color.Transparent)
+                                            .then(
+                                                if (isPriority) Modifier.border(0.8.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                                else Modifier,
+                                            )
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { st ->
+                                                    st.copy(
+                                                        priorityNotificationChannels = st.priorityNotificationChannels + chKey,
+                                                        mutedNotificationChannels = st.mutedNotificationChannels - chKey,
+                                                        mutedBottomNotificationPackages = st.mutedBottomNotificationPackages - offender.packageName,
+                                                    )
+                                                }
+                                            }
+                                            .padding(vertical = 4.5.dp, horizontal = 3.dp),
                                     ) {
                                         Text(
-                                            text = stringResource(R.string.notif_detox_promo_badge),
-                                            color = warnColor,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            text = "★ ${stringResource(R.string.notif_tier_priority)}",
+                                            color = if (isPriority) accent else primaryText.copy(alpha = 0.78f),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isPriority) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+
+                                    // Обычное
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isNormal) primaryText.copy(alpha = 0.13f) else Color.Transparent)
+                                            .then(
+                                                if (isNormal) Modifier.border(0.8.dp, primaryText.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                                                else Modifier,
+                                            )
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { st ->
+                                                    st.copy(
+                                                        priorityNotificationChannels = (st.priorityNotificationChannels - chKey) - offender.packageName,
+                                                        mutedNotificationChannels = st.mutedNotificationChannels - chKey,
+                                                        mutedBottomNotificationPackages = st.mutedBottomNotificationPackages - offender.packageName,
+                                                    )
+                                                }
+                                            }
+                                            .padding(vertical = 4.5.dp, horizontal = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.notif_tier_normal),
+                                            color = if (isNormal) primaryText else primaryText.copy(alpha = 0.72f),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isNormal) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+
+                                    // Скрыть
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isHidden) warnAmber.copy(alpha = 0.18f) else Color.Transparent)
+                                            .then(
+                                                if (isHidden) Modifier.border(0.8.dp, warnAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                                else Modifier,
+                                            )
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { st ->
+                                                    val nextMutedPkgs = if (offender.channelId.isBlank()) {
+                                                        st.mutedBottomNotificationPackages + offender.packageName
+                                                    } else {
+                                                        st.mutedBottomNotificationPackages
+                                                    }
+                                                    st.copy(
+                                                        mutedNotificationChannels = st.mutedNotificationChannels + chKey,
+                                                        mutedBottomNotificationPackages = nextMutedPkgs,
+                                                        priorityNotificationChannels = (st.priorityNotificationChannels - chKey) - offender.packageName,
+                                                    )
+                                                }
+                                            }
+                                            .padding(vertical = 4.5.dp, horizontal = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.notif_tier_hidden),
+                                            color = if (isHidden) warnAmber else primaryText.copy(alpha = 0.72f),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (isHidden) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,
                                             softWrap = false,
                                         )
                                     }
                                 }
-                                val expandBadgeLabel = if (isExpanded) {
-                                    "${stringResource(R.string.notif_collapse_items_btn)} ▴"
-                                } else {
-                                    "${stringResource(R.string.notif_detox_count_badge_fmt, offender.count)} ▾"
-                                }
+
+                                // Compact Android OS Channel Settings button
                                 Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(accent.copy(alpha = if (isExpanded) 0.22f else 0.14f))
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                ) {
-                                    Text(
-                                        text = expandBadgeLabel,
-                                        color = accent,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-
-                            if (cleanChannel.isNotEmpty()) {
-                                Text(
-                                    text = cleanChannel,
-                                    color = primaryText.copy(alpha = 0.72f),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (!isExpanded && cleanSample.isNotEmpty()) {
-                                Text(
-                                    text = cleanSample,
-                                    color = MutedFrostText,
-                                    fontSize = 12.sp,
-                                    lineHeight = 15.5.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    // 2. Expandable Full Notification Inspector: read every message, tap to open, or × dismiss individual ones!
-                    AnimatedVisibility(
-                        visible = isExpanded && offender.items.isNotEmpty(),
-                        enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
-                        exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            offender.items.take(8).forEach { notifItem ->
-                                val itemTime = remember(notifItem.postTimeMs) {
-                                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(notifItem.postTimeMs))
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(primaryText.copy(alpha = 0.055f))
-                                        .border(0.65.dp, primaryText.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                                        .size(27.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(primaryText.copy(alpha = 0.06f))
+                                        .border(0.7.dp, primaryText.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             HapticsEngine.stage1Snap(context)
-                                            onDismiss()
-                                            LauncherNotificationHub.fireNotificationClick(
+                                            LauncherNotificationHub.openChannelOrAppSettings(
                                                 context = context,
-                                                intent = notifItem.contentIntent,
-                                                notificationKey = notifItem.key,
-                                                autoCancel = notifItem.autoCancel,
-                                                fallbackPackage = notifItem.packageName,
-                                                shortcutId = notifItem.shortcutId,
-                                                userHandle = notifItem.userHandle,
+                                                packageName = offender.packageName,
+                                                channelId = offender.channelId,
                                             )
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        },
                                 ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            if (notifItem.title.isNotBlank()) {
-                                                Text(
-                                                    text = notifItem.title,
-                                                    color = primaryText,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                            } else {
-                                                Spacer(Modifier.weight(1f))
-                                            }
-                                            Text(
-                                                text = itemTime,
-                                                color = MutedFrostText,
-                                                fontSize = 10.5.sp,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                        if (notifItem.text.isNotBlank()) {
-                                            Text(
-                                                text = notifItem.text,
-                                                color = primaryText.copy(alpha = 0.88f),
-                                                fontSize = 12.sp,
-                                                lineHeight = 15.5.sp,
-                                                maxLines = 3,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
+                                    SlidersVectorGlyph(size = 12.5.dp, color = accent)
+                                }
+
+                                // Compact 1-Hour Snooze Channel button (when active notifications exist)
+                                if (offender.items.isNotEmpty()) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(primaryText.copy(alpha = 0.08f))
+                                            .size(27.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(snoozeAmber.copy(alpha = 0.12f))
+                                            .border(0.7.dp, snoozeAmber.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
                                             .clickable {
-                                                HapticsEngine.stage1Snap(context)
-                                                LauncherNotificationHub.dismiss(notifItem.key)
+                                                HapticsEngine.stage2DeepSnoozeSnap(context)
+                                                LauncherNotificationHub.snoozeMany(
+                                                    offender.items.map { it.key },
+                                                    LauncherNotificationHub.SNOOZE_1_HOUR_MS,
+                                                )
+                                                Toast.makeText(
+                                                    context,
+                                                    R.string.notif_detox_snooze_channel_toast,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
                                             },
                                     ) {
-                                        VolnaCloseCrossGlyph(size = 8.dp, color = MutedFrostText)
+                                        ClockSnoozeGlyph(size = 12.5.dp, color = snoozeAmber)
+                                    }
+                                }
+
+                                // Compact Clear Channel button
+                                val clearableKeys = remember(offender.items) {
+                                    offender.items.filterNot { it.isOngoing }.map { it.key }
+                                }
+                                if (clearableKeys.isNotEmpty()) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(27.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(primaryText.copy(alpha = 0.06f))
+                                            .border(0.7.dp, primaryText.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                LauncherNotificationHub.dismissMany(clearableKeys)
+                                            },
+                                    ) {
+                                        VolnaCloseCrossGlyph(size = 8.5.dp, color = MutedFrostText)
+                                    }
+                                }
+                            }
+
+                            // Expandable Inspector: Plain-Russian explanation of selected mode + full messages list + OS link
+                            AnimatedVisibility(
+                                visible = isExpanded,
+                                enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+                                exit = fadeOut(tween(120)) + shrinkVertically(waveSpring()),
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                ) {
+                                    val tierHintRes = when {
+                                        isPriority -> R.string.notif_tier_priority_hint
+                                        isHidden -> R.string.notif_tier_hidden_hint
+                                        else -> R.string.notif_tier_normal_hint
+                                    }
+                                    Text(
+                                        text = stringResource(tierHintRes),
+                                        color = MutedFrostText,
+                                        fontSize = 11.2.sp,
+                                        lineHeight = 15.sp,
+                                    )
+
+                                    offender.items.take(12).forEach { notifItem ->
+                                        val itemTime = remember(notifItem.postTimeMs) {
+                                            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(notifItem.postTimeMs))
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(primaryText.copy(alpha = 0.055f))
+                                                .border(0.65.dp, primaryText.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    HapticsEngine.stage1Snap(context)
+                                                    onDismiss()
+                                                    LauncherNotificationHub.fireNotificationClick(
+                                                        context = context,
+                                                        intent = notifItem.contentIntent,
+                                                        notificationKey = notifItem.key,
+                                                        autoCancel = notifItem.autoCancel,
+                                                        fallbackPackage = notifItem.packageName,
+                                                        shortcutId = notifItem.shortcutId,
+                                                        userHandle = notifItem.userHandle,
+                                                    )
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                                        ) {
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    if (notifItem.title.isNotBlank()) {
+                                                        Text(
+                                                            text = notifItem.title,
+                                                            color = primaryText,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                    } else {
+                                                        Spacer(Modifier.weight(1f))
+                                                    }
+                                                    Text(
+                                                        text = itemTime,
+                                                        color = MutedFrostText,
+                                                        fontSize = 10.2.sp,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                                if (notifItem.text.isNotBlank()) {
+                                                    Text(
+                                                        text = notifItem.text,
+                                                        color = primaryText.copy(alpha = 0.88f),
+                                                        fontSize = 11.6.sp,
+                                                        lineHeight = 15.sp,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(21.dp)
+                                                    .clip(CircleShape)
+                                                    .background(primaryText.copy(alpha = 0.08f))
+                                                    .clickable {
+                                                        HapticsEngine.stage1Snap(context)
+                                                        LauncherNotificationHub.dismiss(notifItem.key)
+                                                    },
+                                            ) {
+                                                VolnaCloseCrossGlyph(size = 7.5.dp, color = MutedFrostText)
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(primaryText.copy(alpha = 0.045f))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                LauncherNotificationHub.openChannelOrAppSettings(
+                                                    context = context,
+                                                    packageName = offender.packageName,
+                                                    channelId = offender.channelId,
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.notif_system_channel_link),
+                                            color = accent,
+                                            fontSize = 11.2.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    // 3. Crystal-Clear 3-State Segmented Priority Selector (short 1-word labels — zero truncation ever!):
-                    //    [ ★ Важное ]  |  [ Обычное ]  |  [ Скрыть ]
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(primaryText.copy(alpha = 0.055f))
-                                .padding(3.dp),
-                        ) {
-                            // Segment A: ★ Важное (Priority)
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isPriority) accent.copy(alpha = 0.24f) else Color.Transparent)
-                                    .then(
-                                        if (isPriority) Modifier.border(0.85.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                                        else Modifier,
-                                    )
-                                    .clickable {
-                                        HapticsEngine.stage1Snap(context)
-                                        WaveStateRepository.update(context) { st ->
-                                            st.copy(
-                                                priorityNotificationChannels = st.priorityNotificationChannels + chKey,
-                                                mutedNotificationChannels = st.mutedNotificationChannels - chKey,
-                                                mutedBottomNotificationPackages = st.mutedBottomNotificationPackages - offender.packageName,
-                                            )
-                                        }
-                                    }
-                                    .padding(vertical = 7.dp, horizontal = 4.dp),
-                            ) {
-                                Text(
-                                    text = "★ ${stringResource(R.string.notif_tier_priority)}",
-                                    color = if (isPriority) accent else primaryText.copy(alpha = 0.78f),
-                                    fontSize = 11.8.sp,
-                                    fontWeight = if (isPriority) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-
-                            // Segment B: Обычное (Normal)
-                            val isNormal = !isPriority && !isHidden
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isNormal) primaryText.copy(alpha = 0.12f) else Color.Transparent)
-                                    .then(
-                                        if (isNormal) Modifier.border(0.85.dp, primaryText.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
-                                        else Modifier,
-                                    )
-                                    .clickable {
-                                        HapticsEngine.stage1Snap(context)
-                                        WaveStateRepository.update(context) { st ->
-                                            st.copy(
-                                                priorityNotificationChannels = (st.priorityNotificationChannels - chKey) - offender.packageName,
-                                                mutedNotificationChannels = st.mutedNotificationChannels - chKey,
-                                                mutedBottomNotificationPackages = st.mutedBottomNotificationPackages - offender.packageName,
-                                            )
-                                        }
-                                    }
-                                    .padding(vertical = 7.dp, horizontal = 4.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.notif_tier_normal),
-                                    color = if (isNormal) primaryText else primaryText.copy(alpha = 0.72f),
-                                    fontSize = 11.8.sp,
-                                    fontWeight = if (isNormal) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-
-                            // Segment C: Скрыть (Hide from Home Screen)
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isHidden) priorityGold.copy(alpha = 0.18f) else Color.Transparent)
-                                    .then(
-                                        if (isHidden) Modifier.border(0.85.dp, priorityGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                        else Modifier,
-                                    )
-                                    .clickable {
-                                        HapticsEngine.stage1Snap(context)
-                                        WaveStateRepository.update(context) { st ->
-                                            st.copy(
-                                                mutedNotificationChannels = st.mutedNotificationChannels + chKey,
-                                                priorityNotificationChannels = (st.priorityNotificationChannels - chKey) - offender.packageName,
-                                            )
-                                        }
-                                    }
-                                    .padding(vertical = 7.dp, horizontal = 4.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.notif_tier_hidden),
-                                    color = if (isHidden) priorityGold else primaryText.copy(alpha = 0.72f),
-                                    fontSize = 11.8.sp,
-                                    fontWeight = if (isHidden) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                        val tierHintRes = when {
-                            isPriority -> R.string.notif_tier_priority_hint
-                            isHidden -> R.string.notif_tier_hidden_hint
-                            else -> R.string.notif_tier_normal_hint
-                        }
-                        Text(
-                            text = stringResource(tierHintRes),
-                            color = MutedFrostText,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-
-                    // 4. Full-Width Quiet Link to Android OS Channel Settings (100% width — never truncates!)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(primaryText.copy(alpha = 0.045f))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                LauncherNotificationHub.openChannelOrAppSettings(
-                                    context = context,
-                                    packageName = offender.packageName,
-                                    channelId = offender.channelId,
-                                )
-                            }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.notif_system_channel_link),
-                            color = accent.copy(alpha = 0.92f),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            // Live Frosted Glass Scrollbar Track & Thumb
+            if (isListScrollable && listViewportPx > 0) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(top = 6.dp, bottom = 6.dp, end = 1.dp)
+                        .width(3.dp),
+                ) {
+                    val trackH = size.height
+                    if (trackH > 20f) {
+                        val cr = CornerRadius(size.width / 2f, size.width / 2f)
+                        drawRoundRect(color = primaryText.copy(alpha = 0.12f), cornerRadius = cr)
+                        val totalH = (listViewportPx + scrollState.maxValue).coerceAtLeast(1)
+                        val ratio = (listViewportPx.toFloat() / totalH.toFloat()).coerceIn(0.14f, 0.78f)
+                        val thumbH = (trackH * ratio).coerceAtLeast(18.dp.toPx())
+                        val prog = (scrollState.value.toFloat() / scrollState.maxValue.coerceAtLeast(1).toFloat())
+                            .coerceIn(0f, 1f)
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.85f),
+                            topLeft = Offset(0f, (trackH - thumbH) * prog),
+                            size = Size(size.width, thumbH),
+                            cornerRadius = cr,
                         )
                     }
                 }
             }
         }
 
+        // 6. Compact Expandable "Настройки показа на экране ▾" Footer (reclaims ~110dp of permanent list space!)
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(primaryText.copy(alpha = 0.045f))
+                .border(0.75.dp, primaryText.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 11.dp, vertical = 8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(primaryText.copy(alpha = 0.045f))
                     .clickable {
                         HapticsEngine.stage1Snap(context)
-                        WaveStateRepository.update(context) { st ->
-                            st.copy(calmOverloadDigestEnabled = !st.calmOverloadDigestEnabled)
-                        }
-                    }
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                        showScreenOptions = !showScreenOptions
+                    },
             ) {
-                VolnaSelectBadge(selected = waveState.calmOverloadDigestEnabled, accent = accent)
+                SlidersVectorGlyph(size = 13.dp, color = accent)
                 Text(
-                    text = stringResource(R.string.notif_detox_toggle_calm_digest),
-                    color = primaryText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = stringResource(R.string.notif_detox_screen_opts_btn),
+                    color = primaryText.copy(alpha = 0.90f),
+                    fontSize = 12.2.sp,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (showScreenOptions) "▴" else "▾",
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(primaryText.copy(alpha = 0.045f))
-                    .clickable {
-                        HapticsEngine.stage1Snap(context)
-                        val turningOff = waveState.showHomeNotificationsPanel
-                        WaveStateRepository.update(context) { st ->
-                            st.copy(showHomeNotificationsPanel = !st.showHomeNotificationsPanel)
-                        }
-                        if (turningOff) onDismiss()
-                    }
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+            AnimatedVisibility(
+                visible = showScreenOptions,
+                enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+                exit = fadeOut(tween(120)) + shrinkVertically(waveSpring()),
             ) {
-                VolnaSelectBadge(selected = waveState.showHomeNotificationsPanel, accent = accent)
-                Text(
-                    text = stringResource(R.string.notif_detox_toggle_show_panel),
-                    color = primaryText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(primaryText.copy(alpha = 0.04f))
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                WaveStateRepository.update(context) { st ->
+                                    st.copy(calmOverloadDigestEnabled = !st.calmOverloadDigestEnabled)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        VolnaSelectBadge(selected = waveState.calmOverloadDigestEnabled, accent = accent)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_detox_toggle_calm_digest),
+                                color = primaryText,
+                                fontSize = 12.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.notif_detox_toggle_calm_digest_sub),
+                                color = MutedFrostText,
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp,
+                            )
+                        }
+                    }
 
-            VolnaDialogSecondaryButton(
-                text = stringResource(R.string.done),
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(primaryText.copy(alpha = 0.04f))
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                val turningOff = waveState.showHomeNotificationsPanel
+                                WaveStateRepository.update(context) { st ->
+                                    st.copy(showHomeNotificationsPanel = !st.showHomeNotificationsPanel)
+                                }
+                                if (turningOff) onDismiss()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        VolnaSelectBadge(selected = waveState.showHomeNotificationsPanel, accent = accent)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.notif_detox_toggle_show_panel),
+                                color = primaryText,
+                                fontSize = 12.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.notif_detox_toggle_show_panel_sub),
+                                color = MutedFrostText,
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

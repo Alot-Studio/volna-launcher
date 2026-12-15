@@ -134,6 +134,7 @@ object LiveNotificationTelemetry {
     const val SESSION_NAVIGATION = "nav"
     const val SESSION_DOWNLOADS = "downloads"
     const val SESSION_MUSIC = "music"
+    const val SESSION_CALENDAR = "calendar"
 
     private data class NavBrandSpec(val defaultLabel: String, val argb: Long)
 

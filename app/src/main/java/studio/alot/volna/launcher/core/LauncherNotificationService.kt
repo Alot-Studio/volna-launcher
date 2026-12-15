@@ -476,6 +476,18 @@ object LauncherNotificationHub {
         runCatching { serviceInstance?.snoozeNotification(key, durationMs.coerceAtLeast(60_000L)) }
     }
 
+    fun snoozeMany(keys: Collection<String>, durationMs: Long = SNOOZE_1_HOUR_MS) {
+        val keySet = keys.toSet()
+        if (keySet.isEmpty()) return
+        val safeDuration = durationMs.coerceAtLeast(60_000L)
+        _byPackage.value = _byPackage.value.mapValues { (_, list) -> list.filterNot { it.key in keySet } }
+            .filterValues { it.isNotEmpty() }
+        val svc = serviceInstance
+        if (svc != null) {
+            keySet.forEach { k -> runCatching { svc.snoozeNotification(k, safeDuration) } }
+        }
+    }
+
     fun durationUntilEveningMs(now: LocalDateTime = LocalDateTime.now()): Long {
         var target = now.withHour(20).withMinute(0).withSecond(0)
         if (!target.isAfter(now.plusMinutes(15))) {

@@ -144,6 +144,7 @@ import studio.alot.volna.launcher.core.openApp
 import studio.alot.volna.launcher.core.rememberAppIcon
 import studio.alot.volna.launcher.core.uninstallApp
 import studio.alot.volna.launcher.home.DefaultPrompt
+import studio.alot.volna.launcher.home.VolnaSystemWallpaperRestoreBanner
 import studio.alot.volna.launcher.home.LocalHomeGestures
 import studio.alot.volna.launcher.home.LocalOpenCustomize
 import studio.alot.volna.launcher.home.NotificationDotsPrompt
@@ -275,6 +276,9 @@ fun GlassHome(
     onQuickSetColumns: ((Int) -> Unit)? = null,
     onQuickToggleLabels: (() -> Unit)? = null,
     sharedPullState: VolnaSearchPullState? = null,
+    showWallpaperRestoreBanner: Boolean = false,
+    onRestoreSystemWallpaper: () -> Unit = {},
+    onDismissWallpaperRestoreBanner: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val activity = LocalActivity.current
@@ -728,7 +732,9 @@ fun GlassHome(
                 .padding(bottom = navBarBottomDp)
                 .testTag("launcher-home"),
         ) {
-            val hasTopPrompt = configProblems.isNotEmpty() || (!isDefaultLauncher && config.home.showDefaultPrompt)
+            val hasTopPrompt = configProblems.isNotEmpty() ||
+                (!isDefaultLauncher && config.home.showDefaultPrompt) ||
+                showWallpaperRestoreBanner
             if (hasTopPrompt) {
                 Spacer(Modifier.height(statusBarTopDp + 4.dp))
                 configProblems.forEach {
@@ -736,6 +742,13 @@ fun GlassHome(
                 }
                 DefaultPrompt(config, isDefaultLauncher)
                 NotificationDotsPrompt(config)
+                VolnaSystemWallpaperRestoreBanner(
+                    visible = showWallpaperRestoreBanner,
+                    accent = accent,
+                    onActivate = onRestoreSystemWallpaper,
+                    onDismiss = onDismissWallpaperRestoreBanner,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             if (wiggling) {

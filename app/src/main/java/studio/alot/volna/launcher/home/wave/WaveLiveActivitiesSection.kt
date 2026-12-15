@@ -85,7 +85,10 @@ import studio.alot.volna.launcher.core.HapticsEngine
 import studio.alot.volna.launcher.core.LauncherNotificationHub
 import studio.alot.volna.launcher.core.LiveNotificationTelemetry
 import studio.alot.volna.launcher.core.ManeuverDirection
+import studio.alot.volna.launcher.core.MeetingJoinLink
 import studio.alot.volna.launcher.core.NowPlayingState
+import studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge
+import studio.alot.volna.launcher.core.VolnaCalendarEvent
 import studio.alot.volna.launcher.core.WaveLauncherState
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
@@ -125,9 +128,12 @@ fun WaveLiveActivitiesHub(
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
     val collapsedSessions by LauncherNotificationHub.collapsedLiveSessions.collectAsState()
     val btDevice by BluetoothAudioStateBridge.connectedDevice.collectAsState()
+    val calendarGranted by VolnaCalendarAgendaBridge.permissionGranted.collectAsState()
+    val rawCalendarEvents by VolnaCalendarAgendaBridge.upcomingEvents.collectAsState()
 
     val activeNav = if (liveEnabled) rawNav else null
     val activeDownloads = if (liveEnabled) rawDownloads else emptyList()
+    val activeCalendarEvents = if (waveState.showHomeCalendarAgenda && calendarGranted) rawCalendarEvents else emptyList()
     val btMusicWidgetPinned = remember(waveState, btDevice, allApps) {
         isPinnedBluetoothMusicWidgetActive(waveState, btDevice, allApps)
     }
@@ -135,8 +141,9 @@ fun WaveLiveActivitiesHub(
     val navCollapsed = activeNav != null && LiveNotificationTelemetry.SESSION_NAVIGATION in collapsedSessions
     val dlCollapsed = activeDownloads.isNotEmpty() && LiveNotificationTelemetry.SESSION_DOWNLOADS in collapsedSessions
     val musicCollapsed = !btMusicWidgetPinned && nowPlaying != null && LiveNotificationTelemetry.SESSION_MUSIC in collapsedSessions
+    val calendarCollapsed = activeCalendarEvents.isNotEmpty() && LiveNotificationTelemetry.SESSION_CALENDAR in collapsedSessions
 
-    val hasAnyOrbitChip = navCollapsed || dlCollapsed || musicCollapsed
+    val hasAnyOrbitChip = navCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
 
     Column(
         modifier = modifier
@@ -162,6 +169,7 @@ fun WaveLiveActivitiesHub(
                 collapsedNav = if (navCollapsed) activeNav else null,
                 collapsedDownloads = if (dlCollapsed) activeDownloads else emptyList(),
                 collapsedMusic = if (musicCollapsed) nowPlaying else null,
+                collapsedCalendarLead = if (calendarCollapsed) activeCalendarEvents.firstOrNull() else null,
                 accent = accent,
             )
         }
@@ -205,6 +213,29 @@ fun WaveLiveActivitiesHub(
                         accent = accent,
                         onMinimize = {
                             LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_DOWNLOADS, true)
+                        },
+                    )
+                }
+            }
+        }
+
+        // 3b. Expanded Specular-Glass Android Calendar & 1-Tap Webinar Agenda Card
+        AnimatedVisibility(
+            visible = activeCalendarEvents.isNotEmpty() && !calendarCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            if (activeCalendarEvents.isNotEmpty()) {
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_CALENDAR}:${activeCalendarEvents.first().instanceId}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = { LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALENDAR, true) },
+                ) {
+                    VolnaCalendarAgendaCard(
+                        events = activeCalendarEvents,
+                        accent = accent,
+                        onMinimize = {
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALENDAR, true)
                         },
                     )
                 }
@@ -307,6 +338,7 @@ private fun WaveCollapsedLiveOrbitRow(
     collapsedNav: ActiveNavigationState?,
     collapsedDownloads: List<ActiveDownloadItem>,
     collapsedMusic: NowPlayingState?,
+    collapsedCalendarLead: VolnaCalendarEvent? = null,
     accent: Color,
 ) {
     val context = LocalContext.current
@@ -548,6 +580,70 @@ private fun WaveCollapsedLiveOrbitRow(
                 ) {
                     PlayPauseVectorGlyph(isPlaying = collapsedMusic.isPlaying, size = 10.dp, color = primaryText)
                 }
+            }
+        }
+
+        // 4. Minimized Calendar Agenda Orbit Chip (with optional 1-tap webinar button!)
+        if (collapsedCalendarLead != null) {
+            val calColor = Color(collapsedCalendarLead.calendarColorArgb)
+            val nowMs = System.currentTimeMillis()
+            val timeShort = VolnaCalendarAgendaBridge.formatCompactEventTime(
+                event = collapsedCalendarLead,
+                nowMs = nowMs,
+                tomorrowShortWord = stringResource(R.string.cal_tomorrow_short),
+                allDayWord = stringResource(R.string.cal_all_day),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = calColor,
+                        fillAlpha = if (isDark) 0.72f else 0.86f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.9.dp, calColor.copy(alpha = 0.46f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALENDAR, false)
+                        },
+                        onLongClick = {
+                            val link = collapsedCalendarLead.meetingLink
+                            if (link != null) {
+                                VolnaCalendarAgendaBridge.joinMeetingLink(context, link)
+                            } else {
+                                VolnaCalendarAgendaBridge.openCalendarEvent(context, collapsedCalendarLead)
+                            }
+                        },
+                    )
+                    .padding(start = 10.dp, end = 9.dp, top = 5.dp, bottom = 5.dp)
+                    .testTag("orbit-chip-calendar"),
+            ) {
+                CalendarVectorGlyph(size = 13.5.dp, color = calColor)
+                Text(
+                    text = "$timeShort · ${collapsedCalendarLead.title.take(18)}",
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                collapsedCalendarLead.meetingLink?.let { link ->
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10B981).copy(alpha = 0.24f))
+                            .clickable {
+                                VolnaCalendarAgendaBridge.joinMeetingLink(context, link)
+                            },
+                    ) {
+                        VideoCallVectorGlyph(size = 11.dp, color = Color(0xFF10B981))
+                    }
+                } ?: ExpandChevronMicroGlyph(color = calColor)
             }
         }
     }
@@ -1350,5 +1446,317 @@ fun ManeuverArrowGlyph(
                 drawPath(p, color = color, style = stroke)
             }
         }
+    }
+}
+
+
+@Composable
+fun VolnaCalendarAgendaCard(
+    events: List<VolnaCalendarEvent>,
+    accent: Color,
+    onMinimize: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (events.isEmpty()) return
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    var showAllMore by remember { mutableStateOf(false) }
+
+    val nowMs = System.currentTimeMillis()
+    val lead = events.first()
+    val leadLive = VolnaCalendarAgendaBridge.isEventLiveNow(lead, nowMs)
+    val leadMins = VolnaCalendarAgendaBridge.minutesUntilStart(lead, nowMs)
+    val leadImminent = !lead.allDay && !leadLive && leadMins in 0..60
+    val emerald = Color(0xFF10B981)
+    val leadCalColor = Color(lead.calendarColorArgb)
+
+    val todayWord = stringResource(R.string.cal_today)
+    val tomorrowWord = stringResource(R.string.cal_tomorrow)
+    val tomorrowShortWord = stringResource(R.string.cal_tomorrow_short)
+    val allDayWord = stringResource(R.string.cal_all_day)
+
+    val secondaryEvents = remember(events, showAllMore) {
+        val tail = events.drop(1)
+        if (showAllMore) tail else tail.take(2)
+    }
+    val hiddenMoreCount = (events.size - 1 - secondaryEvents.size).coerceAtLeast(0)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .ephemeralLiveGlass(
+                shape = RoundedCornerShape(20.dp),
+                accentTint = if (leadLive) emerald else accent,
+                fillAlpha = if (isDark) 0.68f else 0.84f,
+                cornerRadiusDp = 20.dp,
+            )
+            .padding(horizontal = 13.dp, vertical = 11.dp)
+            .animateContentSize(animationSpec = waveSpring())
+            .testTag("home-calendar-agenda-card"),
+    ) {
+        // Header Row
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            CalendarVectorGlyph(size = 14.5.dp, color = if (leadLive) emerald else accent)
+            Text(
+                text = stringResource(R.string.cal_card_header),
+                color = primaryText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+
+            if (leadLive) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(emerald.copy(alpha = 0.20f))
+                        .border(0.8.dp, emerald.copy(alpha = 0.50f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(emerald))
+                    Text(
+                        text = stringResource(R.string.cal_live_now_badge),
+                        color = emerald,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else if (leadImminent) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.18f))
+                        .border(0.8.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = if (leadMins <= 1L) {
+                            stringResource(R.string.cal_starting_now_badge)
+                        } else {
+                            stringResource(R.string.cal_in_minutes_fmt, leadMins.toInt())
+                        },
+                        color = accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.cal_open_app_btn),
+                color = MutedFrostText,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { VolnaCalendarAgendaBridge.openCalendarAtTime(context, lead.beginMs) }
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+            )
+
+            MinimizeCardMicroButton(
+                tint = accent,
+                onClick = onMinimize,
+            )
+        }
+
+        // Hero Nearest Event Spotlight
+        val leadSchedule = VolnaCalendarAgendaBridge.formatEventScheduleLine(
+            event = lead,
+            nowMs = nowMs,
+            todayWord = todayWord,
+            tomorrowWord = tomorrowWord,
+            allDayWord = allDayWord,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(primaryText.copy(alpha = if (isDark) 0.065f else 0.045f))
+                .border(
+                    width = 0.85.dp,
+                    color = (if (leadLive) emerald else leadCalColor).copy(alpha = 0.30f),
+                    shape = RoundedCornerShape(14.dp),
+                )
+                .clickable { VolnaCalendarAgendaBridge.openCalendarEvent(context, lead) }
+                .padding(horizontal = 10.dp, vertical = 9.dp)
+                .testTag("calendar-hero-event"),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(if (lead.location != null) 42.dp else 32.dp)
+                    .clip(CircleShape)
+                    .background(leadCalColor),
+            )
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = leadSchedule,
+                    color = if (leadLive) emerald else MutedFrostText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = lead.title,
+                    color = primaryText,
+                    fontSize = 13.8.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 17.5.sp,
+                )
+                lead.location?.let { loc ->
+                    Text(
+                        text = loc,
+                        color = MutedFrostText,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            lead.meetingLink?.let { link ->
+                CalendarWebinarJoinPill(
+                    link = link,
+                    highlighted = leadLive || (leadImminent && leadMins <= 15),
+                    accent = accent,
+                    onClick = { VolnaCalendarAgendaBridge.joinMeetingLink(context, link) },
+                )
+            }
+        }
+
+        // Compact Secondary Upcoming Rows
+        if (secondaryEvents.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                secondaryEvents.forEach { ev ->
+                    val evColor = Color(ev.calendarColorArgb)
+                    val compactTime = VolnaCalendarAgendaBridge.formatCompactEventTime(
+                        event = ev,
+                        nowMs = nowMs,
+                        tomorrowShortWord = tomorrowShortWord,
+                        allDayWord = allDayWord,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { VolnaCalendarAgendaBridge.openCalendarEvent(context, ev) }
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(CircleShape)
+                                .background(evColor),
+                        )
+                        Text(
+                            text = compactTime,
+                            color = MutedFrostText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            softWrap = false,
+                        )
+                        Text(
+                            text = ev.title,
+                            color = primaryText.copy(alpha = 0.92f),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ev.meetingLink?.let { link ->
+                            CalendarWebinarJoinPill(
+                                link = link,
+                                highlighted = false,
+                                compact = true,
+                                accent = accent,
+                                onClick = { VolnaCalendarAgendaBridge.joinMeetingLink(context, link) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (hiddenMoreCount > 0 || (showAllMore && events.size > 3)) {
+            Text(
+                text = if (showAllMore) {
+                    stringResource(R.string.cal_show_less_btn)
+                } else {
+                    stringResource(R.string.cal_show_more_fmt, hiddenMoreCount)
+                },
+                color = accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        HapticsEngine.stage1Snap(context)
+                        showAllMore = !showAllMore
+                    }
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CalendarWebinarJoinPill(
+    link: MeetingJoinLink,
+    highlighted: Boolean,
+    accent: Color,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val emerald = Color(0xFF10B981)
+    val pillTint = if (highlighted) emerald else accent
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(if (compact) 9.dp else 12.dp))
+            .background(pillTint.copy(alpha = if (highlighted) 0.24f else 0.17f))
+            .border(
+                width = if (highlighted) 1.1.dp else 0.85.dp,
+                color = pillTint.copy(alpha = if (highlighted) 0.65f else 0.44f),
+                shape = RoundedCornerShape(if (compact) 9.dp else 12.dp),
+            )
+            .clickable { onClick() }
+            .padding(
+                horizontal = if (compact) 7.dp else 10.dp,
+                vertical = if (compact) 4.dp else 7.dp,
+            )
+            .testTag("calendar-join-webinar-btn"),
+    ) {
+        VideoCallVectorGlyph(
+            size = if (compact) 11.5.dp else 13.5.dp,
+            color = pillTint,
+        )
+        Text(
+            text = link.label,
+            color = pillTint,
+            fontSize = if (compact) 10.8.sp else 11.8.sp,
+            fontWeight = FontWeight.Bold,
+            softWrap = false,
+        )
     }
 }

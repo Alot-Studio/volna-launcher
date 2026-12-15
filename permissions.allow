@@ -11,6 +11,8 @@ android.permission.VIBRATE
 android.permission.EXPAND_STATUS_BAR
 # Optional runtime permission: used only if granted to resolve a phone number to a local contact name/avatar.
 android.permission.READ_CONTACTS
+# Optional runtime permission: used only if granted to display upcoming local Android Calendar events & webinar join links on Home.
+android.permission.READ_CALENDAR
 # User-approved runtime permission: up-to-40s microphone recording for on-device GigaAM speech transcription in Search.
 android.permission.RECORD_AUDIO
 # User-approved permission: direct in-launcher download of the public GigaAM-v3-e2e INT8 speech model.

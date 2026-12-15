@@ -13,6 +13,7 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.BatteryManager
 import android.os.Build
+import android.os.UserManager
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.SurfaceHolder
@@ -69,6 +70,9 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             surfaceReady = true
+            if (!isPreview) {
+                writeDevicePreferredFlag(applicationContext, true)
+            }
             refreshThemeConfigIfNeeded(force = true)
             syncLoopState()
         }
@@ -92,6 +96,9 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             engineVisible = visible
             if (visible) {
+                if (!isPreview) {
+                    writeDevicePreferredFlag(applicationContext, true)
+                }
                 lastFrameNs = 0L
                 refreshBatteryTelemetryIfNeeded(force = true)
                 refreshThemeConfigIfNeeded(force = true)
@@ -156,10 +163,15 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
             if (!force && nowMs - lastConfigCheckMs < 5_000L) return
             lastConfigCheckMs = nowMs
             runCatching {
-                val raw = LiveConfig.read(applicationContext)
+                val unlocked = isCredentialStorageUnlocked(applicationContext)
+                val raw = (if (unlocked) LiveConfig.read(applicationContext) else null)
                     ?: applicationContext.assets.open("launcher.json").bufferedReader().use { it.readText() }
                 val packaged = Json.parseToJsonElement(raw).jsonObject
-                val effective = PhoneSettings.apply(packaged, PhoneSettings.current(packaged, PhoneSettings.load(applicationContext)))
+                val effective = if (unlocked) {
+                    PhoneSettings.apply(packaged, PhoneSettings.current(packaged, PhoneSettings.load(applicationContext)))
+                } else {
+                    packaged
+                }
                 val themeObj = effective["theme"]?.jsonObject
                 val mode = (themeObj?.get("mode") as? JsonPrimitive)?.content ?: "auto"
                 val bg = (themeObj?.get("background") as? JsonPrimitive)?.content ?: "aurora"
@@ -351,6 +363,50 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
     }
 
     companion object {
+        private const val DEVICE_PREFS_NAME = "volna_system_wallpaper_prefs"
+        private const val KEY_PREFERRED = "volna_system_wallpaper_preferred"
+
+        fun isCredentialStorageUnlocked(context: Context): Boolean = runCatching {
+            context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+        }.getOrDefault(true)
+
+        private fun deviceSafeContext(context: Context): Context =
+            runCatching { context.applicationContext.createDeviceProtectedStorageContext() }
+                .getOrDefault(context.applicationContext)
+
+        fun readDevicePreferredFlag(context: Context): Boolean = runCatching {
+            deviceSafeContext(context)
+                .getSharedPreferences(DEVICE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PREFERRED, false)
+        }.getOrDefault(false)
+
+        fun writeDevicePreferredFlag(context: Context, preferred: Boolean) {
+            runCatching {
+                deviceSafeContext(context)
+                    .getSharedPreferences(DEVICE_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_PREFERRED, preferred)
+                    .apply()
+            }
+        }
+
+        /**
+         * Pure decision predicate for showing the 1-tap Home Screen restore banner after an APK update
+         * (when OEM WallpaperManagerService resets third-party live wallpapers on PACKAGE_REPLACED).
+         */
+        fun shouldShowSystemWallpaperRestoreBanner(
+            onboardingCompleted: Boolean,
+            preferred: Boolean,
+            isActiveSystemWallpaper: Boolean,
+            themeBackground: String,
+        ): Boolean {
+            if (!onboardingCompleted) return false
+            if (!preferred) return false
+            if (isActiveSystemWallpaper) return false
+            if (themeBackground.equals("wallpaper", ignoreCase = true)) return false
+            return true
+        }
+
         fun isActiveSystemWallpaper(context: Context): Boolean = runCatching {
             val info = WallpaperManager.getInstance(context).wallpaperInfo ?: return false
             info.packageName == context.packageName &&

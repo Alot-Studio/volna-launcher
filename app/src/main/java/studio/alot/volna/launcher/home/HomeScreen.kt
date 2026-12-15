@@ -17,11 +17,16 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -40,9 +45,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -119,7 +126,11 @@ import studio.alot.volna.launcher.core.observeApps
 import studio.alot.volna.launcher.core.openApp
 import studio.alot.volna.launcher.core.prewarmAppIconsInBackground
 import studio.alot.volna.launcher.core.writeAppListForTools
+import studio.alot.volna.launcher.home.glass.CloseGlyph
 import studio.alot.volna.launcher.home.glass.GlassHome
+import studio.alot.volna.launcher.home.wave.SparkleAiGlyph
+import studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge
+import studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService
 import studio.alot.volna.launcher.theme.VolnaNavBarFrostCanopy
 import studio.alot.volna.launcher.theme.VolnaStatusBarFrostCanopy
 import studio.alot.volna.launcher.theme.bottomSafeBlurStrength
@@ -225,12 +236,36 @@ fun HomeScreen(
     }
 
     var now by remember { mutableStateOf(LocalDateTime.now()) }
-    LaunchedEffect(resumes) {
+    var isSystemWallpaperActive by remember {
+        mutableStateOf(VolnaAuroraLiveWallpaperService.isActiveSystemWallpaper(context))
+    }
+    LaunchedEffect(resumes, waveStateLoaded) {
         audioReflex.refreshConnectedDevices()
+        fun syncSystemWallpaperState() {
+            val activeNow = VolnaAuroraLiveWallpaperService.isActiveSystemWallpaper(context)
+            isSystemWallpaperActive = activeNow
+            if (!waveStateLoaded) return
+            val devicePreferred = VolnaAuroraLiveWallpaperService.readDevicePreferredFlag(context)
+            val currentState = WaveStateRepository.state.value
+            if (activeNow) {
+                VolnaAuroraLiveWallpaperService.writeDevicePreferredFlag(context, true)
+                if (!currentState.volnaSystemWallpaperPreferred) {
+                    WaveStateRepository.update(context) { it.copy(volnaSystemWallpaperPreferred = true) }
+                }
+            } else if (devicePreferred && !currentState.volnaSystemWallpaperPreferred) {
+                WaveStateRepository.update(context) { it.copy(volnaSystemWallpaperPreferred = true) }
+            } else if (currentState.volnaSystemWallpaperPreferred && !devicePreferred) {
+                VolnaAuroraLiveWallpaperService.writeDevicePreferredFlag(context, true)
+            }
+        }
+        syncSystemWallpaperState()
+        delay(350L)
+        syncSystemWallpaperState()
     }
     LaunchedEffect(resumes) {
         while (true) {
             now = LocalDateTime.now()
+            VolnaCalendarAgendaBridge.refresh(context)
             delay(60_000L - System.currentTimeMillis() % 60_000L + 100)
         }
     }
@@ -822,6 +857,22 @@ fun HomeScreen(
             }
             val homeSearchBlurDp = (16f * combinedSearchBackdropFrac).dp
 
+            val showSystemWallpaperRestoreBanner = waveStateLoaded &&
+                VolnaAuroraLiveWallpaperService.shouldShowSystemWallpaperRestoreBanner(
+                    onboardingCompleted = !showOnboarding,
+                    preferred = waveState.volnaSystemWallpaperPreferred,
+                    isActiveSystemWallpaper = isSystemWallpaperActive,
+                    themeBackground = config.theme.background,
+                )
+            val restoreSystemWallpaper: () -> Unit = {
+                VolnaAuroraLiveWallpaperService.launchApplySystemWallpaper(context)
+            }
+            val dismissSystemWallpaperRestoreBanner: () -> Unit = {
+                HapticsEngine.stage1Snap(context)
+                VolnaAuroraLiveWallpaperService.writeDevicePreferredFlag(context, false)
+                WaveStateRepository.update(context) { it.copy(volnaSystemWallpaperPreferred = false) }
+            }
+
             if (homeForegroundAlpha > 0.005f) {
                 Box(
                     modifier = Modifier
@@ -863,6 +914,9 @@ fun HomeScreen(
                         onDismissAudioReflex = { audioReflex.dismiss() },
                         now = now,
                         sharedPullState = sharedHomePullState,
+                        showWallpaperRestoreBanner = showSystemWallpaperRestoreBanner,
+                        onRestoreSystemWallpaper = restoreSystemWallpaper,
+                        onDismissWallpaperRestoreBanner = dismissSystemWallpaperRestoreBanner,
                     )
                 }
 
@@ -898,6 +952,9 @@ fun HomeScreen(
                         onQuickSetColumns = quickSetColumns,
                         onQuickToggleLabels = quickToggleLabels,
                         sharedPullState = sharedHomePullState,
+                        showWallpaperRestoreBanner = showSystemWallpaperRestoreBanner,
+                        onRestoreSystemWallpaper = restoreSystemWallpaper,
+                        onDismissWallpaperRestoreBanner = dismissSystemWallpaperRestoreBanner,
                     )
                 }
 
@@ -925,6 +982,9 @@ fun HomeScreen(
                         homePresses = homePresses,
                         isDefaultLauncher = isDefaultLauncher,
                         sharedPullState = sharedHomePullState,
+                        showWallpaperRestoreBanner = showSystemWallpaperRestoreBanner,
+                        onRestoreSystemWallpaper = restoreSystemWallpaper,
+                        onDismissWallpaperRestoreBanner = dismissSystemWallpaperRestoreBanner,
                     )
                 }
             }
@@ -1082,6 +1142,84 @@ fun HomeScreen(
 }
 
 @Composable
+fun VolnaSystemWallpaperRestoreBanner(
+    visible: Boolean,
+    accent: Color,
+    onActivate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!visible) return
+    val primaryText = adaptivePrimaryTextColor()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .specularGlass(RoundedCornerShape(18.dp), accentTint = accent, fillAlpha = 0.68f, cornerRadiusDp = 18.dp)
+            .clickable { onActivate() }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("restore-system-wallpaper-banner"),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f))
+                .border(0.8.dp, accent.copy(alpha = 0.36f), CircleShape),
+        ) {
+            SparkleAiGlyph(size = 14.dp, color = accent)
+        }
+        Column(
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Text(
+                text = stringResource(R.string.wallpaper_restore_banner_title),
+                color = primaryText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(R.string.wallpaper_restore_banner_sub),
+                color = MutedFrostText,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(accent.copy(alpha = 0.22f))
+                .border(1.dp, accent.copy(alpha = 0.46f), RoundedCornerShape(12.dp))
+                .clickable { onActivate() }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .testTag("restore-system-wallpaper-btn"),
+        ) {
+            Text(
+                text = stringResource(R.string.wallpaper_restore_banner_btn),
+                color = accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .clickable { onDismiss() }
+                .testTag("dismiss-system-wallpaper-banner"),
+        ) {
+            CloseGlyph(size = 9.dp, color = MutedFrostText)
+        }
+    }
+}
+
+@Composable
 fun DefaultPrompt(config: LauncherConfig, isDefaultLauncher: Boolean) {
     if (isDefaultLauncher || !config.home.showDefaultPrompt) return
     val context = LocalContext.current
@@ -1146,6 +1284,9 @@ private fun CompactFlagshipHome(
     homePresses: Int,
     isDefaultLauncher: Boolean,
     sharedPullState: VolnaSearchPullState? = null,
+    showWallpaperRestoreBanner: Boolean = false,
+    onRestoreSystemWallpaper: () -> Unit = {},
+    onDismissWallpaperRestoreBanner: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val posture = LocalVolnaPosture.current
@@ -1366,6 +1507,12 @@ private fun CompactFlagshipHome(
                 DefaultPrompt(config, isDefaultLauncher)
                 NotificationDotsPrompt(config)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    VolnaSystemWallpaperRestoreBanner(
+                        visible = showWallpaperRestoreBanner,
+                        accent = accent,
+                        onActivate = onRestoreSystemWallpaper,
+                        onDismiss = onDismissWallpaperRestoreBanner,
+                    )
                     WaveTopWidgetDeck(
                         config = config,
                         waveState = waveState,

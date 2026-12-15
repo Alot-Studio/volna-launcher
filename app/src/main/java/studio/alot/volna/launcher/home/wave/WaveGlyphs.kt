@@ -443,3 +443,75 @@ fun OpenExternalLinkGlyph(size: Dp = 15.dp, color: Color = Color.White) {
         drawPath(arrowHead, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
+
+
+@Composable
+fun CalendarVectorGlyph(size: Dp = 16.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = s * 0.105f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(s * 0.14f, s * 0.22f),
+            size = Size(s * 0.72f, s * 0.64f),
+            cornerRadius = CornerRadius(s * 0.16f, s * 0.16f),
+            style = Stroke(width = sw),
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.16f, s * 0.42f),
+            end = Offset(s * 0.84f, s * 0.42f),
+            strokeWidth = sw * 0.9f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.34f, s * 0.12f),
+            end = Offset(s * 0.34f, s * 0.28f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.66f, s * 0.12f),
+            end = Offset(s * 0.66f, s * 0.28f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = color,
+            radius = s * 0.075f,
+            center = Offset(s * 0.36f, s * 0.62f),
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.50f, s * 0.62f),
+            end = Offset(s * 0.70f, s * 0.62f),
+            strokeWidth = sw * 0.95f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun VideoCallVectorGlyph(size: Dp = 14.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = s * 0.11f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(s * 0.10f, s * 0.26f),
+            size = Size(s * 0.52f, s * 0.48f),
+            cornerRadius = CornerRadius(s * 0.13f, s * 0.13f),
+            style = Stroke(width = sw),
+        )
+        val lens = Path().apply {
+            moveTo(s * 0.64f, s * 0.42f)
+            lineTo(s * 0.88f, s * 0.28f)
+            lineTo(s * 0.88f, s * 0.72f)
+            lineTo(s * 0.64f, s * 0.58f)
+            close()
+        }
+        drawPath(lens, color = color, style = Stroke(width = sw, join = StrokeJoin.Round))
+    }
+}
