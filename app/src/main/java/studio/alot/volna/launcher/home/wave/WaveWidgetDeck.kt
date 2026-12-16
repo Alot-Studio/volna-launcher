@@ -78,7 +78,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import studio.alot.volna.launcher.R
 import studio.alot.volna.launcher.core.DeckWidgetSlot
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.zIndex
 import studio.alot.volna.launcher.core.HapticsEngine
+import studio.alot.volna.launcher.core.LocalVolnaPosture
+import studio.alot.volna.launcher.home.glass.GlassDesktopGridPacker
+import studio.alot.volna.launcher.home.glass.GlassGridSpec
 import studio.alot.volna.launcher.core.LauncherConfig
 import studio.alot.volna.launcher.core.WaveLauncherState
 import studio.alot.volna.launcher.core.WaveStateRepository
@@ -500,44 +512,105 @@ fun WaveTopWidgetDeck(
             )
         }
 
+        val posture = LocalVolnaPosture.current
+        val isUnfoldedFold = posture.isBookSpreadEligible
+        val useBento2DGrid = waveState.widgetDeckLayout == "bento" ||
+            (waveState.widgetDeckLayout == "stack") ||
+            (isUnfoldedFold && editingDeck)
+
         if (deckSlots.isNotEmpty() && !waveState.widgetDeckCollapsed) {
-            if (waveState.widgetDeckLayout == "stack") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    deckSlots.forEach { slot ->
-                        DeckSlotCard(
-                            slot = slot,
-                            pluginCards = pluginCards,
-                            accent = accent,
-                            autoOpenPicker = autoPickSlotId == slot.slotId,
-                            onAutoOpenConsumed = onConsumeAutoPickSlot,
-                            onLongPressDeck = { if (!VolnaPullGestureGuard.isSuppressed()) onEditingDeckChange(true) },
-                            onUpdateNaturalHeight = { naturalH ->
-                                WaveStateRepository.update(context) { st ->
-                                    st.copy(
-                                        topWidgetDeck = st.topWidgetDeck.map {
-                                            if (it.slotId == slot.slotId) it.copy(heightDp = naturalH) else it
-                                        },
-                                    )
-                                }
-                            },
-                            onPickedProtocol = { grantKey, cardId ->
-                                VolnaPluginHost.addProtocolWidgetToDeck(
-                                    context = context,
-                                    slotIdToBind = slot.slotId,
-                                    grantKey = grantKey,
-                                    cardId = cardId,
+            if (useBento2DGrid) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val bentoCols = 4
+                    val gapDp = 8.dp
+                    val cellW = ((maxWidth - gapDp * (bentoCols - 1)) / bentoCols).coerceAtLeast(48.dp)
+                    val cellH = 92.dp
+                    val cellStepWPx = with(density) { (cellW + gapDp).toPx() }.coerceAtLeast(36f)
+                    val cellStepHPx = with(density) { (cellH + gapDp).toPx() }.coerceAtLeast(36f)
+
+                    val specs = remember(deckSlots, isUnfoldedFold) {
+                        deckSlots.map { sl ->
+                            val (cs, rs) = sl.effectiveBentoSpans(isUnfoldedFold)
+                            GlassGridSpec(stableId = sl.slotId, colSpan = cs, rowSpan = rs)
+                        }
+                    }
+                    val packed = remember(specs) { GlassDesktopGridPacker.pack(specs, bentoCols) }
+                    val totalH = (cellH * packed.totalRows) + (gapDp * (packed.totalRows - 1).coerceAtLeast(0))
+                    val slotById = remember(deckSlots) { deckSlots.associateBy { it.slotId } }
+
+                    Box(Modifier.fillMaxWidth().height(totalH)) {
+                        packed.placements.forEach { p ->
+                            val slot = slotById[p.stableId] ?: return@forEach
+                            val wDp = (cellW * p.colSpan) + (gapDp * (p.colSpan - 1).coerceAtLeast(0))
+                            val hDp = (cellH * p.rowSpan) + (gapDp * (p.rowSpan - 1).coerceAtLeast(0))
+                            val xPx = with(density) { ((cellW + gapDp) * p.col).roundToPx() }
+                            val yPx = with(density) { ((cellH + gapDp) * p.row).roundToPx() }
+
+                            Box(
+                                modifier = Modifier
+                                    .align(AbsoluteAlignment.TopLeft)
+                                    .absoluteOffset { IntOffset(xPx, yPx) }
+                                    .size(wDp, hDp),
+                            ) {
+                                DeckSlotCard(
+                                    slot = slot.copy(heightDp = hDp.value.toInt()),
+                                    pluginCards = pluginCards,
+                                    accent = accent,
+                                    editingDeck = editingDeck,
+                                    bentoColSpan = p.colSpan,
+                                    bentoRowSpan = p.rowSpan,
+                                    cellStepWPx = cellStepWPx,
+                                    cellStepHPx = cellStepHPx,
+                                    onResizeBento = { nextC, nextR ->
+                                        val newH = (nextR * 92 + (nextR - 1).coerceAtLeast(0) * 8).coerceIn(88, 480)
+                                        WaveStateRepository.update(context) { st ->
+                                            st.copy(
+                                                widgetDeckLayout = if (nextC < 4 && st.widgetDeckLayout == "pager") "bento" else st.widgetDeckLayout,
+                                                topWidgetDeck = st.topWidgetDeck.map { item ->
+                                                    if (item.slotId != slot.slotId) item
+                                                    else if (isUnfoldedFold) {
+                                                        item.copy(unfoldedSpanCols = nextC, unfoldedSpanRows = nextR)
+                                                    } else {
+                                                        item.copy(spanCols = nextC, spanRows = nextR, heightDp = newH)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    },
+                                    autoOpenPicker = autoPickSlotId == slot.slotId,
+                                    onAutoOpenConsumed = onConsumeAutoPickSlot,
+                                    onLongPressDeck = { if (!VolnaPullGestureGuard.isSuppressed()) onEditingDeckChange(true) },
+                                    onUpdateNaturalHeight = { naturalH ->
+                                        val natRows = ((naturalH + 44) / 92).coerceIn(1, 4)
+                                        WaveStateRepository.update(context) { st ->
+                                            st.copy(
+                                                topWidgetDeck = st.topWidgetDeck.map {
+                                                    if (it.slotId == slot.slotId) it.copy(heightDp = naturalH, spanRows = natRows) else it
+                                                },
+                                            )
+                                        }
+                                    },
+                                    onPickedProtocol = { grantKey, cardId ->
+                                        VolnaPluginHost.addProtocolWidgetToDeck(
+                                            context = context,
+                                            slotIdToBind = slot.slotId,
+                                            grantKey = grantKey,
+                                            cardId = cardId,
+                                        )
+                                    },
+                                    onRemoved = {
+                                        if (slot.isProtocolWidget) {
+                                            VolnaPluginHost.removeProtocolSlotFromDeck(context, slot.slotId)
+                                        } else {
+                                            WaveStateRepository.update(context) { st ->
+                                                st.copy(topWidgetDeck = st.topWidgetDeck.filterNot { it.slotId == slot.slotId })
+                                            }
+                                        }
+                                    },
                                 )
-                            },
-                            onRemoved = {
-                                if (slot.isProtocolWidget) {
-                                    VolnaPluginHost.removeProtocolSlotFromDeck(context, slot.slotId)
-                                } else {
-                                    WaveStateRepository.update(context) { st ->
-                                        st.copy(topWidgetDeck = st.topWidgetDeck.filterNot { it.slotId == slot.slotId })
-                                    }
-                                }
-                            },
-                        )
+                            }
+                        }
                     }
                 }
             } else {
@@ -646,6 +719,12 @@ private fun DeckSlotCard(
     slot: DeckWidgetSlot,
     pluginCards: List<HostedPluginCard>,
     accent: Color,
+    editingDeck: Boolean = false,
+    bentoColSpan: Int = 4,
+    bentoRowSpan: Int = 2,
+    cellStepWPx: Float = 180f,
+    cellStepHPx: Float = 96f,
+    onResizeBento: ((Int, Int) -> Unit)? = null,
     autoOpenPicker: Boolean,
     onAutoOpenConsumed: () -> Unit,
     onLongPressDeck: () -> Unit,
@@ -653,50 +732,182 @@ private fun DeckSlotCard(
     onPickedProtocol: (grantKey: String, cardId: String) -> Unit,
     onRemoved: () -> Unit,
 ) {
-    if (slot.isProtocolWidget) {
-        VolnaProtocolDeckSlotView(
-            slot = slot,
-            cards = pluginCards,
-            defaultAccent = accent,
-            onLongPressDeck = onLongPressDeck,
-        )
-        return
+    val context = LocalContext.current
+    val isDark = studio.alot.volna.launcher.theme.LocalIsDarkTheme.current
+    val liveC by rememberUpdatedState(bentoColSpan)
+    val liveR by rememberUpdatedState(bentoRowSpan)
+    val liveWPx by rememberUpdatedState(cellStepWPx.coerceAtLeast(28f))
+    val liveHPx by rememberUpdatedState(cellStepHPx.coerceAtLeast(28f))
+    val liveResize by rememberUpdatedState(onResizeBento)
+
+    fun Modifier.bentoHandleDrag(keyTag: String, east: Boolean, south: Boolean): Modifier {
+        var coords: LayoutCoordinates? = null
+        return this
+            .onGloballyPositioned { coords = it }
+            .pointerInput(slot.slotId, keyTag) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    down.consume()
+                    val startRoot = coords?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+                    val sC = liveC
+                    val sR = liveR
+                    var lastC = sC
+                    var lastR = sR
+                    HapticsEngine.stage1Snap(context)
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ptr.pressed) {
+                            ptr.consume()
+                            break
+                        }
+                        ptr.consume()
+                        val curRoot = coords?.takeIf { it.isAttached }?.localToRoot(ptr.position) ?: ptr.position
+                        val dc = if (east) ((curRoot.x - startRoot.x) / liveWPx).roundToInt() else 0
+                        val dr = if (south) ((curRoot.y - startRoot.y) / liveHPx).roundToInt() else 0
+                        val nC = (sC + dc).coerceIn(1, 4)
+                        val nR = (sR + dr).coerceIn(1, 4)
+                        if (nC != lastC || nR != lastR) {
+                            lastC = nC
+                            lastR = nR
+                            HapticsEngine.stage1Snap(context)
+                            liveResize?.invoke(nC, nR)
+                        }
+                    }
+                }
+            }
     }
 
-    val context = LocalContext.current
-    val widgetVersion by AppWidgets.changes.collectAsState()
-    val hasBoundAndroidWidget = remember(widgetVersion, slot.slotId, slot.providerHint) {
-        AppWidgets.bound(context, slot.slotId, slot.providerHint) != null
-    }
     val shape = RoundedCornerShape(22.dp)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (hasBoundAndroidWidget) {
-                    // Modern Android AppWidgets already draw their own rounded card surface:
-                    // host flush edge-to-edge with zero double-border Matryoshka!
-                    Modifier.clip(shape)
-                } else {
-                    Modifier
-                        .specularGlass(shape, accentTint = accent, fillAlpha = 0.64f, cornerRadiusDp = 22.dp)
-                        .padding(6.dp)
-                },
-            ),
-    ) {
-        HostedAppWidgetSlot(
-            slot = slot.slotId,
-            spec = slot.providerHint,
-            explicitHeightDp = slot.heightDp,
-            fillsArea = false,
-            autoOpenPicker = autoOpenPicker,
-            onAutoOpenConsumed = onAutoOpenConsumed,
-            onPickedNaturalHeightDp = onUpdateNaturalHeight,
-            onPickedProtocolWidget = onPickedProtocol,
-            onPickerCancelledWhenUnbound = onRemoved,
-            onExtraEditRequest = onLongPressDeck,
-            onRemovedSlot = onRemoved,
-        )
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (slot.isProtocolWidget) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (editingDeck && onResizeBento != null) {
+                            Modifier.border(1.8.dp, accent.copy(alpha = 0.85f), shape)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                VolnaProtocolDeckSlotView(
+                    slot = slot,
+                    cards = pluginCards,
+                    defaultAccent = accent,
+                    onLongPressDeck = onLongPressDeck,
+                )
+            }
+        } else {
+            val widgetVersion by AppWidgets.changes.collectAsState()
+            val hasBoundAndroidWidget = remember(widgetVersion, slot.slotId, slot.providerHint) {
+                AppWidgets.bound(context, slot.slotId, slot.providerHint) != null
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (hasBoundAndroidWidget) {
+                            Modifier
+                                .clip(shape)
+                                .then(
+                                    if (editingDeck && onResizeBento != null) {
+                                        Modifier.border(1.8.dp, accent.copy(alpha = 0.88f), shape)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                        } else {
+                            Modifier
+                                .specularGlass(shape, accentTint = accent, fillAlpha = 0.64f, cornerRadiusDp = 22.dp)
+                                .padding(6.dp)
+                        },
+                    ),
+            ) {
+                HostedAppWidgetSlot(
+                    slot = slot.slotId,
+                    spec = slot.providerHint,
+                    explicitHeightDp = slot.heightDp,
+                    fillsArea = false,
+                    autoOpenPicker = autoOpenPicker,
+                    onAutoOpenConsumed = onAutoOpenConsumed,
+                    onPickedNaturalHeightDp = onUpdateNaturalHeight,
+                    onPickedProtocolWidget = onPickedProtocol,
+                    onPickerCancelledWhenUnbound = onRemoved,
+                    onExtraEditRequest = onLongPressDeck,
+                    onRemovedSlot = onRemoved,
+                )
+            }
+        }
+
+        if (editingDeck && onResizeBento != null) {
+            val pillFill = if (isDark) Color(0xFF1A233D) else Color.White
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .zIndex(4f)
+                    .padding(start = 10.dp, top = 6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accent)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "${bentoColSpan}×${bentoRowSpan}",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .zIndex(5f)
+                    .size(width = 24.dp, height = 44.dp)
+                    .bentoHandleDrag("E", east = true, south = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 8.dp, height = 26.dp)
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(2.dp, accent, CircleShape),
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(5f)
+                    .size(width = 44.dp, height = 24.dp)
+                    .bentoHandleDrag("S", east = false, south = true),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 26.dp, height = 8.dp)
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(2.dp, accent, CircleShape),
+                )
+            }
+            Box(
+                contentAlignment = Alignment.BottomEnd,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .zIndex(5f)
+                    .size(26.dp)
+                    .bentoHandleDrag("SE", east = true, south = true),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(pillFill)
+                        .border(2.dp, accent, CircleShape),
+                )
+            }
+        }
     }
 }
 
@@ -734,10 +945,10 @@ fun DeckEditorCard(
                 modifier = Modifier.weight(1f),
             )
             if (waveState.topWidgetDeck.isNotEmpty()) {
-                val modeLabel = if (waveState.widgetDeckLayout == "stack") {
-                    stringResource(R.string.widget_deck_stack)
-                } else {
-                    stringResource(R.string.widget_deck_pager)
+                val modeLabel = when (waveState.widgetDeckLayout) {
+                    "bento" -> stringResource(R.string.widget_layout_bento)
+                    "stack" -> stringResource(R.string.widget_deck_stack)
+                    else -> stringResource(R.string.widget_deck_pager)
                 }
                 Text(
                     text = modeLabel,
@@ -750,7 +961,12 @@ fun DeckEditorCard(
                         .clickable {
                             HapticsEngine.stage1Snap(context)
                             WaveStateRepository.update(context) {
-                                it.copy(widgetDeckLayout = if (it.widgetDeckLayout == "pager") "stack" else "pager")
+                                val nextLayout = when (it.widgetDeckLayout) {
+                                    "pager" -> "bento"
+                                    "bento" -> "stack"
+                                    else -> "pager"
+                                }
+                                it.copy(widgetDeckLayout = nextLayout)
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1089,19 +1305,52 @@ fun DeckEditorCard(
                             },
                         )
                     }
+                    val postureInEditor = LocalVolnaPosture.current
+                    val isUnfoldedEditor = postureInEditor.isBookSpreadEligible
+                    val (curCols, curRows) = slot.effectiveBentoSpans(isUnfoldedEditor)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 6.dp),
+                    ) {
+                        listOf(2 to "½ (2×)", 3 to "¾ (3×)", 4 to "100% (4×)").forEach { (cVal, cLbl) ->
+                            VolnaGlassChip(
+                                text = cLbl,
+                                selected = curCols == cVal,
+                                accent = accent,
+                                compact = true,
+                                onClick = {
+                                    HapticsEngine.stage1Snap(context)
+                                    WaveStateRepository.update(context) { st ->
+                                        st.copy(
+                                            widgetDeckLayout = if (cVal < 4 && st.widgetDeckLayout == "pager") "bento" else st.widgetDeckLayout,
+                                            topWidgetDeck = st.topWidgetDeck.map { item ->
+                                                if (item.slotId != slot.slotId) item
+                                                else if (isUnfoldedEditor) item.copy(unfoldedSpanCols = cVal, unfoldedSpanRows = curRows)
+                                                else item.copy(spanCols = cVal)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
                     Slider(
-                        value = slot.heightDp.toFloat(),
+                        value = slot.heightDp.coerceIn(72, 480).toFloat(),
                         onValueChange = { h ->
                             val snapped = (h / 8f).roundToInt() * 8
+                            val nextRows = ((snapped + 44) / 92).coerceIn(1, 4)
                             WaveStateRepository.update(context) { st ->
                                 st.copy(
                                     topWidgetDeck = st.topWidgetDeck.map {
-                                        if (it.slotId == slot.slotId) it.copy(heightDp = snapped.coerceIn(72, 360)) else it
+                                        if (it.slotId != slot.slotId) it
+                                        else if (isUnfoldedEditor) it.copy(heightDp = snapped.coerceIn(72, 480), unfoldedSpanRows = nextRows)
+                                        else it.copy(heightDp = snapped.coerceIn(72, 480), spanRows = nextRows)
                                     },
                                 )
                             }
                         },
-                        valueRange = 72f..360f,
+                        valueRange = 72f..480f,
                     )
                 }
             }

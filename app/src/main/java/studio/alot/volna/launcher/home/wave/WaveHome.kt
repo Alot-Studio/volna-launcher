@@ -757,8 +757,17 @@ fun WaveHome(
                                     bottomStrength = { rightWingScroll.bottomSafeBlurStrength(bottomRampPx) },
                                 )
                                 .verticalScroll(rightWingScroll, enabled = favoritesSwipesEnabled),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            VolnaTabletopFlexDeskDeck(
+                                favoriteApps = favoriteApps,
+                                allApps = visibleApps,
+                                customNames = waveState.customNames,
+                                appPairs = waveState.foldable.appPairs,
+                                accent = accent,
+                                onOpenSearch = { onOpenSearch("") },
+                                onLongPressApp = onLongPressApp,
+                            )
                             VolnaActionWingFavoritesSection(
                                 columns = waveState.foldable.largeScreenFavColumns.coerceIn(1, 3),
                                 favoriteApps = favoriteApps,
@@ -830,6 +839,21 @@ fun WaveHome(
                                     TopDeckBlock()
                                     ContextBannersAndPills()
                                 } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        VolnaWingSwapPill(
+                                            swapped = waveState.foldable.swapWings,
+                                            accent = accent,
+                                            onToggleSwap = {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { st ->
+                                                    st.copy(foldable = st.foldable.copy(swapWings = !st.foldable.swapWings))
+                                                }
+                                            },
+                                        )
+                                    }
                                     VolnaActionWingFavoritesSection(
                                         columns = actionCols,
                                         favoriteApps = favoriteApps,
@@ -869,6 +893,21 @@ fun WaveHome(
                                     (waveState.ergonomics.topOffsetDp / 2).coerceAtMost(28).dp
                                 if (topPad > 0.dp) Spacer(Modifier.height(topPad))
                                 if (actionOnRight) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        VolnaWingSwapPill(
+                                            swapped = waveState.foldable.swapWings,
+                                            accent = accent,
+                                            onToggleSwap = {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { st ->
+                                                    st.copy(foldable = st.foldable.copy(swapWings = !st.foldable.swapWings))
+                                                }
+                                            },
+                                        )
+                                    }
                                     VolnaActionWingFavoritesSection(
                                         columns = actionCols,
                                         favoriteApps = favoriteApps,
@@ -964,6 +1003,7 @@ fun WaveHome(
                         onOpenSearch = { onOpenSearch("") },
                         onOpenSettings = { onOpenSettings(0) },
                         onLongPressApp = onLongPressApp,
+                        allApps = visibleApps,
                         modifier = Modifier.padding(bottom = navBarBottomDp + 10.dp),
                     )
                 } else if (hasPinnedBottomBar) {

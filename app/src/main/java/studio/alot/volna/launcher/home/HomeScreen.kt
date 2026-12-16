@@ -1635,6 +1635,7 @@ private fun CompactFlagshipHome(
                 onOpenSearch = onOpenSearch,
                 onOpenSettings = { onOpenSettings(0) },
                 onLongPressApp = onLongPressApp,
+                allApps = visibleApps,
                 modifier = Modifier.padding(bottom = navBarBottomDp + 8.dp),
             )
         } else if (waveState.ergonomics.showBottomSearchBar) {

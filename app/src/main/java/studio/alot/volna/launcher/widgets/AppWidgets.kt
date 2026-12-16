@@ -266,8 +266,30 @@ object AppWidgets {
     }
 
     fun snappedDeckHeightDp(info: AppWidgetProviderInfo, density: Float): Int {
-        val naturalH = naturalSizeDp(info, density).second.coerceIn(88, 280)
+        val naturalH = naturalSizeDp(info, density).second.coerceIn(88, 420)
         return ((naturalH + 4) / 8) * 8
+    }
+
+    /**
+     * Resolves natural `(colSpan, rowSpan)` for a newly placed Android `AppWidget` on a 2D grid
+     * (`1..gridColumns` × `1..maxRows`), honoring Android 12+ `targetCellWidth`/`targetCellHeight`
+     * with clean `minWidth`/`minHeight` fallback.
+     */
+    fun naturalGridSpans(
+        info: AppWidgetProviderInfo,
+        density: Float,
+        gridColumns: Int,
+        maxRows: Int = 5,
+    ): Pair<Int, Int> {
+        val safeCols = gridColumns.coerceAtLeast(1)
+        val safeRows = maxRows.coerceAtLeast(1)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellWidth > 0 && info.targetCellHeight > 0) {
+            return info.targetCellWidth.coerceIn(1, safeCols) to info.targetCellHeight.coerceIn(1, safeRows)
+        }
+        val (natW, natH) = naturalSizeDp(info, density)
+        val estCols = ((natW + 38) / 82).coerceIn(1, safeCols)
+        val estRows = ((natH + 40) / 88).coerceIn(1, safeRows)
+        return estCols to estRows
     }
 
     fun sizeLabel(info: AppWidgetProviderInfo, density: Float): String {

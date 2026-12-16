@@ -813,4 +813,19 @@
     <string name="onb_s5_chk_cal_why">Покажем ближайшие дела и созвоны прямо на главном экране в стеклянной карточке — с кнопкой входа на вебинар, в Телемост, Zoom, Контур.Толк или Google Meet в одно касание.</string>
     <string name="onb_s5_cal_btn">Подключить календарь</string>
     <string name="onb_s5_cal_ok">✓ Календарь подключён</string>
+    <string name="glass_fold_mode_label">Режим экрана «Стекло» на Fold</string>
+    <string name="glass_fold_spread_chip">Разворот 2 столов</string>
+    <string name="glass_fold_unified_chip">Единый холст 6×</string>
+    <string name="fold_swap_wings_chip">⇄ Крылья</string>
+    <string name="fold_app_pair_add">+ Пара</string>
+    <string name="fold_app_pair_dialog_title">Сплит-пара приложений</string>
+    <string name="fold_app_pair_dialog_sub">Выберите 2 приложения для мгновенного запуска рядом на левом и правом крыле</string>
+    <string name="fold_app_pair_save">Сохранить сплит-пару</string>
+    <string name="fold_app_pair_remove">Удалить сплит-пару</string>
+    <string name="fold_drop_left_wing">Открыть слева (50%)</string>
+    <string name="fold_drop_right_wing">Открыть справа (50%)</string>
+    <string name="fold_tabletop_deck_title">Настольная дека Flex 90°</string>
+    <string name="fold_tabletop_voice_btn">Поиск и голос</string>
+    <string name="widget_layout_bento">Сетка 2D</string>
+    <string name="widget_resize_hint">Потяните за любую грань или угол</string>
 </resources>

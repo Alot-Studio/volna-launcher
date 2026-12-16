@@ -134,6 +134,11 @@ import studio.alot.volna.launcher.home.wave.SlidersVectorGlyph
 import studio.alot.volna.launcher.home.wave.VolnaCalmNotificationDigestBar
 import studio.alot.volna.launcher.home.wave.VolnaNotificationDetoxDialog
 import studio.alot.volna.launcher.core.LocalVolnaPosture
+import studio.alot.volna.launcher.core.NotificationDots
+import studio.alot.volna.launcher.core.VolnaPostureKind
+import studio.alot.volna.launcher.home.wave.VolnaTabletTaskbarDock
+import studio.alot.volna.launcher.home.wave.VolnaTabletopFlexDeskDeck
+import kotlin.math.roundToInt
 import studio.alot.volna.launcher.core.NowPlayingState
 import studio.alot.volna.launcher.core.SmartAppCategorizer
 import studio.alot.volna.launcher.core.SystemAppCapabilitySets
@@ -289,12 +294,26 @@ fun GlassHome(
     val apps = remember(allApps, config) { visibleInDrawer(allApps, config, "") }
     val byKey = remember(apps) { apps.associateBy { it.key } }
     val posture = LocalVolnaPosture.current
-    val columns = posture.recommendedGridColumns(config.home.columns)
+    val isTabletopFlex = posture.kind == VolnaPostureKind.TABLETOP_FLEX
+    val isFoldBookSpread = !isTabletopFlex && posture.isBookSpreadEligible && waveState.foldable.glassFoldSpreadMode == "spread"
+    val isUnfoldedPanoramic = !isTabletopFlex && posture.isBookSpreadEligible && waveState.foldable.glassFoldSpreadMode != "spread"
+    val useFoldTaskbarDock = !isTabletopFlex && posture.isLargeScreen && waveState.foldable.showTabletTaskbarDock && posture.heightDp >= 520
+    val columns = if (isFoldBookSpread) {
+        config.home.columns.coerceIn(3, 5)
+    } else {
+        posture.recommendedGridColumns(config.home.columns)
+    }
+    val legacyDots by NotificationDots.packages.collectAsState()
 
     var dock by remember { mutableStateOf(emptyList<String>()) }
     var dockReady by remember { mutableStateOf(false) }
     var workspace by remember { mutableStateOf(store.loadWorkspace()) }
     var wiggling by remember { mutableStateOf(false) }
+    var focusedResizeWidgetId by remember { mutableStateOf<String?>(null) }
+    var lastTouchedLogicalPage by remember { mutableIntStateOf(0) }
+    LaunchedEffect(wiggling) {
+        if (!wiggling) focusedResizeWidgetId = null
+    }
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
     var folderMenu by remember { mutableStateOf<FolderMenuTarget?>(null) }
     var openFolder by remember { mutableStateOf<OpenFolderModal?>(null) }
@@ -418,18 +437,28 @@ fun GlassHome(
     val topRampPx = with(density) { 38.dp.toPx() }
     val bottomRampPx = with(density) { 34.dp.toPx() }
 
-    // Per-Desktop Hosted Widget Binder (for Screens 2..N)
+    var pendingBindSpans by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    // Unified 2D Grid Hosted Widget Binder (works across ALL Glass pages 0..N!)
     fun commitDesktopWidgetSlot(targetPagerPage: Int, slotId: String, snappedHeightDp: Int) {
-        val span = if (snappedHeightDp >= 164) 2 else 1
+        val (natC, natR) = pendingBindSpans ?: (columns.coerceAtMost(4) to if (snappedHeightDp >= 164) 2 else 1)
+        pendingBindSpans = null
+        val itemId = "gw_${System.currentTimeMillis()}"
         val item = GlassDesktopWidgetItem(
-            id = "gw_${System.currentTimeMillis()}",
+            id = itemId,
             slotId = slotId,
-            spanRows = span,
-            heightDp = snappedHeightDp.coerceIn(104, 240),
+            spanCols = natC.coerceIn(1, columns),
+            spanRows = natR.coerceIn(1, GlassDesktopWidgetItem.MAX_WIDGET_ROW_SPAN),
+            unfoldedSpanCols = if (isUnfoldedPanoramic) natC.coerceIn(1, columns) else 0,
+            unfoldedSpanRows = if (isUnfoldedPanoramic) natR.coerceIn(1, GlassDesktopWidgetItem.MAX_WIDGET_ROW_SPAN) else 0,
+            heightDp = (natR * 96).coerceIn(96, 560),
+            halfWidth = natC <= (columns / 2),
             isProtocolWidget = false,
         )
         val (nextWs, _) = workspace.addWidgetToDesktopPage(targetPagerPage, item)
         persistWorkspace(nextWs)
+        wiggling = true
+        focusedResizeWidgetId = itemId
     }
 
     fun finalizeDesktopWidgetBind(req: PendingDeckBindRequest) {
@@ -464,6 +493,7 @@ fun GlassHome(
     fun beginDesktopWidgetBind(targetPagerPage: Int, info: AppWidgetProviderInfo) {
         val slotId = "glass_ws_${System.currentTimeMillis()}"
         val id = AppWidgets.host(context).allocateAppWidgetId()
+        pendingBindSpans = AppWidgets.naturalGridSpans(info, density.density, columns, maxRows = 5)
         val snappedH = AppWidgets.snappedDeckHeightDp(info, density.density)
         val req = PendingDeckBindRequest(
             slotId = slotId,
@@ -601,9 +631,26 @@ fun GlassHome(
     val effectiveDesktopPages = remember(workspace.desktopPages) {
         workspace.desktopPages.ifEmpty { listOf(GlassDesktopPageState(id = "ws_1")) }
     }
-    val totalPageCount = 1 + effectiveDesktopPages.size
-    val pager = rememberPagerState { totalPageCount }
+    val totalLogicalPageCount = 1 + effectiveDesktopPages.size
+    val totalPagerSteps = if (isFoldBookSpread) {
+        ((totalLogicalPageCount + 1) / 2).coerceAtLeast(1)
+    } else {
+        totalLogicalPageCount
+    }
+    val pager = rememberPagerState { totalPagerSteps }
     val scope = rememberCoroutineScope()
+
+    fun logicalToPagerStep(logicalPage: Int): Int =
+        if (isFoldBookSpread) (logicalPage.coerceAtLeast(0) / 2).coerceAtMost((totalPagerSteps - 1).coerceAtLeast(0))
+        else logicalPage.coerceIn(0, (totalPagerSteps - 1).coerceAtLeast(0))
+
+    val primaryActiveLogicalPage = if (isFoldBookSpread) {
+        val left = pager.currentPage * 2
+        val right = left + 1
+        if (lastTouchedLogicalPage == right && right < totalLogicalPageCount) right else left
+    } else {
+        pager.currentPage
+    }
 
     val effectiveHubCells = remember(workspace.hubCells, workspace.hubShortcutKeys, activeProfileFavoritesOverride, apps) {
         val baseCells = workspace.effectiveHubCells()
@@ -622,12 +669,8 @@ fun GlassHome(
     }
 
     fun requestAddWidgetForPage(targetPage: Int) {
-        if (targetPage <= 0) {
-            onAddNewWidget()
-        } else {
-            addingDesktopWidgetTargetPage = targetPage
-            desktopWidgetOptions = AppWidgets.providers(context)
-        }
+        addingDesktopWidgetTargetPage = targetPage.coerceAtLeast(0)
+        desktopWidgetOptions = AppWidgets.providers(context)
     }
 
     val searchPull = sharedPullState ?: rememberVolnaSearchPullState()
@@ -656,14 +699,13 @@ fun GlassHome(
 
     fun canFlipDragInDirection(fromPage: Int, itemId: String, direction: Int): Boolean {
         if (direction == 0) return false
-        val isWidget = itemId.startsWith("wid:")
         return if (direction < 0) {
-            if (isWidget) fromPage > 1 else fromPage > 0
+            fromPage > 0
         } else {
             if (fromPage <= 0) {
-                totalPageCount > 1
+                totalLogicalPageCount > 1
             } else {
-                fromPage < totalPageCount - 1 ||
+                fromPage < totalLogicalPageCount - 1 ||
                     effectiveDesktopPages.size < GlassWorkspaceState.MAX_DESKTOP_WORKSPACES
             }
         }
@@ -755,29 +797,40 @@ fun GlassHome(
                 Spacer(Modifier.height(if (hasTopPrompt) 4.dp else (statusBarTopDp + 6.dp)))
                 EditBar(
                     visible = true,
-                    currentPagerPage = pager.currentPage,
-                    canDeleteCurrentPage = pager.currentPage >= 1 && effectiveDesktopPages.size > 1,
+                    currentPagerPage = primaryActiveLogicalPage,
+                    canDeleteCurrentPage = primaryActiveLogicalPage >= 1 && effectiveDesktopPages.size > 1,
                     currentColumns = config.home.columns,
                     showLabels = config.home.showLabels,
+                    showFoldModeToggle = posture.isBookSpreadEligible,
+                    isFoldBookSpread = isFoldBookSpread,
+                    onToggleFoldSpreadMode = {
+                        val nextMode = if (isFoldBookSpread) "unified" else "spread"
+                        WaveStateRepository.update(context) { st ->
+                            st.copy(foldable = st.foldable.copy(glassFoldSpreadMode = nextMode))
+                        }
+                    },
                     onSetColumns = onQuickSetColumns,
                     onToggleLabels = onQuickToggleLabels,
-                    onAddShortcut = { addingShortcutsForPage = pager.currentPage },
+                    onAddShortcut = { addingShortcutsForPage = primaryActiveLogicalPage },
                     onAddFolder = {
-                        editingFolderTarget = pager.currentPage to null
+                        editingFolderTarget = primaryActiveLogicalPage to null
                     },
-                    onAddWidget = { requestAddWidgetForPage(pager.currentPage) },
+                    onAddWidget = { requestAddWidgetForPage(primaryActiveLogicalPage) },
                     onAddPage = {
                         val (nextWs, newDesktopCount) = workspace.addEmptyDesktopPage()
                         persistWorkspace(nextWs)
-                        scope.launch { pager.animateScrollToPage(newDesktopCount, animationSpec = waveSpring()) }
+                        lastTouchedLogicalPage = newDesktopCount
+                        scope.launch { pager.animateScrollToPage(logicalToPagerStep(newDesktopCount), animationSpec = waveSpring()) }
                     },
                     onDeleteCurrentPage = {
-                        if (pager.currentPage >= 1) {
-                            val deletingPage = pager.currentPage
+                        if (primaryActiveLogicalPage >= 1) {
+                            val deletingPage = primaryActiveLogicalPage
                             val (nextWs, slotsToClear) = workspace.deleteDesktopPage(deletingPage)
                             slotsToClear.forEach { AppWidgets.clear(context, it) }
                             persistWorkspace(nextWs)
-                            scope.launch { pager.animateScrollToPage((deletingPage - 1).coerceAtLeast(0), animationSpec = waveSpring()) }
+                            val prevLogical = (deletingPage - 1).coerceAtLeast(0)
+                            lastTouchedLogicalPage = prevLogical
+                            scope.launch { pager.animateScrollToPage(logicalToPagerStep(prevLogical), animationSpec = waveSpring()) }
                         }
                     },
                     onResetSmartFolders = { resetToSmartCategoryFolders(dockPkgSet) },
@@ -835,10 +888,10 @@ fun GlassHome(
                     val logicalY = (centerYRoot - gridRect.top) - builtinTopPx
 
                     val specs: List<GlassGridSpec> = if (activePage == 0) {
-                        workspace.effectiveHubCells().map { GlassGridSpec(stableId = it.stableId, colSpan = 1, rowSpan = 1) }
+                        workspace.buildHubPageState(effectiveHubCells).buildGridSpecs(safeCols, isUnfoldedPanoramic)
                     } else {
                         val pageState = workspace.desktopPages.getOrNull(activePage - 1) ?: return
-                        pageState.buildGridSpecs(safeCols)
+                        pageState.buildGridSpecs(safeCols, isUnfoldedPanoramic)
                     }
                     if (specs.none { it.stableId == itemId }) return
 
@@ -862,7 +915,7 @@ fun GlassHome(
                 // Live Edge-Dwell Desktop Switcher: holding an icon/folder/widget at the left or right screen edge
                 // immediately switches HorizontalPager to the adjacent desktop WITHOUT lifting the finger!
                 val liveWorkspaceForFlip by rememberUpdatedState(workspace)
-                val liveTotalPagesForFlip by rememberUpdatedState(totalPageCount)
+                val liveTotalPagesForFlip by rememberUpdatedState(totalLogicalPageCount)
                 val liveDesktopCountForFlip by rememberUpdatedState(effectiveDesktopPages.size)
                 val liveFingerRootForFlip by rememberUpdatedState(dragFingerRoot)
 
@@ -876,9 +929,8 @@ fun GlassHome(
                     var firstHop = true
                     while (isActive && crossDrag?.itemId == activeId && dragEdgeHoverDir == dir) {
                         val curSnap = crossDrag ?: break
-                        val isWidget = activeId.startsWith("wid:")
                         val allowedNow = if (dir < 0) {
-                            if (isWidget) curSnap.activePage > 1 else curSnap.activePage > 0
+                            curSnap.activePage > 0
                         } else {
                             if (curSnap.activePage <= 0) {
                                 liveTotalPagesForFlip > 1
@@ -918,10 +970,14 @@ fun GlassHome(
                         crossDrag = afterSnap.copy(activePage = destPage)
                         // Wait 1 frame so PagerState.pageCount observes any newly created rightmost desktop page
                         withFrameNanos { }
-                        pager.animateScrollToPage(
-                            page = destPage,
-                            animationSpec = waveSpring(dampingRatio = 0.82f, stiffness = 420f),
-                        )
+                        lastTouchedLogicalPage = destPage
+                        val destStep = logicalToPagerStep(destPage)
+                        if (destStep != pager.currentPage) {
+                            pager.animateScrollToPage(
+                                page = destStep,
+                                animationSpec = waveSpring(dampingRatio = 0.82f, stiffness = 420f),
+                            )
+                        }
                         evaluateCrossPageSlotReorder(
                             activePage = destPage,
                             itemId = activeId,
@@ -940,9 +996,26 @@ fun GlassHome(
                 }
 
                 val handleCrossDragMove: (String, Offset) -> Unit = { itemId, fingerRoot ->
-                    val cur = crossDrag
+                    var cur = crossDrag
                     if (cur != null && cur.itemId == itemId) {
                         dragFingerRoot = fingerRoot
+                        if (isFoldBookSpread && !pager.isScrollInProgress) {
+                            val leftLogical = pager.currentPage * 2
+                            val rightLogical = leftLogical + 1
+                            val siblingLogical = if (cur.activePage == leftLogical) rightLogical else if (cur.activePage == rightLogical) leftLogical else -1
+                            val siblingRect = if (siblingLogical in 0 until totalLogicalPageCount) gridBoundsByPage[siblingLogical] else null
+                            if (siblingRect != null && fingerRoot.x in siblingRect.left..siblingRect.right) {
+                                val hopDir = if (siblingLogical > cur.activePage) 1 else -1
+                                val (nextWs, landedPage) = workspace.moveCellAcrossDesktopPages(cur.activePage, itemId, hopDir)
+                                if (landedPage == siblingLogical) {
+                                    HapticsEngine.stage1Snap(context)
+                                    workspace = nextWs
+                                    lastTouchedLogicalPage = landedPage
+                                    cur = cur.copy(activePage = landedPage)
+                                    crossDrag = cur
+                                }
+                            }
+                        }
                         val nearLeft = fingerRoot.x < edgeTriggerZonePx
                         val nearRight = fingerRoot.x > (rootScreenWidthPx - edgeTriggerZonePx)
                         val rawDir = when {
@@ -985,14 +1058,375 @@ fun GlassHome(
 
                 val gesturesAllowed = !wiggling && !dragging && !editingDeck && !anyModalOpen && !overlayOpen
 
+                @Composable
+                fun RenderLogicalGlassPage(logicalPage: Int, wingModifier: Modifier) {
+                    val pageModifier = wingModifier
+                        .pointerInput(logicalPage, wiggling, gesturesAllowed, activeDoubleTap) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    if (!VolnaPullGestureGuard.isSuppressed() &&
+                                        !wiggling &&
+                                        folderMenu == null &&
+                                        menu == null &&
+                                        openFolder == null &&
+                                        crossDrag == null
+                                    ) {
+                                        lastTouchedLogicalPage = logicalPage
+                                        HapticsEngine.stage1Snap(context)
+                                        quickMenuOpen = true
+                                    }
+                                },
+                                onDoubleTap = if (!wiggling && gesturesAllowed && activeDoubleTap != "none") {
+                                    { runGlassGesture(activeDoubleTap) }
+                                } else {
+                                    null
+                                },
+                                onTap = {
+                                    lastTouchedLogicalPage = logicalPage
+                                    if (wiggling) wiggling = false
+                                },
+                            )
+                        }
+
+                    val hostedPluginCards by VolnaPluginHost.activeCards.collectAsState()
+
+                    if (logicalPage == 0) {
+                        val hubCells = effectiveHubCells
+                        val hubPageState = remember(workspace.hubWidgets, workspace.hubItemOrder, hubCells) {
+                            workspace.buildHubPageState(hubCells)
+                        }
+                        val hubGridSpecs = remember(hubPageState, columns, isUnfoldedPanoramic) {
+                            hubPageState.buildGridSpecs(columns, isUnfoldedPanoramic)
+                        }
+                        val hubPacked = remember(hubGridSpecs, columns) {
+                            GlassDesktopGridPacker.pack(hubGridSpecs, columns)
+                        }
+                        val hubRows = if (hubGridSpecs.isEmpty()) 0 else hubPacked.totalRows.coerceIn(1, 14)
+
+                        GlassFirstHeroPage(
+                            hubCells = hubCells,
+                            hubWidgets = workspace.hubWidgets,
+                            hubItemOrder = hubPageState.normalizedOrderIds(),
+                            hostedPluginCards = hostedPluginCards,
+                            byKey = byKey,
+                            allApps = apps,
+                            config = config,
+                            waveState = waveState,
+                            activeProfileName = activeProfileName,
+                            editingDeck = editingDeck,
+                            onEditingDeckChange = onEditingDeckChange,
+                            autoPickSlotId = autoPickSlotId,
+                            onConsumeAutoPickSlot = onConsumeAutoPickSlot,
+                            onAddNewWidget = { requestAddWidgetForPage(0) },
+                            onOpenSearch = onOpenSearch,
+                            onOpenSettings = onOpenSettings,
+                            onLongPressApp = onLongPressApp,
+                            onDoubleTapEmpty = if (outerGesturesAllowed && activeDoubleTap != "none") {
+                                { runGlassGesture(activeDoubleTap) }
+                            } else {
+                                null
+                            },
+                            nowPlaying = nowPlaying,
+                            notificationsByPkg = notificationsByPkg,
+                            connectedBridge = connectedBridge,
+                            clipboardInsight = clipboardInsight,
+                            accent = accent,
+                            blockBuiltInIndices = blockBuiltInWidgetIndices,
+                            widgetRows = widgetRows.size,
+                            columns = columns,
+                            isUnfoldedPanoramic = isUnfoldedPanoramic,
+                            hubRows = hubRows,
+                            cellHeight = cellHeight,
+                            topSafeInsetDp = topSafeInsetForPages,
+                            topBlurZoneDp = topBlurZoneDp,
+                            topRampPx = topRampPx,
+                            bottomRampPx = bottomRampPx,
+                            page0Scroll = page0Scroll,
+                            scrollEnabled = !dragging && !wiggling && !notifCardSwiping,
+                            wiggling = wiggling,
+                            focusedResizeWidgetId = focusedResizeWidgetId,
+                            onFocusResizeWidget = { wId ->
+                                lastTouchedLogicalPage = 0
+                                focusedResizeWidgetId = wId
+                            },
+                            onResizeWidget = { wId, newC, newR ->
+                                persistWorkspace(workspace.resizeWidgetOnPagerPage(0, wId, newC, newR, columns, isUnfoldedPanoramic))
+                            },
+                            dragging = dragging,
+                            globalDraggedItemId = crossDrag?.itemId,
+                            allowUninstall = config.home.allowUninstall,
+                            onNotifSwipeLockChanged = { notifCardSwiping = it },
+                            onEnterWiggle = {
+                                lastTouchedLogicalPage = 0
+                                wiggling = true
+                            },
+                            onOpenFolder = { folder -> openFolder = OpenFolderModal(0, folder) },
+                            onEditFolder = { folder -> editingFolderTarget = 0 to folder },
+                            onLongPressFolder = { folder, bounds ->
+                                lastTouchedLogicalPage = 0
+                                quickMenuOpen = false
+                                folderMenu = FolderMenuTarget(folder = folder, anchor = bounds, pagerPage = 0)
+                            },
+                            onLongPressCellApp = { app, bounds, cellId ->
+                                lastTouchedLogicalPage = 0
+                                quickMenuOpen = false
+                                menu = MenuTarget(app, bounds, sourcePagerPage = 0, sourceCellId = cellId)
+                            },
+                            onRemoveCellFromScreen = { cellId -> removeCellAndSyncProfile(0, cellId) },
+                            onRemoveWidgetFromScreen = { widgetId ->
+                                val (nextWs, removedSlot) = workspace.removeWidgetFromDesktopPage(0, widgetId)
+                                if (removedSlot != null) AppWidgets.clear(context, removedSlot)
+                                persistWorkspace(nextWs)
+                            },
+                            onGridBoundsMeasured = { rect -> gridBoundsByPage[0] = rect },
+                            onCrossPageDragStart = handleCrossDragStart,
+                            onCrossPageDragMove = handleCrossDragMove,
+                            onCrossPageDragEnd = handleCrossDragEnd,
+                            modifier = pageModifier,
+                        )
+                    } else {
+                        val desktopState = effectiveDesktopPages.getOrNull(logicalPage - 1)
+                            ?: GlassDesktopPageState(id = "ws_fallback")
+                        val wsScroll = rememberScrollState()
+
+                        Column(
+                            modifier = pageModifier
+                                .padding(top = topSafeInsetForPages)
+                                .verticalScroll(wsScroll, enabled = !dragging && !wiggling),
+                        ) {
+                            if (!isFoldBookSpread || logicalPage > 1) {
+                                GlassFloatingLiveOrbitBanner(
+                                    activeNav = activeNav,
+                                    activeDownloads = activeDownloads,
+                                    nowPlaying = nowPlaying,
+                                    clipboardInsight = clipboardInsight,
+                                    accent = accent,
+                                    onJumpToFirstPage = {
+                                        scope.launch { pager.animateScrollToPage(0, animationSpec = waveSpring()) }
+                                    },
+                                )
+                            }
+
+                            if (desktopState.cells.isEmpty() && desktopState.widgets.isEmpty() && !dragging) {
+                                GlassEmptyWorkspaceCard(
+                                    accent = accent,
+                                    canDeletePage = effectiveDesktopPages.size > 1,
+                                    onAddShortcut = {
+                                        lastTouchedLogicalPage = logicalPage
+                                        addingShortcutsForPage = logicalPage
+                                    },
+                                    onAddFolder = {
+                                        lastTouchedLogicalPage = logicalPage
+                                        editingFolderTarget = logicalPage to null
+                                    },
+                                    onAddWidget = {
+                                        lastTouchedLogicalPage = logicalPage
+                                        requestAddWidgetForPage(logicalPage)
+                                    },
+                                    onDeletePage = {
+                                        val (nextWs, slotsToClear) = workspace.deleteDesktopPage(logicalPage)
+                                        slotsToClear.forEach { AppWidgets.clear(context, it) }
+                                        persistWorkspace(nextWs)
+                                        val prevLogical = (logicalPage - 1).coerceAtLeast(0)
+                                        scope.launch { pager.animateScrollToPage(logicalToPagerStep(prevLogical), animationSpec = waveSpring()) }
+                                    },
+                                )
+                            } else {
+                                val gridSpecs = remember(desktopState.widgets, desktopState.cells, desktopState.itemOrder, columns, isUnfoldedPanoramic) {
+                                    desktopState.buildGridSpecs(columns, isUnfoldedPanoramic)
+                                }
+                                val packedPreview = remember(gridSpecs, columns) {
+                                    GlassDesktopGridPacker.pack(gridSpecs, columns)
+                                }
+                                val neededRows = packedPreview.totalRows.coerceAtLeast(fullRows)
+
+                                GlassWorkspaceGrid(
+                                    pageIndex = logicalPage,
+                                    cells = desktopState.cells,
+                                    widgets = desktopState.widgets,
+                                    itemOrder = desktopState.itemOrder,
+                                    hostedPluginCards = hostedPluginCards,
+                                    byKey = byKey,
+                                    config = config,
+                                    blockBuiltInIndices = emptyList(),
+                                    builtinWidgetRows = 0,
+                                    columns = columns,
+                                    isUnfoldedPanoramic = isUnfoldedPanoramic,
+                                    cellHeight = cellHeight,
+                                    wiggling = wiggling,
+                                    focusedResizeWidgetId = focusedResizeWidgetId,
+                                    onFocusResizeWidget = { wId ->
+                                        lastTouchedLogicalPage = logicalPage
+                                        focusedResizeWidgetId = wId
+                                    },
+                                    onResizeWidget = { wId, newC, newR ->
+                                        persistWorkspace(
+                                            workspace.resizeWidgetOnPagerPage(
+                                                logicalPage,
+                                                wId,
+                                                newC,
+                                                newR,
+                                                columns,
+                                                isUnfoldedPanoramic,
+                                            ),
+                                        )
+                                    },
+                                    globalDraggedItemId = crossDrag?.itemId,
+                                    allowUninstall = config.home.allowUninstall,
+                                    accent = accent,
+                                    onEnterWiggle = {
+                                        lastTouchedLogicalPage = logicalPage
+                                        wiggling = true
+                                    },
+                                    onOpenFolder = { folder -> openFolder = OpenFolderModal(logicalPage, folder) },
+                                    onEditFolder = { folder -> editingFolderTarget = logicalPage to folder },
+                                    onLongPressFolder = { folder, bounds ->
+                                        lastTouchedLogicalPage = logicalPage
+                                        quickMenuOpen = false
+                                        folderMenu = FolderMenuTarget(folder = folder, anchor = bounds, pagerPage = logicalPage)
+                                    },
+                                    onLongPressApp = { app, bounds, cellId ->
+                                        lastTouchedLogicalPage = logicalPage
+                                        quickMenuOpen = false
+                                        menu = MenuTarget(app, bounds, sourcePagerPage = logicalPage, sourceCellId = cellId)
+                                    },
+                                    onRemoveCellFromScreen = { cellId -> removeCellAndSyncProfile(logicalPage, cellId) },
+                                    onRemoveWidgetFromScreen = { widgetId ->
+                                        val (nextWs, removedSlot) = workspace.removeWidgetFromDesktopPage(logicalPage, widgetId)
+                                        if (removedSlot != null) AppWidgets.clear(context, removedSlot)
+                                        persistWorkspace(nextWs)
+                                    },
+                                    onGridBoundsMeasured = { rect -> gridBoundsByPage[logicalPage] = rect },
+                                    onCrossPageDragStart = handleCrossDragStart,
+                                    onCrossPageDragMove = handleCrossDragMove,
+                                    onCrossPageDragEnd = handleCrossDragEnd,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(cellHeight * neededRows),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isTabletopFlex) {
+                    val topHalfDp = (posture.hingeStartDp ?: (posture.heightDp / 2)).dp
+                    val creaseDp = ((posture.hingeEndDp ?: 0) - (posture.hingeStartDp ?: 0)).coerceIn(16, 40).dp
+                    val primaryGlassWidget = remember(workspace.hubWidgets, workspace.desktopPages) {
+                        workspace.hubWidgets.firstOrNull()
+                            ?: workspace.desktopPages.firstNotNullOfOrNull { it.widgets.firstOrNull() }
+                    }
+                    val hostedPluginCards by VolnaPluginHost.activeCards.collectAsState()
+                    val flexTopScroll = rememberScrollState()
+                    val flexBottomScroll = rememberScrollState()
+
+                    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                        Spacer(Modifier.height(topSafeInsetForPages))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height((topHalfDp - topSafeInsetForPages - 8.dp).coerceAtLeast(160.dp)),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .weight(0.46f)
+                                    .fillMaxHeight()
+                                    .verticalScroll(flexTopScroll),
+                            ) {
+                                WaveTopWidgetDeck(
+                                    config = config,
+                                    waveState = waveState,
+                                    activeProfileName = activeProfileName,
+                                    editingDeck = false,
+                                    onEditingDeckChange = {},
+                                    autoPickSlotId = null,
+                                    onConsumeAutoPickSlot = {},
+                                    onAddNewWidget = { requestAddWidgetForPage(0) },
+                                    onOpenSearch = onOpenSearch,
+                                    onOpenSettings = { onOpenSettings(0) },
+                                    onOpenFocusSettings = { onOpenSettings(4) },
+                                    onDoubleTapEmpty = null,
+                                    includeSearchButton = false,
+                                    includeBuiltInWidgets = true,
+                                )
+                                WaveLiveActivitiesHub(
+                                    waveState = waveState,
+                                    nowPlaying = nowPlaying,
+                                    accent = accent,
+                                    allApps = apps,
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(0.54f)
+                                    .fillMaxHeight()
+                                    .specularGlass(RoundedCornerShape(24.dp), accentTint = accent, fillAlpha = 0.56f, cornerRadiusDp = 24.dp)
+                                    .padding(8.dp),
+                            ) {
+                                if (primaryGlassWidget != null) {
+                                    if (primaryGlassWidget.isProtocolWidget) {
+                                        VolnaProtocolDeckSlotView(
+                                            slot = DeckWidgetSlot(
+                                                slotId = primaryGlassWidget.slotId,
+                                                heightDp = 210,
+                                                pluginGrantKey = primaryGlassWidget.protocolGrantKey,
+                                                pluginCardId = primaryGlassWidget.protocolCardId,
+                                            ),
+                                            cards = hostedPluginCards,
+                                            defaultAccent = accent,
+                                            onLongPressDeck = { wiggling = true },
+                                        )
+                                    } else {
+                                        HostedAppWidgetSlot(
+                                            slot = primaryGlassWidget.slotId,
+                                            spec = "",
+                                            explicitHeightDp = 210,
+                                            fillsArea = true,
+                                            onExtraEditRequest = { wiggling = true },
+                                            onRemovedSlot = {},
+                                        )
+                                    }
+                                } else {
+                                    VolnaGlassButton(
+                                        text = stringResource(R.string.glass_add_widget),
+                                        accent = accent,
+                                        onClick = { requestAddWidgetForPage(0) },
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(creaseDp))
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(flexBottomScroll),
+                        ) {
+                            VolnaTabletopFlexDeskDeck(
+                                favoriteApps = dockApps.ifEmpty { apps.take(8) },
+                                allApps = apps,
+                                customNames = waveState.customNames,
+                                appPairs = waveState.foldable.appPairs,
+                                accent = accent,
+                                onOpenSearch = onOpenSearch,
+                                onLongPressApp = onLongPressApp,
+                            )
+                        }
+                    }
+                } else {
                 Column(Modifier.fillMaxSize()) {
                     HorizontalPager(
                         state = pager,
-                        beyondViewportPageCount = if (dragging) totalPageCount.coerceAtLeast(2) else 1,
+                        beyondViewportPageCount = if (dragging) totalPagerSteps.coerceAtLeast(2) else 1,
                         userScrollEnabled = !dragging && !azScrubbing && !notifCardSwiping,
                         modifier = Modifier.height(fullPagerHeight),
-                    ) { page ->
-                        val rawOffset = ((pager.currentPage - page) + pager.currentPageOffsetFraction)
+                    ) { stepIdx ->
+                        val rawOffset = ((pager.currentPage - stepIdx) + pager.currentPageOffsetFraction)
                         val absOffset = abs(rawOffset).coerceIn(0f, 1f)
 
                         Box(
@@ -1005,188 +1439,60 @@ fun GlassHome(
                                     alpha = 1f - 0.16f * absOffset
                                 },
                         ) {
-                            val pageModifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(wiggling, gesturesAllowed, activeDoubleTap) {
-                                    detectTapGestures(
-                                        onLongPress = {
-                                            if (!VolnaPullGestureGuard.isSuppressed() &&
-                                                !wiggling &&
-                                                folderMenu == null &&
-                                                menu == null &&
-                                                openFolder == null &&
-                                                crossDrag == null
-                                            ) {
-                                                HapticsEngine.stage1Snap(context)
-                                                quickMenuOpen = true
-                                            }
-                                        },
-                                        onDoubleTap = if (!wiggling && gesturesAllowed && activeDoubleTap != "none") {
-                                            { runGlassGesture(activeDoubleTap) }
-                                        } else {
-                                            null
-                                        },
-                                        onTap = { if (wiggling) wiggling = false },
-                                    )
+                            if (isFoldBookSpread) {
+                                val (leftWeight, hingeGutterDp, rightWeight) = remember(posture) {
+                                    posture.computeSymmetricBookSpreadSplit()
                                 }
-
-                            if (page == 0) {
-                                val hubCells = effectiveHubCells
-                                val hubRows = ((hubCells.size + columns - 1) / columns).coerceIn(1, 8)
-
-                                GlassFirstHeroPage(
-                                    hubCells = hubCells,
-                                    byKey = byKey,
-                                    allApps = apps,
-                                    config = config,
-                                    waveState = waveState,
-                                    activeProfileName = activeProfileName,
-                                    editingDeck = editingDeck,
-                                    onEditingDeckChange = onEditingDeckChange,
-                                    autoPickSlotId = autoPickSlotId,
-                                    onConsumeAutoPickSlot = onConsumeAutoPickSlot,
-                                    onAddNewWidget = onAddNewWidget,
-                                    onOpenSearch = onOpenSearch,
-                                    onOpenSettings = onOpenSettings,
-                                    onLongPressApp = onLongPressApp,
-                                    onDoubleTapEmpty = if (outerGesturesAllowed && activeDoubleTap != "none") {
-                                        { runGlassGesture(activeDoubleTap) }
-                                    } else {
-                                        null
-                                    },
-                                    nowPlaying = nowPlaying,
-                                    notificationsByPkg = notificationsByPkg,
-                                    connectedBridge = connectedBridge,
-                                    clipboardInsight = clipboardInsight,
-                                    accent = accent,
-                                    blockBuiltInIndices = blockBuiltInWidgetIndices,
-                                    widgetRows = widgetRows.size,
-                                    columns = columns,
-                                    hubRows = hubRows,
-                                    cellHeight = cellHeight,
-                                    topSafeInsetDp = topSafeInsetForPages,
-                                    topBlurZoneDp = topBlurZoneDp,
-                                    topRampPx = topRampPx,
-                                    bottomRampPx = bottomRampPx,
-                                    page0Scroll = page0Scroll,
-                                    scrollEnabled = !dragging && !wiggling && !notifCardSwiping,
-                                    wiggling = wiggling,
-                                    dragging = dragging,
-                                    globalDraggedItemId = crossDrag?.itemId,
-                                    allowUninstall = config.home.allowUninstall,
-                                    onNotifSwipeLockChanged = { notifCardSwiping = it },
-                                    onEnterWiggle = { wiggling = true },
-                                    onOpenFolder = { folder -> openFolder = OpenFolderModal(0, folder) },
-                                    onEditFolder = { folder -> editingFolderTarget = 0 to folder },
-                                    onLongPressFolder = { folder, bounds ->
-                                        quickMenuOpen = false
-                                        folderMenu = FolderMenuTarget(folder = folder, anchor = bounds, pagerPage = 0)
-                                    },
-                                    onLongPressCellApp = { app, bounds, cellId ->
-                                        quickMenuOpen = false
-                                        menu = MenuTarget(app, bounds, sourcePagerPage = 0, sourceCellId = cellId)
-                                    },
-                                    onRemoveCellFromScreen = { cellId -> removeCellAndSyncProfile(0, cellId) },
-                                    onGridBoundsMeasured = { rect -> gridBoundsByPage[0] = rect },
-                                    onCrossPageDragStart = handleCrossDragStart,
-                                    onCrossPageDragMove = handleCrossDragMove,
-                                    onCrossPageDragEnd = handleCrossDragEnd,
-                                    modifier = pageModifier,
-                                )
-                            } else {
-                                val desktopState = effectiveDesktopPages.getOrNull(page - 1)
-                                    ?: GlassDesktopPageState(id = "ws_fallback")
-                                val wsScroll = rememberScrollState()
-                                val hostedPluginCards by VolnaPluginHost.activeCards.collectAsState()
-
-                                Column(
-                                    modifier = pageModifier
-                                        .padding(top = topSafeInsetForPages)
-                                        .verticalScroll(wsScroll, enabled = !dragging && !wiggling),
-                                ) {
-                                    GlassFloatingLiveOrbitBanner(
-                                        activeNav = activeNav,
-                                        activeDownloads = activeDownloads,
-                                        nowPlaying = nowPlaying,
-                                        clipboardInsight = clipboardInsight,
-                                        accent = accent,
-                                        onJumpToFirstPage = {
-                                            scope.launch { pager.animateScrollToPage(0, animationSpec = waveSpring()) }
-                                        },
+                                val leftLogical = stepIdx * 2
+                                val rightLogical = leftLogical + 1
+                                Row(Modifier.fillMaxSize()) {
+                                    RenderLogicalGlassPage(
+                                        logicalPage = leftLogical,
+                                        wingModifier = Modifier.weight(leftWeight).fillMaxHeight(),
                                     )
-
-                                    if (desktopState.cells.isEmpty() && desktopState.widgets.isEmpty() && !dragging) {
-                                        GlassEmptyWorkspaceCard(
-                                            accent = accent,
-                                            canDeletePage = effectiveDesktopPages.size > 1,
-                                            onAddShortcut = { addingShortcutsForPage = page },
-                                            onAddFolder = { editingFolderTarget = page to null },
-                                            onAddWidget = { requestAddWidgetForPage(page) },
-                                            onDeletePage = {
-                                                val (nextWs, slotsToClear) = workspace.deleteDesktopPage(page)
-                                                slotsToClear.forEach { AppWidgets.clear(context, it) }
-                                                persistWorkspace(nextWs)
-                                                scope.launch { pager.animateScrollToPage((page - 1).coerceAtLeast(0), animationSpec = waveSpring()) }
-                                            },
-                                        )
-                                    } else {
-                                        val gridSpecs = remember(desktopState.widgets, desktopState.cells, desktopState.itemOrder, columns) {
-                                            desktopState.buildGridSpecs(columns)
-                                        }
-                                        val packedPreview = remember(gridSpecs, columns) {
-                                            GlassDesktopGridPacker.pack(gridSpecs, columns)
-                                        }
-                                        val neededRows = packedPreview.totalRows.coerceAtLeast(fullRows)
-
-                                        GlassWorkspaceGrid(
-                                            pageIndex = page,
-                                            cells = desktopState.cells,
-                                            widgets = desktopState.widgets,
-                                            itemOrder = desktopState.itemOrder,
-                                            hostedPluginCards = hostedPluginCards,
-                                            byKey = byKey,
-                                            config = config,
-                                            blockBuiltInIndices = emptyList(),
-                                            builtinWidgetRows = 0,
-                                            columns = columns,
-                                            cellHeight = cellHeight,
-                                            wiggling = wiggling,
-                                            globalDraggedItemId = crossDrag?.itemId,
-                                            allowUninstall = config.home.allowUninstall,
-                                            accent = accent,
-                                            onEnterWiggle = { wiggling = true },
-                                            onOpenFolder = { folder -> openFolder = OpenFolderModal(page, folder) },
-                                            onEditFolder = { folder -> editingFolderTarget = page to folder },
-                                            onLongPressFolder = { folder, bounds ->
-                                                quickMenuOpen = false
-                                                folderMenu = FolderMenuTarget(folder = folder, anchor = bounds, pagerPage = page)
-                                            },
-                                            onLongPressApp = { app, bounds, cellId ->
-                                                quickMenuOpen = false
-                                                menu = MenuTarget(app, bounds, sourcePagerPage = page, sourceCellId = cellId)
-                                            },
-                                            onRemoveCellFromScreen = { cellId -> removeCellAndSyncProfile(page, cellId) },
-                                            onToggleWidgetHeight = { widgetId ->
-                                                persistWorkspace(workspace.toggleWidgetHeightOnDesktopPage(page, widgetId))
-                                            },
-                                            onToggleWidgetWidth = { widgetId ->
-                                                persistWorkspace(workspace.toggleWidgetWidthOnDesktopPage(page, widgetId))
-                                            },
-                                            onRemoveWidgetFromScreen = { widgetId ->
-                                                val (nextWs, removedSlot) = workspace.removeWidgetFromDesktopPage(page, widgetId)
-                                                if (removedSlot != null) AppWidgets.clear(context, removedSlot)
-                                                persistWorkspace(nextWs)
-                                            },
-                                            onGridBoundsMeasured = { rect -> gridBoundsByPage[page] = rect },
-                                            onCrossPageDragStart = handleCrossDragStart,
-                                            onCrossPageDragMove = handleCrossDragMove,
-                                            onCrossPageDragEnd = handleCrossDragEnd,
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .width(hingeGutterDp.dp)
+                                            .fillMaxHeight(),
+                                    ) {
+                                        Box(
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(cellHeight * neededRows),
+                                                .width(1.dp)
+                                                .fillMaxHeight(0.86f)
+                                                .background(accent.copy(alpha = 0.14f)),
                                         )
                                     }
+                                    if (rightLogical < totalLogicalPageCount) {
+                                        RenderLogicalGlassPage(
+                                            logicalPage = rightLogical,
+                                            wingModifier = Modifier.weight(rightWeight).fillMaxHeight(),
+                                        )
+                                    } else {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .weight(rightWeight)
+                                                .fillMaxHeight()
+                                                .padding(20.dp),
+                                        ) {
+                                            VolnaGlassButton(
+                                                text = "+ " + stringResource(R.string.glass_add_page),
+                                                accent = accent,
+                                                onClick = {
+                                                    val (nextWs, newCount) = workspace.addEmptyDesktopPage()
+                                                    persistWorkspace(nextWs)
+                                                    lastTouchedLogicalPage = newCount
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
+                            } else {
+                                RenderLogicalGlassPage(
+                                    logicalPage = stepIdx,
+                                    wingModifier = Modifier.fillMaxSize(),
+                                )
                             }
                         }
                     }
@@ -1223,11 +1529,33 @@ fun GlassHome(
                         },
                     )
 
-                    Dock(
-                        apps = dockApps,
-                        configuredIconSize = config.home.iconSize,
-                        callbacks = dockCallbacks,
-                    )
+                    if (useFoldTaskbarDock) {
+                        val recentForDock = remember(waveState.recentApps, apps, dockPkgSet) {
+                            waveState.recentApps
+                                .filter { it !in dockPkgSet }
+                                .mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+                                .take(3)
+                        }
+                        VolnaTabletTaskbarDock(
+                            pinnedApps = dockApps,
+                            recentApps = recentForDock,
+                            notificationsByPkg = notificationsByPkg,
+                            legacyDots = legacyDots,
+                            accent = accent,
+                            onOpenSearch = onOpenSearch,
+                            onOpenSettings = { onOpenSettings(0) },
+                            onLongPressApp = onLongPressApp,
+                            allApps = apps,
+                            modifier = Modifier.padding(bottom = DockBottomGap),
+                        )
+                    } else {
+                        Dock(
+                            apps = dockApps,
+                            configuredIconSize = config.home.iconSize,
+                            callbacks = dockCallbacks,
+                        )
+                    }
+                }
                 }
             }
         }
@@ -1480,7 +1808,7 @@ fun GlassHome(
         }
 
         desktopWidgetOptions?.let { pickerOptions ->
-            val targetPage = (addingDesktopWidgetTargetPage ?: pager.currentPage).coerceAtLeast(1)
+            val targetPage = (addingDesktopWidgetTargetPage ?: primaryActiveLogicalPage).coerceAtLeast(0)
             WidgetPicker(
                 options = pickerOptions,
                 onDismiss = {
@@ -1497,41 +1825,46 @@ fun GlassHome(
                     addingDesktopWidgetTargetPage = null
                     val pSlotId = "glass_volna_${System.currentTimeMillis()}"
                     VolnaPluginHost.enablePluginGrantForDesktop(context, grantKey)
+                    val itemId = "gpw_${System.currentTimeMillis()}"
                     val item = GlassDesktopWidgetItem(
-                        id = "gpw_${System.currentTimeMillis()}",
+                        id = itemId,
                         slotId = pSlotId,
+                        spanCols = columns.coerceAtMost(4),
                         spanRows = 2,
-                        heightDp = 176,
+                        heightDp = 184,
                         isProtocolWidget = true,
                         protocolGrantKey = grantKey,
                         protocolCardId = cardId,
                     )
                     val (nextWs, _) = workspace.addWidgetToDesktopPage(targetPage, item)
                     persistWorkspace(nextWs)
+                    wiggling = true
+                    focusedResizeWidgetId = itemId
                 },
             )
         }
 
         if (quickMenuOpen && folderMenu == null && menu == null && openFolder == null) {
-            val currentDesktopWidgetCount = if (pager.currentPage == 0) {
-                waveState.topWidgetDeck.size
+            val activeLogical = primaryActiveLogicalPage
+            val currentDesktopWidgetCount = if (activeLogical == 0) {
+                workspace.hubWidgets.size + waveState.topWidgetDeck.size
             } else {
-                effectiveDesktopPages.getOrNull(pager.currentPage - 1)?.widgets?.size ?: 0
+                effectiveDesktopPages.getOrNull(activeLogical - 1)?.widgets?.size ?: 0
             }
             WaveHomeQuickMenuDialog(
                 widgetCount = currentDesktopWidgetCount,
                 accent = accent,
                 onAddFolder = {
                     quickMenuOpen = false
-                    editingFolderTarget = pager.currentPage to null
+                    editingFolderTarget = activeLogical to null
                 },
                 onAddShortcut = {
                     quickMenuOpen = false
-                    addingShortcutsForPage = pager.currentPage
+                    addingShortcutsForPage = activeLogical
                 },
                 onAddWidget = {
                     quickMenuOpen = false
-                    requestAddWidgetForPage(pager.currentPage)
+                    requestAddWidgetForPage(activeLogical)
                 },
                 onEditWorkspace = {
                     quickMenuOpen = false
@@ -1539,7 +1872,7 @@ fun GlassHome(
                 },
                 onManageWidgets = {
                     quickMenuOpen = false
-                    if (pager.currentPage == 0 && waveState.topWidgetDeck.isNotEmpty()) {
+                    if (activeLogical == 0 && workspace.hubWidgets.isEmpty() && waveState.topWidgetDeck.isNotEmpty()) {
                         onEditingDeckChange(true)
                     } else {
                         wiggling = true
@@ -1558,39 +1891,113 @@ fun GlassHome(
 @Composable
 private fun GlassWorkspaceWidgetFrame(
     widget: GlassDesktopWidgetItem,
+    colSpan: Int,
+    rowSpan: Int,
+    maxCols: Int,
+    slotWidthDp: Dp,
     slotHeightDp: Dp,
-    canToggleWidth: Boolean,
+    cellWidthPx: Float,
+    cellHeightPx: Float,
     wiggling: Boolean,
+    isResizeFocused: Boolean,
     isDragged: Boolean,
     isGhostAnchorOnly: Boolean = false,
     accent: Color,
     hostedPluginCards: List<studio.alot.volna.launcher.plugins.HostedPluginCard>,
     visualTranslation: () -> Offset = { Offset.Zero },
     onEnterEdit: () -> Unit,
-    onToggleHeight: () -> Unit,
-    onToggleWidth: () -> Unit,
+    onFocusResize: () -> Unit,
+    onResizeWidget: (newCols: Int, newRows: Int) -> Unit,
     onRemoveWidget: () -> Unit,
     dragHandleModifier: Modifier = Modifier,
     editBodyDragModifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val innerHeightInt = (slotHeightDp.value.toInt() - 22).coerceIn(84, 340)
+    val isDark = studio.alot.volna.launcher.theme.LocalIsDarkTheme.current
+    val innerHeightInt = (slotHeightDp.value.toInt() - 14).coerceIn(56, 1200)
+    val innerWidthInt = (slotWidthDp.value.toInt() - 14).coerceAtLeast(56)
+    val showFullHandles = wiggling && isResizeFocused && !isDragged && !isGhostAnchorOnly
+
+    val liveColSpan by rememberUpdatedState(colSpan)
+    val liveRowSpan by rememberUpdatedState(rowSpan)
+    val liveMaxCols by rememberUpdatedState(maxCols.coerceAtLeast(1))
+    val liveCellWPx by rememberUpdatedState(cellWidthPx.coerceAtLeast(24f))
+    val liveCellHPx by rememberUpdatedState(cellHeightPx.coerceAtLeast(24f))
+    val liveResizeCb by rememberUpdatedState(onResizeWidget)
+
     val cardScale by animateFloatAsState(
         targetValue = when {
             isDragged -> 1.035f
-            wiggling -> 0.985f
+            wiggling -> 0.99f
             else -> 1f
         },
         animationSpec = waveSpring(dampingRatio = 0.76f, stiffness = 520f),
         label = "widgetScale",
     )
 
+    fun Modifier.gridEdgeResizeGesture(
+        dirKey: String,
+        east: Boolean = false,
+        west: Boolean = false,
+        south: Boolean = false,
+        north: Boolean = false,
+    ): Modifier {
+        var handleCoords: LayoutCoordinates? = null
+        return this
+            .onGloballyPositioned { handleCoords = it }
+            .pointerInput(widget.id, dirKey) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = true)
+                    down.consume()
+                    onFocusResize()
+                    val startRoot = handleCoords?.takeIf { it.isAttached }?.localToRoot(down.position) ?: down.position
+                    val startCols = liveColSpan
+                    val startRows = liveRowSpan
+                    var lastCols = startCols
+                    var lastRows = startRows
+                    HapticsEngine.stage1Snap(context)
+
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ptr.pressed) {
+                            ptr.consume()
+                            break
+                        }
+                        ptr.consume()
+                        val curRoot = handleCoords?.takeIf { it.isAttached }?.localToRoot(ptr.position) ?: ptr.position
+                        val dx = curRoot.x - startRoot.x
+                        val dy = curRoot.y - startRoot.y
+
+                        val dCols = when {
+                            east -> (dx / liveCellWPx).roundToInt()
+                            west -> (-dx / liveCellWPx).roundToInt()
+                            else -> 0
+                        }
+                        val dRows = when {
+                            south -> (dy / liveCellHPx).roundToInt()
+                            north -> (-dy / liveCellHPx).roundToInt()
+                            else -> 0
+                        }
+
+                        val nextC = (startCols + dCols).coerceIn(1, liveMaxCols)
+                        val nextR = (startRows + dRows).coerceIn(1, GlassDesktopWidgetItem.MAX_WIDGET_ROW_SPAN)
+                        if (nextC != lastCols || nextR != lastRows) {
+                            lastCols = nextC
+                            lastRows = nextR
+                            HapticsEngine.stage1Snap(context)
+                            liveResizeCb(nextC, nextR)
+                        }
+                    }
+                }
+            }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Visual card translated purely on GPU so pointer capture siblings below stay in a stationary coordinate space!
         if (!isGhostAnchorOnly) Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .padding(horizontal = 5.dp, vertical = 5.dp)
                 .graphicsLayer {
                     val d = visualTranslation()
                     translationX = d.x
@@ -1605,21 +2012,21 @@ private fun GlassWorkspaceWidgetFrame(
                             .specularGlass(
                                 shape = RoundedCornerShape(24.dp),
                                 accentTint = accent,
-                                fillAlpha = if (isDragged) 0.78f else 0.58f,
+                                fillAlpha = if (isDragged) 0.78f else 0.56f,
                                 cornerRadiusDp = 24.dp,
                             )
                             .then(
                                 if (wiggling || isDragged) {
                                     Modifier.border(
-                                        width = if (isDragged) 1.6.dp else 1.dp,
-                                        color = accent.copy(alpha = if (isDragged) 0.78f else 0.46f),
+                                        width = if (showFullHandles || isDragged) 2.dp else 1.1.dp,
+                                        color = accent.copy(alpha = if (showFullHandles || isDragged) 0.90f else 0.45f),
                                         shape = RoundedCornerShape(24.dp),
                                     )
                                 } else {
                                     Modifier
                                 },
                             )
-                            .padding(start = 6.dp, end = 6.dp, top = if (wiggling || isDragged) 10.dp else 6.dp, bottom = 6.dp)
+                            .padding(start = 4.dp, end = 4.dp, top = if (wiggling || isDragged) 6.dp else 4.dp, bottom = 4.dp)
                     } else {
                         Modifier.clip(RoundedCornerShape(22.dp))
                     },
@@ -1635,7 +2042,10 @@ private fun GlassWorkspaceWidgetFrame(
                     ),
                     cards = hostedPluginCards,
                     defaultAccent = accent,
-                    onLongPressDeck = onEnterEdit,
+                    onLongPressDeck = {
+                        onEnterEdit()
+                        onFocusResize()
+                    },
                 )
             } else {
                 HostedAppWidgetSlot(
@@ -1643,100 +2053,204 @@ private fun GlassWorkspaceWidgetFrame(
                     spec = "",
                     explicitHeightDp = innerHeightInt,
                     fillsArea = true,
-                    onExtraEditRequest = onEnterEdit,
+                    onExtraEditRequest = {
+                        onEnterEdit()
+                        onFocusResize()
+                    },
                     onRemovedSlot = onRemoveWidget,
-                )
-            }
-
-            if (wiggling || isDragged) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = (-3).dp)
-                        .size(width = 32.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.85f)),
                 )
             }
         }
 
-        // Stationary pointer-input surfaces (zero coordinate oscillation during 120Hz drag!)
+        // Center body drag surface while wiggling (insets by 18.dp so edge/corner resize handles have crisp priority!)
         if (wiggling) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .padding(18.dp)
                     .then(editBodyDragModifier),
             )
         }
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 2.dp)
-                .size(width = 64.dp, height = 22.dp)
-                .then(dragHandleModifier),
-        )
+        if (!wiggling) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 2.dp)
+                    .size(width = 64.dp, height = 20.dp)
+                    .then(dragHandleModifier),
+            )
+        }
 
         if (wiggling && !isDragged && !isGhostAnchorOnly) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val handleFill = if (isDark) Color(0xFF1A233D) else Color.White
+
+            // Top-Left Live 2D Grid Span & dp Telemetry Badge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .zIndex(4f)
+                    .padding(start = 12.dp, top = 1.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (showFullHandles) accent else Color(0xCC1E2436))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable {
+                        HapticsEngine.stage1Snap(context)
+                        onFocusResize()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp),
+            ) {
+                Text(
+                    text = if (showFullHandles) "${colSpan}×${rowSpan} · ${innerWidthInt}×${innerHeightInt}" else "${colSpan}×${rowSpan}",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                )
+            }
+
+            // Top-Right Delete Button
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .zIndex(3f)
-                    .padding(top = 10.dp, end = 10.dp),
+                    .zIndex(4f)
+                    .padding(top = 8.dp, end = 10.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xE63B3F4C))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .clickable {
+                        HapticsEngine.stage1Snap(context)
+                        onRemoveWidget()
+                    },
             ) {
-                if (canToggleWidth) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xD91A1E29))
-                            .border(0.75.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                onToggleWidth()
-                            }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = if (widget.halfWidth) "½" else "↔",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xD91A1E29))
-                        .border(0.75.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
-                        .clickable {
-                            HapticsEngine.stage1Snap(context)
-                            onToggleHeight()
-                        }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (widget.spanRows >= 2) "2×" else "1×",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                CloseGlyph(size = 9.dp, color = Color.White)
+            }
+
+            if (showFullHandles) {
+                // 4 Edge Pill Handles (East, West, South, North)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(25.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xE6545458))
-                        .clickable {
-                            HapticsEngine.stage1Snap(context)
-                            onRemoveWidget()
-                        },
+                        .align(Alignment.CenterEnd)
+                        .zIndex(5f)
+                        .size(width = 28.dp, height = 48.dp)
+                        .gridEdgeResizeGesture("E", east = true),
                 ) {
-                    CloseGlyph(size = 9.dp, color = Color.White)
+                    Box(
+                        modifier = Modifier
+                            .size(width = 9.dp, height = 28.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.dp, accent, CircleShape),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .zIndex(5f)
+                        .size(width = 28.dp, height = 48.dp)
+                        .gridEdgeResizeGesture("W", west = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 9.dp, height = 28.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.dp, accent, CircleShape),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .zIndex(5f)
+                        .size(width = 48.dp, height = 28.dp)
+                        .gridEdgeResizeGesture("S", south = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 28.dp, height = 9.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.dp, accent, CircleShape),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(5f)
+                        .size(width = 48.dp, height = 28.dp)
+                        .gridEdgeResizeGesture("N", north = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 28.dp, height = 9.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.dp, accent, CircleShape),
+                    )
+                }
+
+                // 4 Diagonal Corner Jewel Handles (SE, SW, NE, NW)
+                Box(
+                    contentAlignment = Alignment.BottomEnd,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .zIndex(5f)
+                        .size(30.dp)
+                        .padding(1.dp)
+                        .gridEdgeResizeGesture("SE", east = true, south = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.2.dp, accent, CircleShape),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.BottomStart,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .zIndex(5f)
+                        .size(30.dp)
+                        .padding(1.dp)
+                        .gridEdgeResizeGesture("SW", west = true, south = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.2.dp, accent, CircleShape),
+                    )
+                }
+
+                Box(
+                    contentAlignment = Alignment.TopStart,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .zIndex(5f)
+                        .size(30.dp)
+                        .padding(1.dp)
+                        .gridEdgeResizeGesture("NW", west = true, north = true),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(handleFill)
+                            .border(2.dp, accent, CircleShape),
+                    )
                 }
             }
         }
@@ -1807,6 +2321,9 @@ private fun GlassEmptyWorkspaceCard(
 @Composable
 private fun GlassFirstHeroPage(
     hubCells: List<GlassDesktopCell>,
+    hubWidgets: List<GlassDesktopWidgetItem>,
+    hubItemOrder: List<String>,
+    hostedPluginCards: List<studio.alot.volna.launcher.plugins.HostedPluginCard>,
     byKey: Map<String, AppEntry>,
     allApps: List<AppEntry>,
     config: LauncherConfig,
@@ -1829,6 +2346,7 @@ private fun GlassFirstHeroPage(
     blockBuiltInIndices: List<Int>,
     widgetRows: Int,
     columns: Int,
+    isUnfoldedPanoramic: Boolean,
     hubRows: Int,
     cellHeight: Dp,
     topSafeInsetDp: Dp,
@@ -1838,6 +2356,9 @@ private fun GlassFirstHeroPage(
     page0Scroll: ScrollState,
     scrollEnabled: Boolean,
     wiggling: Boolean,
+    focusedResizeWidgetId: String?,
+    onFocusResizeWidget: (String) -> Unit,
+    onResizeWidget: (String, Int, Int) -> Unit,
     dragging: Boolean,
     globalDraggedItemId: String?,
     allowUninstall: Boolean,
@@ -1848,6 +2369,7 @@ private fun GlassFirstHeroPage(
     onLongPressFolder: (GlassFolderItem, Rect) -> Unit,
     onLongPressCellApp: (AppEntry, Rect, String) -> Unit,
     onRemoveCellFromScreen: (String) -> Unit,
+    onRemoveWidgetFromScreen: (String) -> Unit,
     onGridBoundsMeasured: (Rect) -> Unit,
     onCrossPageDragStart: (CrossPageDragSnapshot, Offset) -> Unit,
     onCrossPageDragMove: (String, Offset) -> Unit,
@@ -1918,20 +2440,24 @@ private fun GlassFirstHeroPage(
 
         Spacer(Modifier.height(6.dp))
 
-        if (hubCells.isNotEmpty() || widgetRows > 0 || dragging) {
+        if (hubCells.isNotEmpty() || hubWidgets.isNotEmpty() || widgetRows > 0 || dragging) {
             GlassWorkspaceGrid(
                 pageIndex = 0,
                 cells = hubCells,
-                widgets = emptyList(),
-                itemOrder = hubCells.map { it.stableId },
-                hostedPluginCards = emptyList(),
+                widgets = hubWidgets,
+                itemOrder = hubItemOrder,
+                hostedPluginCards = hostedPluginCards,
                 byKey = byKey,
                 config = config,
                 blockBuiltInIndices = blockBuiltInIndices,
                 builtinWidgetRows = widgetRows,
                 columns = columns,
+                isUnfoldedPanoramic = isUnfoldedPanoramic,
                 cellHeight = cellHeight,
                 wiggling = wiggling,
+                focusedResizeWidgetId = focusedResizeWidgetId,
+                onFocusResizeWidget = onFocusResizeWidget,
+                onResizeWidget = onResizeWidget,
                 globalDraggedItemId = globalDraggedItemId,
                 allowUninstall = allowUninstall,
                 accent = accent,
@@ -1941,9 +2467,7 @@ private fun GlassFirstHeroPage(
                 onLongPressFolder = onLongPressFolder,
                 onLongPressApp = onLongPressCellApp,
                 onRemoveCellFromScreen = onRemoveCellFromScreen,
-                onToggleWidgetHeight = {},
-                onToggleWidgetWidth = {},
-                onRemoveWidgetFromScreen = {},
+                onRemoveWidgetFromScreen = onRemoveWidgetFromScreen,
                 onGridBoundsMeasured = onGridBoundsMeasured,
                 onCrossPageDragStart = onCrossPageDragStart,
                 onCrossPageDragMove = onCrossPageDragMove,
@@ -2504,8 +3028,12 @@ private fun GlassWorkspaceGrid(
     blockBuiltInIndices: List<Int>,
     builtinWidgetRows: Int,
     columns: Int,
+    isUnfoldedPanoramic: Boolean = false,
     cellHeight: Dp,
     wiggling: Boolean,
+    focusedResizeWidgetId: String? = null,
+    onFocusResizeWidget: (String) -> Unit = {},
+    onResizeWidget: (String, Int, Int) -> Unit = { _, _, _ -> },
     globalDraggedItemId: String?,
     allowUninstall: Boolean,
     accent: Color,
@@ -2515,8 +3043,6 @@ private fun GlassWorkspaceGrid(
     onLongPressFolder: (GlassFolderItem, Rect) -> Unit,
     onLongPressApp: (AppEntry, Rect, String) -> Unit,
     onRemoveCellFromScreen: (String) -> Unit,
-    onToggleWidgetHeight: (String) -> Unit,
-    onToggleWidgetWidth: (String) -> Unit,
     onRemoveWidgetFromScreen: (String) -> Unit,
     onGridBoundsMeasured: (Rect) -> Unit,
     onCrossPageDragStart: (CrossPageDragSnapshot, Offset) -> Unit,
@@ -2555,7 +3081,9 @@ private fun GlassWorkspaceGrid(
             val tempPage = remember(widgets, cells, itemOrder) {
                 GlassDesktopPageState(id = "grid_$pageIndex", widgets = widgets, cells = cells, itemOrder = itemOrder)
             }
-            val gridSpecs = remember(tempPage, safeCols) { tempPage.buildGridSpecs(safeCols) }
+            val gridSpecs = remember(tempPage, safeCols, isUnfoldedPanoramic) {
+                tempPage.buildGridSpecs(safeCols, isUnfoldedPanoramic)
+            }
             val packedGrid = remember(gridSpecs, safeCols) { GlassDesktopGridPacker.pack(gridSpecs, safeCols) }
             val placementById = remember(packedGrid) { packedGrid.placements.associateBy { it.stableId } }
             val cellById = remember(cells) { cells.associateBy { it.stableId } }
@@ -2828,6 +3356,31 @@ private fun GlassWorkspaceGrid(
                 }
             }
 
+            // Subtle Specular 2D Snap-Grid Backdrop while editing/resizing widgets
+            if (wiggling) {
+                val totalBackdropRows = ((maxHeight / cellHeight).toInt()).coerceIn(1, 16)
+                Canvas(Modifier.fillMaxSize()) {
+                    val pad = 4.dp.toPx()
+                    val cr = CornerRadius(16.dp.toPx(), 16.dp.toPx())
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                    for (r in 0 until totalBackdropRows) {
+                        val y = topPx + r * cellHeightPx + pad
+                        if (y + cellHeightPx - pad * 2f <= size.height + 4f) {
+                            for (c in 0 until safeCols) {
+                                val x = c * cellWidthPx + pad
+                                drawRoundRect(
+                                    color = accent.copy(alpha = 0.16f),
+                                    topLeft = Offset(x, y),
+                                    size = Size((cellWidthPx - pad * 2f).coerceAtLeast(8f), (cellHeightPx - pad * 2f).coerceAtLeast(8f)),
+                                    cornerRadius = cr,
+                                    style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             val renderIds = remember(packedGrid, gestureOwnerId) {
                 val base = packedGrid.placements.map { it.stableId }
                 val owner = gestureOwnerId
@@ -2886,9 +3439,15 @@ private fun GlassWorkspaceGrid(
                                 ) {
                                     GlassWorkspaceWidgetFrame(
                                         widget = wItem,
+                                        colSpan = placement.colSpan,
+                                        rowSpan = placement.rowSpan,
+                                        maxCols = safeCols,
+                                        slotWidthDp = slotW,
                                         slotHeightDp = slotH,
-                                        canToggleWidth = safeCols >= 4,
+                                        cellWidthPx = cellWidthPx,
+                                        cellHeightPx = cellHeightPx,
                                         wiggling = wiggling,
+                                        isResizeFocused = (focusedResizeWidgetId == null || focusedResizeWidgetId == wItem.id),
                                         isDragged = isGloballyDragged,
                                         isGhostAnchorOnly = isGhostAnchorOnly,
                                         accent = accent,
@@ -2899,8 +3458,8 @@ private fun GlassWorkspaceGrid(
                                             Offset(cur.x - layoutAnchor.x, cur.y - layoutAnchor.y)
                                         },
                                         onEnterEdit = onEnterWiggle,
-                                        onToggleHeight = { onToggleWidgetHeight(wItem.id) },
-                                        onToggleWidth = { onToggleWidgetWidth(wItem.id) },
+                                        onFocusResize = { onFocusResizeWidget(wItem.id) },
+                                        onResizeWidget = { newC, newR -> onResizeWidget(wItem.id, newC, newR) },
                                         onRemoveWidget = { onRemoveWidgetFromScreen(wItem.id) },
                                         dragHandleModifier = Modifier
                                             .onGloballyPositioned { handleCoords = it }
@@ -3466,6 +4025,9 @@ private fun EditBar(
     canDeleteCurrentPage: Boolean,
     currentColumns: Int,
     showLabels: Boolean,
+    showFoldModeToggle: Boolean = false,
+    isFoldBookSpread: Boolean = true,
+    onToggleFoldSpreadMode: (() -> Unit)? = null,
     onSetColumns: ((Int) -> Unit)?,
     onToggleLabels: (() -> Unit)?,
     onAddShortcut: () -> Unit,
@@ -3509,6 +4071,18 @@ private fun EditBar(
             GlassPill(stringResource(R.string.glass_add_widget)) {
                 HapticsEngine.stage1Snap(context)
                 onAddWidget()
+            }
+            if (showFoldModeToggle && onToggleFoldSpreadMode != null) {
+                GlassPill(
+                    text = if (isFoldBookSpread) {
+                        stringResource(R.string.glass_fold_spread_chip)
+                    } else {
+                        stringResource(R.string.glass_fold_unified_chip)
+                    },
+                ) {
+                    HapticsEngine.stage1Snap(context)
+                    onToggleFoldSpreadMode()
+                }
             }
         }
 

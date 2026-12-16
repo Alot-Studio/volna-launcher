@@ -1,7 +1,12 @@
 package studio.alot.volna.launcher.core
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.window.layout.FoldingFeature
@@ -63,6 +68,14 @@ enum class VolnaPostureKind {
 
 @Immutable
 @Serializable
+data class FoldAppPairSpec(
+    val id: String,
+    val leftPackage: String,
+    val rightPackage: String,
+)
+
+@Immutable
+@Serializable
 data class FoldableContinuumSettings(
     /** `"auto"` = Hinge-safe Dual-Wing Cockpit on Fold/Tablet; `"centered"` = Centered single stream. */
     val largeScreenLayout: String = "auto",
@@ -72,6 +85,10 @@ data class FoldableContinuumSettings(
     val showTabletTaskbarDock: Boolean = true,
     /** Swaps Context Wing (Clock & Widgets) and Action Wing (Apps) on Dual-Wing displays. */
     val swapWings: Boolean = false,
+    /** `"spread"` = 2-Page Book Spread (`4× | hinge | 4×`) on Glass Fold; `"unified"` = Unified panoramic `6×` grid. */
+    val glassFoldSpreadMode: String = "spread",
+    /** User-saved 1-tap Split-Screen App Pairs shown in the Foldable Taskbar Dock & Tabletop Flex Deck. */
+    val appPairs: List<FoldAppPairSpec> = emptyList(),
 )
 
 @Immutable
@@ -142,6 +159,28 @@ data class VolnaWindowPosture(
         } else {
             Triple(0.54f, gutter, 0.46f)
         }
+    }
+
+    val isBookSpreadEligible: Boolean
+        get() = kind == VolnaPostureKind.BOOK_DUAL_WING || kind == VolnaPostureKind.TABLET_STUDIO
+
+    /**
+     * Symmetric `(leftWeight, centerGutterDp, rightWeight)` for Glass 2-Page Book Spread (`Page 2k | Hinge | Page 2k+1`).
+     */
+    fun computeSymmetricBookSpreadSplit(): Triple<Float, Int, Float> {
+        val totalW = widthDp.coerceAtLeast(320).toFloat()
+        val hStart = hingeStartDp
+        val hEnd = hingeEndDp
+        if (hStart != null && hEnd != null && hStart in (widthDp / 4)..(widthDp * 3 / 4)) {
+            val physicalHingeW = (hEnd - hStart).coerceAtLeast(0)
+            val safeGutter = (physicalHingeW + 20).coerceIn(20, 56)
+            val leftW = hStart.toFloat().coerceAtLeast(120f)
+            val rightW = (totalW - hEnd).coerceAtLeast(120f)
+            val sum = leftW + rightW
+            return Triple(leftW / sum, safeGutter, rightW / sum)
+        }
+        val gutter = if (kind == VolnaPostureKind.TABLET_STUDIO) 26 else 20
+        return Triple(0.50f, gutter, 0.50f)
     }
 }
 
@@ -220,7 +259,7 @@ object VolnaSpatialContinuum {
     /**
      * Launches an app adjacent in Android multi-window Split-Screen on Foldables & Tablets.
      */
-    fun openAppInSplitScreen(context: Context, app: AppEntry) {
+    fun openAppInSplitScreen(context: Context, app: AppEntry, preferRightHalf: Boolean? = null) {
         HapticsEngine.stage1Snap(context)
         val splitFlags = Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
             Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -229,12 +268,53 @@ object VolnaSpatialContinuum {
             val base = context.packageManager.getLaunchIntentForPackage(app.packageName)
                 ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.info.componentName)
             base.addFlags(splitFlags)
-            context.startActivity(base)
+            val opts = if (preferRightHalf != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val dm = context.resources.displayMetrics
+                val midX = dm.widthPixels / 2
+                val bounds = if (preferRightHalf) {
+                    Rect(midX, 0, dm.widthPixels, dm.heightPixels)
+                } else {
+                    Rect(0, 0, midX, dm.heightPixels)
+                }
+                ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle()
+            } else {
+                null
+            }
+            context.startActivity(base, opts)
             OpenGate.onOpen(app)
             true
         }.getOrDefault(false)
         if (!launched) {
             openApp(context, app, now = true)
+        }
+    }
+
+    /**
+     * Launches two apps side-by-side (`leftApp | rightApp`) on Foldables & Tablets.
+     * Uses main-looper delayed handoff so Launcher lifecycle pause after `leftApp` never cancels `rightApp`.
+     */
+    fun openAppPairInSplitScreen(context: Context, leftApp: AppEntry, rightApp: AppEntry) {
+        val appCtx = context.applicationContext
+        HapticsEngine.stage1Snap(context)
+        val launchedLeft = runCatching {
+            val firstIntent = context.packageManager.getLaunchIntentForPackage(leftApp.packageName)
+                ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(leftApp.info.componentName)
+            firstIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(firstIntent)
+            OpenGate.onOpen(leftApp)
+            true
+        }.getOrDefault(false)
+        if (!launchedLeft) {
+            openApp(context, leftApp, now = true)
+        }
+        if (leftApp.packageName == rightApp.packageName) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                openAppInSplitScreen(appCtx, rightApp, preferRightHalf = true)
+            }, 190L)
+        } else {
+            Handler(Looper.getMainLooper()).postDelayed({
+                openAppInSplitScreen(appCtx, rightApp, preferRightHalf = true)
+            }, 175L)
         }
     }
 }

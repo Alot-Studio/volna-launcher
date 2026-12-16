@@ -30,7 +30,14 @@ data class GlassFolderItem(
 data class GlassDesktopWidgetItem(
     val id: String,
     val slotId: String,
+    /** Explicit 2D grid column span (`0` = legacy `halfWidth`/full fallback; `1..columns` once set). */
+    val spanCols: Int = 0,
+    /** Explicit 2D grid row span (`1..6`). */
     val spanRows: Int = 2,
+    /** Dual-Posture column span when Fold is unfolded in panoramic `6×+` canvas (`0` = inherit [spanCols]). */
+    val unfoldedSpanCols: Int = 0,
+    /** Dual-Posture row span when Fold is unfolded in panoramic `6×+` canvas (`0` = inherit [spanRows]). */
+    val unfoldedSpanRows: Int = 0,
     val heightDp: Int = 152,
     val halfWidth: Boolean = false,
     val isProtocolWidget: Boolean = false,
@@ -38,6 +45,58 @@ data class GlassDesktopWidgetItem(
     val protocolCardId: String = "",
 ) {
     val stableId: String get() = "wid:$id"
+
+    fun resolveSpans(columns: Int, isUnfoldedPanoramic: Boolean = false): Pair<Int, Int> {
+        val safeCols = columns.coerceAtLeast(1)
+        val baseC = when {
+            spanCols > 0 -> spanCols.coerceIn(1, safeCols)
+            halfWidth && safeCols >= 4 -> (safeCols / 2).coerceAtLeast(2)
+            else -> safeCols
+        }
+        val baseR = spanRows.coerceIn(1, MAX_WIDGET_ROW_SPAN)
+        return if (isUnfoldedPanoramic) {
+            val uC = when {
+                unfoldedSpanCols > 0 -> unfoldedSpanCols
+                spanCols > 0 -> spanCols
+                else -> baseC
+            }.coerceIn(1, safeCols)
+            val uR = (if (unfoldedSpanRows > 0) unfoldedSpanRows else baseR).coerceIn(1, MAX_WIDGET_ROW_SPAN)
+            uC to uR
+        } else {
+            baseC to baseR
+        }
+    }
+
+    fun withUpdatedSpans(
+        newCols: Int,
+        newRows: Int,
+        columns: Int,
+        isUnfoldedPanoramic: Boolean = false,
+    ): GlassDesktopWidgetItem {
+        val safeCols = columns.coerceAtLeast(1)
+        val c = newCols.coerceIn(1, safeCols)
+        val r = newRows.coerceIn(1, MAX_WIDGET_ROW_SPAN)
+        val estHeight = (r * 96).coerceIn(96, 620)
+        return if (isUnfoldedPanoramic) {
+            copy(
+                unfoldedSpanCols = c,
+                unfoldedSpanRows = r,
+                spanCols = if (spanCols > 0) spanCols else c.coerceAtMost(4),
+                heightDp = estHeight,
+            )
+        } else {
+            copy(
+                spanCols = c,
+                spanRows = r,
+                halfWidth = (c <= safeCols / 2),
+                heightDp = estHeight,
+            )
+        }
+    }
+
+    companion object {
+        const val MAX_WIDGET_ROW_SPAN = 6
+    }
 }
 
 @Immutable
@@ -102,7 +161,7 @@ object GlassDesktopGridPacker {
         val placements = ArrayList<GlassGridPlacement>(specs.size)
         specs.forEachIndexed { idx, spec ->
             val cs = spec.colSpan.coerceIn(1, safeCols)
-            val rs = spec.rowSpan.coerceIn(1, 4)
+            val rs = spec.rowSpan.coerceIn(1, GlassDesktopWidgetItem.MAX_WIDGET_ROW_SPAN)
             var r = 0
             while (true) {
                 ensureRows(r + rs)
@@ -249,7 +308,7 @@ data class GlassDesktopPageState(
         return ordered
     }
 
-    fun buildGridSpecs(columns: Int): List<GlassGridSpec> {
+    fun buildGridSpecs(columns: Int, isUnfoldedPanoramic: Boolean = false): List<GlassGridSpec> {
         val safeCols = columns.coerceAtLeast(1)
         val widgetById = widgets.associateBy { it.stableId }
         val cellById = cells.associateBy { it.stableId }
@@ -257,11 +316,11 @@ data class GlassDesktopPageState(
             when {
                 id.startsWith("wid:") -> {
                     val w = widgetById[id] ?: return@mapNotNull null
-                    val cSpan = if (w.halfWidth && safeCols >= 4) (safeCols / 2).coerceAtLeast(2) else safeCols
+                    val (cSpan, rSpan) = w.resolveSpans(safeCols, isUnfoldedPanoramic)
                     GlassGridSpec(
                         stableId = id,
                         colSpan = cSpan,
-                        rowSpan = w.spanRows.coerceIn(1, 2),
+                        rowSpan = rSpan,
                     )
                 }
                 else -> {
@@ -298,6 +357,8 @@ data class GlassWorkspaceState(
     val initialized: Boolean = false,
     val hubShortcutKeys: List<String> = emptyList(),
     val hubCells: List<GlassDesktopCell> = emptyList(),
+    val hubWidgets: List<GlassDesktopWidgetItem> = emptyList(),
+    val hubItemOrder: List<String> = emptyList(),
     val desktopPages: List<GlassDesktopPageState> = emptyList(),
 ) {
     fun effectiveHubCells(): List<GlassDesktopCell> {
@@ -308,7 +369,17 @@ data class GlassWorkspaceState(
         }
     }
 
-    private fun withUpdatedHubCells(nextCells: List<GlassDesktopCell>): GlassWorkspaceState {
+    fun buildHubPageState(overrideCells: List<GlassDesktopCell>? = null): GlassDesktopPageState {
+        val activeCells = overrideCells ?: effectiveHubCells()
+        return GlassDesktopPageState(
+            id = "hub_0",
+            widgets = hubWidgets,
+            cells = activeCells,
+            itemOrder = hubItemOrder,
+        )
+    }
+
+    private fun withUpdatedHubCells(nextCells: List<GlassDesktopCell>, nextOrder: List<String>? = null): GlassWorkspaceState {
         val deduped = ArrayList<GlassDesktopCell>(nextCells.size)
         val seenIds = HashSet<String>()
         nextCells.forEach { c ->
@@ -317,9 +388,15 @@ data class GlassWorkspaceState(
         val syncedShortcutKeys = deduped
             .filter { it.kind == GlassDesktopCell.KIND_APP && it.appKey.isNotBlank() }
             .map { it.appKey }
+        val validIds = (hubWidgets.map { it.stableId } + deduped.map { it.stableId }).toSet()
+        val baseOrder = nextOrder ?: hubItemOrder
+        val syncedOrder = (baseOrder.filter { it in validIds } +
+            hubWidgets.map { it.stableId }.filter { it !in baseOrder } +
+            deduped.map { it.stableId }.filter { it !in baseOrder }).distinct()
         return copy(
             hubShortcutKeys = syncedShortcutKeys,
             hubCells = deduped,
+            hubItemOrder = syncedOrder,
         )
     }
 
@@ -418,10 +495,8 @@ data class GlassWorkspaceState(
 
     fun reorderPageItems(pagerPage: Int, newOrderIds: List<String>): GlassWorkspaceState {
         if (pagerPage <= 0) {
-            val byId = effectiveHubCells().associateBy { it.stableId }
-            val reordered = newOrderIds.mapNotNull { byId[it] } +
-                effectiveHubCells().filter { it.stableId !in newOrderIds }
-            return withUpdatedHubCells(reordered)
+            val hubPage = buildHubPageState().applyUnifiedOrder(newOrderIds)
+            return withUpdatedHubCells(hubPage.cells, hubPage.itemOrder).copy(hubWidgets = hubPage.widgets)
         }
         val idx = pagerPage - 1
         if (idx !in desktopPages.indices) return this
@@ -434,8 +509,24 @@ data class GlassWorkspaceState(
     fun moveCellAcrossDesktopPages(fromPagerPage: Int, stableId: String, direction: Int): Pair<GlassWorkspaceState, Int> {
         val ensured = ensureAtLeastOneDesktopPage()
 
-        // Screen 1 -> Screen 2 (apps and folders)
+        // Screen 1 -> Screen 2 (widgets, apps, and folders!)
         if (fromPagerPage <= 0 && direction > 0) {
+            if (stableId.startsWith("wid:")) {
+                val movingW = ensured.hubWidgets.firstOrNull { it.stableId == stableId } ?: return ensured to 0
+                val firstWs = ensured.desktopPages.first()
+                if (firstWs.widgets.size >= MAX_WIDGETS_PER_DESKTOP) return ensured to 0
+                val nextHubWidgets = ensured.hubWidgets.filterNot { it.stableId == stableId }
+                val nextHubOrder = ensured.hubItemOrder.filterNot { it == stableId }
+                val nextFirst = firstWs.copy(
+                    widgets = listOf(movingW) + firstWs.widgets.filterNot { it.stableId == stableId },
+                    itemOrder = listOf(stableId) + firstWs.normalizedOrderIds().filterNot { it == stableId },
+                )
+                return ensured.copy(
+                    hubWidgets = nextHubWidgets,
+                    hubItemOrder = nextHubOrder,
+                    desktopPages = listOf(nextFirst) + ensured.desktopPages.drop(1),
+                ) to 1
+            }
             val currentHub = ensured.effectiveHubCells()
             val movingCell = currentHub.firstOrNull { it.stableId == stableId } ?: return ensured to 0
             val nextHub = currentHub.filterNot { it.stableId == stableId }
@@ -454,10 +545,24 @@ data class GlassWorkspaceState(
         if (wsIdx !in ensured.desktopPages.indices) return ensured to fromPagerPage
         val sourcePage = ensured.desktopPages[wsIdx]
 
-        // Moving a Desktop Widget across secondary pages (Screen 2 <-> Screen 3..N)
+        // Moving a Desktop Widget across pages (including Screen 2 -> Screen 1 and Screen 2 <-> Screen 3..N!)
         if (stableId.startsWith("wid:")) {
             val movingWidget = sourcePage.widgets.firstOrNull { it.stableId == stableId }
                 ?: return ensured to fromPagerPage
+            if (wsIdx == 0 && direction < 0) {
+                if (ensured.hubWidgets.size >= MAX_WIDGETS_PER_DESKTOP) return ensured to fromPagerPage
+                val nextFirst = sourcePage.copy(
+                    widgets = sourcePage.widgets.filterNot { it.stableId == stableId },
+                    itemOrder = sourcePage.normalizedOrderIds().filterNot { it == stableId },
+                )
+                val nextHubWidgets = listOf(movingWidget) + ensured.hubWidgets.filterNot { it.stableId == stableId }
+                val nextHubOrder = (listOf(stableId) + ensured.buildHubPageState().normalizedOrderIds().filterNot { it == stableId }).distinct()
+                return ensured.copy(
+                    hubWidgets = nextHubWidgets,
+                    hubItemOrder = nextHubOrder,
+                    desktopPages = listOf(nextFirst) + ensured.desktopPages.drop(1),
+                ) to 0
+            }
             var workingPages = ensured.desktopPages
             var targetWsIdx = wsIdx + direction
             if (targetWsIdx < 0) return ensured to fromPagerPage
@@ -632,7 +737,17 @@ data class GlassWorkspaceState(
 
     fun addWidgetToDesktopPage(pagerPage: Int, widget: GlassDesktopWidgetItem): Pair<GlassWorkspaceState, Int> {
         val ensured = ensureAtLeastOneDesktopPage()
-        val targetWsIdx = (if (pagerPage <= 0) 0 else pagerPage - 1).coerceIn(0, ensured.desktopPages.lastIndex)
+        if (pagerPage <= 0) {
+            val nextWidgets = (ensured.hubWidgets + widget).take(MAX_WIDGETS_PER_DESKTOP)
+            val baseOrder = ensured.buildHubPageState().normalizedOrderIds()
+            val nextOrder = if (widget.stableId in nextWidgets.map { it.stableId }) {
+                listOf(widget.stableId) + baseOrder.filterNot { it == widget.stableId }
+            } else {
+                baseOrder
+            }
+            return ensured.copy(hubWidgets = nextWidgets, hubItemOrder = nextOrder) to 0
+        }
+        val targetWsIdx = (pagerPage - 1).coerceIn(0, ensured.desktopPages.lastIndex)
         val nextPages = ensured.desktopPages.mapIndexed { i, p ->
             if (i != targetWsIdx) p else {
                 val nextWidgets = (p.widgets + widget).take(MAX_WIDGETS_PER_DESKTOP)
@@ -647,42 +762,76 @@ data class GlassWorkspaceState(
         return ensured.copy(desktopPages = nextPages) to (targetWsIdx + 1)
     }
 
-    fun toggleWidgetHeightOnDesktopPage(pagerPage: Int, widgetId: String): GlassWorkspaceState {
+    /**
+     * Resizes any 2D widget on Page 0 or Pages 1..N to arbitrary `(newCols × newRows)` with Dual-Posture memory.
+     */
+    fun resizeWidgetOnPagerPage(
+        pagerPage: Int,
+        widgetId: String,
+        newCols: Int,
+        newRows: Int,
+        columns: Int,
+        isUnfoldedPanoramic: Boolean = false,
+    ): GlassWorkspaceState {
+        if (pagerPage <= 0) {
+            return copy(
+                hubWidgets = hubWidgets.map { w ->
+                    if (w.id != widgetId) w else w.withUpdatedSpans(newCols, newRows, columns, isUnfoldedPanoramic)
+                },
+            )
+        }
         val wsIdx = pagerPage - 1
         if (wsIdx !in desktopPages.indices) return this
         val nextPages = desktopPages.mapIndexed { i, p ->
             if (i != wsIdx) p else p.copy(
                 widgets = p.widgets.map { w ->
-                    if (w.id != widgetId) w
-                    else {
-                        val nextSpan = if (w.spanRows >= 2) 1 else 2
-                        val nextH = if (nextSpan == 1) 112 else 208
-                        w.copy(spanRows = nextSpan, heightDp = nextH)
-                    }
+                    if (w.id != widgetId) w else w.withUpdatedSpans(newCols, newRows, columns, isUnfoldedPanoramic)
                 },
             )
         }
         return copy(desktopPages = nextPages)
     }
 
-    fun toggleWidgetWidthOnDesktopPage(pagerPage: Int, widgetId: String): GlassWorkspaceState {
-        val wsIdx = pagerPage - 1
-        if (wsIdx !in desktopPages.indices) return this
-        val nextPages = desktopPages.mapIndexed { i, p ->
-            if (i != wsIdx) p else p.copy(
-                widgets = p.widgets.map { w ->
-                    if (w.id != widgetId) w else w.copy(halfWidth = !w.halfWidth)
-                },
-            )
-        }
-        return copy(desktopPages = nextPages)
+    fun toggleWidgetHeightOnDesktopPage(
+        pagerPage: Int,
+        widgetId: String,
+        columns: Int = 4,
+        isUnfoldedPanoramic: Boolean = false,
+    ): GlassWorkspaceState {
+        val list = if (pagerPage <= 0) hubWidgets else desktopPages.getOrNull(pagerPage - 1)?.widgets.orEmpty()
+        val cur = list.firstOrNull { it.id == widgetId } ?: return this
+        val (c, r) = cur.resolveSpans(columns, isUnfoldedPanoramic)
+        val nextR = if (r >= 2) 1 else 2
+        return resizeWidgetOnPagerPage(pagerPage, widgetId, c, nextR, columns, isUnfoldedPanoramic)
+    }
+
+    fun toggleWidgetWidthOnDesktopPage(
+        pagerPage: Int,
+        widgetId: String,
+        columns: Int = 4,
+        isUnfoldedPanoramic: Boolean = false,
+    ): GlassWorkspaceState {
+        val safeCols = columns.coerceAtLeast(2)
+        val list = if (pagerPage <= 0) hubWidgets else desktopPages.getOrNull(pagerPage - 1)?.widgets.orEmpty()
+        val cur = list.firstOrNull { it.id == widgetId } ?: return this
+        val (c, r) = cur.resolveSpans(safeCols, isUnfoldedPanoramic)
+        val nextC = if (c >= safeCols) (safeCols / 2).coerceAtLeast(1) else (c + 1).coerceAtMost(safeCols)
+        return resizeWidgetOnPagerPage(pagerPage, widgetId, nextC, r, safeCols, isUnfoldedPanoramic)
     }
 
     fun removeWidgetFromDesktopPage(pagerPage: Int, widgetId: String): Pair<GlassWorkspaceState, String?> {
+        val targetStableId = "wid:$widgetId"
+        if (pagerPage <= 0) {
+            val target = hubWidgets.firstOrNull { it.id == widgetId } ?: return this to null
+            val removedSlot = target.slotId.takeIf { !target.isProtocolWidget }
+            return copy(
+                hubWidgets = hubWidgets.filterNot { it.id == widgetId },
+                hubItemOrder = hubItemOrder.filterNot { it == targetStableId },
+            ) to removedSlot
+        }
         val wsIdx = pagerPage - 1
         if (wsIdx !in desktopPages.indices) return this to null
         var removedSlot: String? = null
-        val targetStableId = "wid:$widgetId"
         val nextPages = desktopPages.mapIndexed { i, p ->
             if (i != wsIdx) p else {
                 val target = p.widgets.firstOrNull { it.id == widgetId }
@@ -716,7 +865,7 @@ data class GlassWorkspaceState(
     }
 
     companion object {
-        const val MAX_WIDGETS_PER_DESKTOP = 4
+        const val MAX_WIDGETS_PER_DESKTOP = 8
         const val MAX_DESKTOP_WORKSPACES = 8
         private const val FOLDERS_PER_SEEDED_PAGE = 8
 

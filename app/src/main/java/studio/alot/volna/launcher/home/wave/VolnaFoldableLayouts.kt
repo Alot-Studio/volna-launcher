@@ -1,6 +1,26 @@
 package studio.alot.volna.launcher.home.wave
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import studio.alot.volna.launcher.core.FoldAppPairSpec
+import studio.alot.volna.launcher.core.VolnaSpatialContinuum
+import studio.alot.volna.launcher.theme.VolnaButtonTone
+import studio.alot.volna.launcher.theme.VolnaDialogHeader
+import studio.alot.volna.launcher.theme.VolnaGlassButton
+import studio.alot.volna.launcher.theme.VolnaGlassDialog
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -377,6 +397,7 @@ fun VolnaTabletTaskbarDock(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onLongPressApp: (AppEntry) -> Unit,
+    allApps: List<AppEntry> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -384,6 +405,88 @@ fun VolnaTabletTaskbarDock(
     val primaryText = adaptivePrimaryTextColor()
     val density = LocalDensity.current
     val iconPx = remember(density) { with(density) { 38.dp.roundToPx() } }
+    val miniPairPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val waveState by WaveStateRepository.state.collectAsState()
+
+    val candidateApps = remember(allApps, pinnedApps, recentApps) {
+        if (allApps.isNotEmpty()) allApps else (pinnedApps + recentApps).distinctBy { it.packageName }
+    }
+    val byPkg = remember(candidateApps) { candidateApps.associateBy { it.packageName } }
+    val resolvedPairs = remember(waveState.foldable.appPairs, byPkg) {
+        waveState.foldable.appPairs.mapNotNull { spec ->
+            val l = byPkg[spec.leftPackage] ?: return@mapNotNull null
+            val r = byPkg[spec.rightPackage] ?: return@mapNotNull null
+            Triple(spec, l, r)
+        }
+    }
+
+    var pairDialogOpen by remember { mutableStateOf(false) }
+    var pairPendingDelete by remember { mutableStateOf<FoldAppPairSpec?>(null) }
+    var draggingWingApp by remember { mutableStateOf<AppEntry?>(null) }
+    var draggingRightWing by remember { mutableStateOf(false) }
+    val barScroll = rememberScrollState()
+
+    if (draggingWingApp != null) {
+        VolnaFoldSplitWingDropPopup(
+            app = draggingWingApp!!,
+            isRightHovered = draggingRightWing,
+            accent = accent,
+        )
+    }
+
+    if (pairDialogOpen && candidateApps.size >= 2) {
+        VolnaAppPairCreatorDialog(
+            allApps = candidateApps,
+            customNames = waveState.customNames,
+            accent = accent,
+            onDismiss = { pairDialogOpen = false },
+            onSavePair = { leftPkg, rightPkg ->
+                pairDialogOpen = false
+                val spec = FoldAppPairSpec(
+                    id = "pair_${System.currentTimeMillis()}",
+                    leftPackage = leftPkg,
+                    rightPackage = rightPkg,
+                )
+                WaveStateRepository.update(context) { st ->
+                    st.copy(
+                        foldable = st.foldable.copy(
+                            appPairs = (st.foldable.appPairs + spec).takeLast(4),
+                        ),
+                    )
+                }
+            },
+        )
+    }
+
+    pairPendingDelete?.let { victim ->
+        VolnaGlassDialog(
+            onDismissRequest = { pairPendingDelete = null },
+            accent = accent,
+            maxWidth = 340.dp,
+        ) {
+            VolnaDialogHeader(
+                title = stringResource(R.string.fold_app_pair_dialog_title),
+                accent = accent,
+                onClose = { pairPendingDelete = null },
+            )
+            VolnaGlassButton(
+                text = stringResource(R.string.fold_app_pair_remove),
+                accent = accent,
+                tone = VolnaButtonTone.Destructive,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    pairPendingDelete = null
+                    WaveStateRepository.update(context) { st ->
+                        st.copy(
+                            foldable = st.foldable.copy(
+                                appPairs = st.foldable.appPairs.filterNot { it.id == victim.id },
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -391,15 +494,16 @@ fun VolnaTabletTaskbarDock(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
             modifier = Modifier
-                .widthIn(max = 820.dp)
+                .widthIn(max = 880.dp)
                 .specularGlass(
                     shape = RoundedCornerShape(28.dp),
                     accentTint = accent,
                     fillAlpha = if (isDark) 0.68f else 0.78f,
                     cornerRadiusDp = 28.dp,
                 )
+                .horizontalScroll(barScroll)
                 .padding(horizontal = 14.dp, vertical = 8.dp)
                 .testTag("volna-tablet-taskbar"),
         ) {
@@ -429,7 +533,7 @@ fun VolnaTabletTaskbarDock(
                 MicVectorGlyph(size = 13.dp, color = MutedFrostText)
             }
 
-            // 2. Pinned Dock Apps
+            // 2. Pinned Dock Apps (with upward Drag-to-Wing Split-Screen!)
             val shownPinned = pinnedApps.take(5)
             shownPinned.forEach { app ->
                 TaskbarAppTile(
@@ -438,11 +542,22 @@ fun VolnaTabletTaskbarDock(
                     hasDot = notificationsByPkg[app.packageName]?.isNotEmpty() == true || app.packageName in legacyDots,
                     accent = accent,
                     onLongPressApp = onLongPressApp,
+                    onWingDragState = { active, rightSide ->
+                        draggingWingApp = if (active) app else null
+                        if (active && rightSide != draggingRightWing) {
+                            HapticsEngine.swipeTensionTick(context)
+                        }
+                        draggingRightWing = rightSide
+                    },
+                    onDropOnWing = { rightSide ->
+                        draggingWingApp = null
+                        VolnaSpatialContinuum.openAppInSplitScreen(context, app, preferRightHalf = rightSide)
+                    },
                 )
             }
 
             // 3. Frosted Divider + Live Multitasking Recents
-            val shownRecents = recentApps.take(4)
+            val shownRecents = recentApps.take(3)
             if (shownRecents.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -457,11 +572,69 @@ fun VolnaTabletTaskbarDock(
                         hasDot = notificationsByPkg[app.packageName]?.isNotEmpty() == true || app.packageName in legacyDots,
                         accent = accent,
                         onLongPressApp = onLongPressApp,
+                        onWingDragState = { active, rightSide ->
+                            draggingWingApp = if (active) app else null
+                            if (active && rightSide != draggingRightWing) {
+                                HapticsEngine.swipeTensionTick(context)
+                            }
+                            draggingRightWing = rightSide
+                        },
+                        onDropOnWing = { rightSide ->
+                            draggingWingApp = null
+                            VolnaSpatialContinuum.openAppInSplitScreen(context, app, preferRightHalf = rightSide)
+                        },
                     )
                 }
             }
 
-            // 4. Quick Settings Button
+            // 4. Saved 1-Tap Split-Screen App Pair Capsules + "+ Пара" Builder
+            if (candidateApps.size >= 2) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(26.dp)
+                        .background(primaryText.copy(alpha = 0.16f)),
+                )
+                resolvedPairs.forEach { (spec, leftApp, rightApp) ->
+                    TaskbarAppPairCapsule(
+                        leftApp = leftApp,
+                        rightApp = rightApp,
+                        miniIconPx = miniPairPx,
+                        accent = accent,
+                        onLaunchPair = {
+                            VolnaSpatialContinuum.openAppPairInSplitScreen(context, leftApp, rightApp)
+                        },
+                        onLongPressPair = {
+                            HapticsEngine.stage1Snap(context)
+                            pairPendingDelete = spec
+                        },
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(0.8.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            pairDialogOpen = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                ) {
+                    SplitScreenVectorGlyph(size = 13.dp, color = accent)
+                    Text(
+                        text = stringResource(R.string.fold_app_pair_add),
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // 5. Quick Settings Button
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -481,31 +654,531 @@ fun VolnaTabletTaskbarDock(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+fun TaskbarAppPairCapsule(
+    leftApp: AppEntry,
+    rightApp: AppEntry,
+    miniIconPx: Int,
+    accent: Color,
+    onLaunchPair: () -> Unit,
+    onLongPressPair: () -> Unit,
+) {
+    val leftBmp = rememberAppIcon(leftApp, miniIconPx)
+    val rightBmp = rememberAppIcon(rightApp, miniIconPx)
+    val primaryText = adaptivePrimaryTextColor()
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(primaryText.copy(alpha = 0.08f))
+            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+            .combinedClickable(
+                onClick = onLaunchPair,
+                onLongClick = onLongPressPair,
+            )
+            .padding(horizontal = 7.dp),
+    ) {
+        if (leftBmp != null) {
+            Image(
+                bitmap = leftBmp,
+                contentDescription = leftApp.label,
+                modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(1.5.dp)
+                .height(14.dp)
+                .background(accent.copy(alpha = 0.65f)),
+        )
+        if (rightBmp != null) {
+            Image(
+                bitmap = rightBmp,
+                contentDescription = rightApp.label,
+                modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolnaFoldSplitWingDropPopup(
+    app: AppEntry,
+    isRightHovered: Boolean,
+    accent: Color,
+) {
+    val primaryText = adaptivePrimaryTextColor()
+    val isDark = LocalIsDarkTheme.current
+    Popup(
+        alignment = Alignment.TopCenter,
+        properties = PopupProperties(focusable = false, clippingEnabled = false),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 54.dp)
+                .height(220.dp),
+        ) {
+            listOf(false to stringResource(R.string.fold_drop_left_wing), true to stringResource(R.string.fold_drop_right_wing)).forEach { (isRight, title) ->
+                val active = isRightHovered == isRight
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .specularGlass(
+                            shape = RoundedCornerShape(28.dp),
+                            accentTint = accent,
+                            fillAlpha = if (active) (if (isDark) 0.82f else 0.90f) else 0.52f,
+                            cornerRadiusDp = 28.dp,
+                        )
+                        .border(
+                            width = if (active) 2.2.dp else 1.dp,
+                            color = if (active) accent else primaryText.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(28.dp),
+                        )
+                        .padding(16.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SplitScreenVectorGlyph(size = 24.dp, color = if (active) accent else primaryText.copy(alpha = 0.72f))
+                        Text(
+                            text = title,
+                            color = if (active) accent else primaryText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = app.label,
+                            color = MutedFrostText,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VolnaAppPairCreatorDialog(
+    allApps: List<AppEntry>,
+    customNames: Map<String, String>,
+    accent: Color,
+    onDismiss: () -> Unit,
+    onSavePair: (leftPkg: String, rightPkg: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val primaryText = adaptivePrimaryTextColor()
+    val density = LocalDensity.current
+    val iconPx = remember(density) { with(density) { 30.dp.roundToPx() } }
+    val sortedApps = remember(allApps, customNames) {
+        allApps.distinctBy { it.packageName }
+            .sortedBy { (customNames[it.packageName] ?: it.label).lowercase() }
+    }
+    var picked by remember { mutableStateOf<List<String>>(emptyList()) }
+    val listScroll = rememberScrollState()
+
+    VolnaGlassDialog(
+        onDismissRequest = onDismiss,
+        accent = accent,
+        maxWidth = 420.dp,
+    ) {
+        VolnaDialogHeader(
+            title = stringResource(R.string.fold_app_pair_dialog_title),
+            accent = accent,
+            badgeText = "${picked.size}/2",
+            onClose = onDismiss,
+        )
+        Text(
+            text = stringResource(R.string.fold_app_pair_dialog_sub),
+            color = MutedFrostText,
+            fontSize = 12.5.sp,
+        )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 310.dp)
+                .verticalScroll(listScroll),
+        ) {
+            sortedApps.forEach { app ->
+                val idx = picked.indexOf(app.packageName)
+                val isSelected = idx >= 0
+                val bmp = rememberAppIcon(app, iconPx)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isSelected) accent.copy(alpha = 0.18f) else primaryText.copy(alpha = 0.05f))
+                        .border(
+                            width = if (isSelected) 1.1.dp else 0.6.dp,
+                            color = if (isSelected) accent else primaryText.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            picked = when {
+                                isSelected -> picked - app.packageName
+                                picked.size >= 2 -> listOf(picked[1], app.packageName)
+                                else -> picked + app.packageName
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    if (bmp != null) {
+                        Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)))
+                    }
+                    Text(
+                        text = customNames[app.packageName] ?: app.label,
+                        color = primaryText,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isSelected) {
+                        Text(
+                            text = if (idx == 0) "L" else "R",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+        }
+        if (picked.size == 2) {
+            VolnaGlassButton(
+                text = stringResource(R.string.fold_app_pair_save),
+                accent = accent,
+                tone = VolnaButtonTone.Tinted,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    HapticsEngine.stage1Snap(context)
+                    onSavePair(picked[0], picked[1])
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 1-Tap Ergonomic Wing-Swap Capsule (`⇄ Крылья`) for unfolded Dual-Wing Foldables so users holding the
+ * phone in their left or right hand can immediately pull the app list & notifications under their thumb.
+ */
+@Composable
+fun VolnaWingSwapPill(
+    swapped: Boolean,
+    accent: Color,
+    onToggleSwap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primaryText = adaptivePrimaryTextColor()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (swapped) accent.copy(alpha = 0.20f) else primaryText.copy(alpha = 0.08f))
+            .border(0.9.dp, if (swapped) accent.copy(alpha = 0.55f) else primaryText.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .clickable(onClick = onToggleSwap)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .testTag("fold-wing-swap-pill"),
+    ) {
+        Text(
+            text = stringResource(R.string.fold_swap_wings_chip),
+            color = if (swapped) accent else primaryText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Tactile Desk Launchpad & Multitasking Control Deck for the bottom horizontal flat half of a
+ * half-folded (`TABLETOP_FLEX` 90°..125°) Foldable sitting on a desk.
+ */
+@Composable
+fun VolnaTabletopFlexDeskDeck(
+    favoriteApps: List<AppEntry>,
+    allApps: List<AppEntry>,
+    customNames: Map<String, String>,
+    appPairs: List<FoldAppPairSpec>,
+    accent: Color,
+    onOpenSearch: () -> Unit,
+    onLongPressApp: (AppEntry) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val primaryText = adaptivePrimaryTextColor()
+    val density = LocalDensity.current
+    val iconPx = remember(density) { with(density) { 40.dp.roundToPx() } }
+    val miniPairPx = remember(density) { with(density) { 24.dp.roundToPx() } }
+    val byPkg = remember(allApps) { allApps.associateBy { it.packageName } }
+    val resolvedPairs = remember(appPairs, byPkg) {
+        appPairs.mapNotNull { spec ->
+            val l = byPkg[spec.leftPackage] ?: return@mapNotNull null
+            val r = byPkg[spec.rightPackage] ?: return@mapNotNull null
+            Triple(spec, l, r)
+        }
+    }
+    var pairBuilderOpen by remember { mutableStateOf(false) }
+
+    if (pairBuilderOpen && allApps.size >= 2) {
+        VolnaAppPairCreatorDialog(
+            allApps = allApps,
+            customNames = customNames,
+            accent = accent,
+            onDismiss = { pairBuilderOpen = false },
+            onSavePair = { lPkg, rPkg ->
+                pairBuilderOpen = false
+                val spec = FoldAppPairSpec(
+                    id = "pair_${System.currentTimeMillis()}",
+                    leftPackage = lPkg,
+                    rightPackage = rPkg,
+                )
+                WaveStateRepository.update(context) { st ->
+                    st.copy(foldable = st.foldable.copy(appPairs = (st.foldable.appPairs + spec).takeLast(4)))
+                }
+            },
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = RoundedCornerShape(26.dp),
+                accentTint = accent,
+                fillAlpha = 0.66f,
+                cornerRadiusDp = 26.dp,
+            )
+            .padding(14.dp)
+            .testTag("volna-tabletop-flex-deck"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(R.string.fold_tabletop_deck_title),
+                color = primaryText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(accent.copy(alpha = 0.20f))
+                    .border(1.dp, accent.copy(alpha = 0.50f), RoundedCornerShape(16.dp))
+                    .clickable {
+                        HapticsEngine.stage1Snap(context)
+                        onOpenSearch()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                SearchGlyph(size = 13.dp, color = accent)
+                Text(
+                    text = stringResource(R.string.fold_tabletop_voice_btn),
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                MicVectorGlyph(size = 12.5.dp, color = accent)
+            }
+        }
+
+        // Tactile 4-per-row Desk App Grid
+        val shownApps = favoriteApps.ifEmpty { allApps }.take(8)
+        shownApps.chunked(4).forEach { rowApps ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                rowApps.forEach { app ->
+                    val bmp = rememberAppIcon(app, iconPx)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(primaryText.copy(alpha = 0.06f))
+                            .combinedClickable(
+                                onClick = {
+                                    HapticsEngine.stage1Snap(context)
+                                    openApp(context, app)
+                                },
+                                onLongClick = {
+                                    HapticsEngine.stage1Snap(context)
+                                    onLongPressApp(app)
+                                },
+                            )
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                    ) {
+                        if (bmp != null) {
+                            Image(bitmap = bmp, contentDescription = app.label, modifier = Modifier.size(34.dp))
+                        }
+                        Text(
+                            text = customNames[app.packageName] ?: app.label,
+                            color = primaryText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                repeat((4 - rowApps.size).coerceAtLeast(0)) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Saved Split-Screen App Pairs strip
+        if (allApps.size >= 2) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
+                resolvedPairs.forEach { (spec, lApp, rApp) ->
+                    TaskbarAppPairCapsule(
+                        leftApp = lApp,
+                        rightApp = rApp,
+                        miniIconPx = miniPairPx,
+                        accent = accent,
+                        onLaunchPair = {
+                            VolnaSpatialContinuum.openAppPairInSplitScreen(context, lApp, rApp)
+                        },
+                        onLongPressPair = {
+                            WaveStateRepository.update(context) { st ->
+                                st.copy(foldable = st.foldable.copy(appPairs = st.foldable.appPairs.filterNot { it.id == spec.id }))
+                            }
+                        },
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(primaryText.copy(alpha = 0.07f))
+                        .border(0.8.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            HapticsEngine.stage1Snap(context)
+                            pairBuilderOpen = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    SplitScreenVectorGlyph(size = 13.dp, color = accent)
+                    Text(
+                        text = stringResource(R.string.fold_app_pair_add),
+                        color = primaryText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun TaskbarAppTile(
     app: AppEntry,
     iconPx: Int,
     hasDot: Boolean,
     accent: Color,
     onLongPressApp: (AppEntry) -> Unit,
+    onWingDragState: (active: Boolean, rightWing: Boolean) -> Unit = { _, _ -> },
+    onDropOnWing: (rightWing: Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val bmp = rememberAppIcon(app, iconPx)
+    var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(44.dp)
+            .onGloballyPositioned { tileCoords = it }
             .adaptiveIconJewelFrame(RoundedCornerShape(14.dp), accent)
-            .combinedClickable(
-                onClick = {
-                    HapticsEngine.stage1Snap(context)
-                    openApp(context, app)
-                },
-                onLongClick = {
-                    HapticsEngine.stage1Snap(context)
-                    onLongPressApp(app)
-                },
-            ),
+            .pointerInput(app.key) {
+                val upwardThresholdPx = with(density) { 26.dp.toPx() }
+                val slop = viewConfiguration.touchSlop
+                val screenWidthPx = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    val downMs = System.currentTimeMillis()
+                    var wingDragActive = false
+                    var movedAny = false
+                    var longFired = false
+
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        val winOrigin = tileCoords?.takeIf { it.isAttached }?.boundsInWindow()?.topLeft ?: Offset.Zero
+                        val fingerWinX = winOrigin.x + ptr.position.x
+                        val isRightHalf = fingerWinX >= (screenWidthPx * 0.5f)
+
+                        if (!ptr.pressed) {
+                            if (wingDragActive) {
+                                ptr.consume()
+                                onDropOnWing(isRightHalf)
+                            } else if (!movedAny && !longFired) {
+                                ptr.consume()
+                                if (System.currentTimeMillis() - downMs >= 420L) {
+                                    HapticsEngine.stage1Snap(context)
+                                    onLongPressApp(app)
+                                } else {
+                                    HapticsEngine.stage1Snap(context)
+                                    openApp(context, app)
+                                }
+                            } else {
+                                onWingDragState(false, false)
+                            }
+                            break
+                        }
+
+                        val delta = ptr.position - startPos
+                        if (delta.getDistance() > slop) movedAny = true
+                        if (!wingDragActive && delta.y < -upwardThresholdPx) {
+                            wingDragActive = true
+                            HapticsEngine.stage1Snap(context)
+                            ptr.consume()
+                        }
+                        if (wingDragActive) {
+                            ptr.consume()
+                            onWingDragState(true, isRightHalf)
+                        } else if (!movedAny && !longFired && System.currentTimeMillis() - downMs >= 460L) {
+                            longFired = true
+                            HapticsEngine.stage1Snap(context)
+                            onLongPressApp(app)
+                        }
+                    }
+                }
+            },
     ) {
         if (bmp != null) {
             Image(

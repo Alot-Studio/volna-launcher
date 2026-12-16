@@ -96,4 +96,38 @@ class FoldableContinuumTest {
         assertTrue(tablet.isDualPaneSettings)
         assertEquals(7, tablet.recommendedGridColumns(4))
     }
+
+    @Test
+    fun bookSpreadSplitAndBentoDualPostureMemoryKeepCoverAndUnfoldedIndependent() {
+        val bookFold = VolnaSpatialContinuum.resolvePosture(
+            widthDp = 760,
+            heightDp = 840,
+            density = 3.0f,
+            foldSignal = HardwareFoldSignal(
+                hasFold = true,
+                isVerticalHinge = true,
+                isHalfOpened = false,
+                isSeparating = true,
+                hingeLeftPx = 1130,
+                hingeRightPx = 1150,
+                hingeTopPx = 0,
+                hingeBottomPx = 2520,
+            ),
+        )
+        assertTrue(bookFold.isBookSpreadEligible)
+        val (lw, gutter, rw) = bookFold.computeSymmetricBookSpreadSplit()
+        assertTrue(gutter >= 20)
+        assertEquals(1.0f, lw + rw, 0.001f)
+
+        val slot = studio.alot.volna.launcher.core.DeckWidgetSlot(
+            slotId = "deck_cal",
+            heightDp = 180,
+            spanCols = 4,
+            spanRows = 2,
+            unfoldedSpanCols = 2,
+            unfoldedSpanRows = 3,
+        )
+        assertEquals(4 to 2, slot.effectiveBentoSpans(isUnfolded = false))
+        assertEquals(2 to 3, slot.effectiveBentoSpans(isUnfolded = true))
+    }
 }

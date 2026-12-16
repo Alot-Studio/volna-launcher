@@ -809,4 +809,19 @@
     <string name="onb_s5_chk_cal_why">Affiche vos prochains rendez-vous sur l’écran d’accueil dans une carte en verre — avec un bouton direct pour rejoindre un webinaire, Zoom ou Google Meet.</string>
     <string name="onb_s5_cal_btn">Connecter l’agenda</string>
     <string name="onb_s5_cal_ok">✓ Agenda connecté</string>
+    <string name="glass_fold_mode_label">Mode bureau Verre sur écran pliable</string>
+    <string name="glass_fold_spread_chip">Double page (4× | 4×)</string>
+    <string name="glass_fold_unified_chip">Grille unifiée 6×</string>
+    <string name="fold_swap_wings_chip">⇄ Ailes</string>
+    <string name="fold_app_pair_add">+ Paire</string>
+    <string name="fold_app_pair_dialog_title">Paire d’applications écran scindé</string>
+    <string name="fold_app_pair_dialog_sub">Choisissez 2 applications à ouvrir côte à côte en un geste</string>
+    <string name="fold_app_pair_save">Enregistrer la paire</string>
+    <string name="fold_app_pair_remove">Supprimer la paire</string>
+    <string name="fold_drop_left_wing">Ouvrir à gauche (50%)</string>
+    <string name="fold_drop_right_wing">Ouvrir à droite (50%)</string>
+    <string name="fold_tabletop_deck_title">Pavé tactile Flex 90°</string>
+    <string name="fold_tabletop_voice_btn">Recherche et voix</string>
+    <string name="widget_layout_bento">Grille 2D</string>
+    <string name="widget_resize_hint">Tirez les bords ou les coins pour redimensionner</string>
 </resources>

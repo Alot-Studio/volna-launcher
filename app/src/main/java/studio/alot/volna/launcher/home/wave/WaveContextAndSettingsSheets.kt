@@ -2550,6 +2550,26 @@ fun WaveSettingsSheet(
                                         }
                                     }
 
+                                    Text(stringResource(R.string.glass_fold_mode_label), color = MutedFrostText, fontSize = 13.sp)
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        listOf(
+                                            "spread" to stringResource(R.string.glass_fold_spread_chip),
+                                            "unified" to stringResource(R.string.glass_fold_unified_chip),
+                                        ).forEach { (modeId, label) ->
+                                            VolnaGlassChip(
+                                                text = label,
+                                                selected = waveState.foldable.glassFoldSpreadMode == modeId,
+                                                accent = accent,
+                                                onClick = {
+                                                    HapticsEngine.stage1Snap(context)
+                                                    WaveStateRepository.update(context) {
+                                                        it.copy(foldable = it.foldable.copy(glassFoldSpreadMode = modeId))
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+
                                     SettingToggleRow(
                                         label = stringResource(R.string.fold_swap_wings_toggle),
                                         checked = waveState.foldable.swapWings,

@@ -817,4 +817,19 @@
     <string name="onb_s5_chk_cal_why">اعرض مواعيدك واجتماعاتك القادمة مباشرة على الشاشة الرئيسية مع زر انضمام فوري إلى الندوات وZoom وGoogle Meet.</string>
     <string name="onb_s5_cal_btn">ربط التقويم</string>
     <string name="onb_s5_cal_ok">✓ تم ربط التقويم</string>
+    <string name="glass_fold_mode_label">وضع سطح الزجاج على الشاشات القابلة للطي</string>
+    <string name="glass_fold_spread_chip">صفحتان جنباً إلى جنب</string>
+    <string name="glass_fold_unified_chip">شبكة موحدة 6×</string>
+    <string name="fold_swap_wings_chip">⇄ تبديل الجناحين</string>
+    <string name="fold_app_pair_add">+ زوج</string>
+    <string name="fold_app_pair_dialog_title">زوج تطبيقات تقسيم الشاشة</string>
+    <string name="fold_app_pair_dialog_sub">اختر تطبيقين لفتحهما جنباً إلى جنب بلمسة واحدة</string>
+    <string name="fold_app_pair_save">حفظ الزوج</string>
+    <string name="fold_app_pair_remove">حذف الزوج</string>
+    <string name="fold_drop_left_wing">فتح على اليسار (50%)</string>
+    <string name="fold_drop_right_wing">فتح على اليمين (50%)</string>
+    <string name="fold_tabletop_deck_title">لوحة تحكم Flex 90°</string>
+    <string name="fold_tabletop_voice_btn">بحث وصوت</string>
+    <string name="widget_layout_bento">شبكة 2D</string>
+    <string name="widget_resize_hint">اسحب الحواف أو الزوايا لتغيير الحجم</string>
 </resources>

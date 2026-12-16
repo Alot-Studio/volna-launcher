@@ -155,4 +155,68 @@ class GlassLayoutTest {
         assertEquals(null, afterAllRemoved.findFolderById("f_social"))
         assertEquals(emptyList<String>(), afterAllRemoved.desktopPages[0].normalizedOrderIds())
     }
+
+    @Test fun glass2DWidgetsSupportArbitraryColRowResizeDualPostureMemoryAndPage0Hops() {
+        val calWidget = studio.alot.volna.launcher.home.glass.GlassDesktopWidgetItem(
+            id = "w_cal",
+            slotId = "glass_ws_cal",
+            spanCols = 2,
+            spanRows = 2,
+            heightDp = 184,
+        )
+        val initial = GlassWorkspaceState(
+            initialized = true,
+            hubCells = listOf(
+                GlassDesktopCell.app("org.telegram.messenger/Main"),
+                GlassDesktopCell.app("ru.yandex.weatherplugin/Main"),
+            ),
+            desktopPages = listOf(GlassDesktopPageState(id = "ws_1")),
+        )
+
+        // 1. Place Android widget directly on Page 0 (Table 1 of Glass Home!)
+        val (withHubWidget, landedPage) = initial.addWidgetToDesktopPage(0, calWidget)
+        assertEquals(0, landedPage)
+        assertEquals(1, withHubWidget.hubWidgets.size)
+
+        // 2. Resize to 4x4 on Cover / Spread 4-column grid (lifting old 2-row ceiling!)
+        val resizedCover = withHubWidget.resizeWidgetOnPagerPage(
+            pagerPage = 0,
+            widgetId = "w_cal",
+            newCols = 4,
+            newRows = 4,
+            columns = 4,
+            isUnfoldedPanoramic = false,
+        )
+        val specsCover = resizedCover.buildHubPageState().buildGridSpecs(columns = 4, isUnfoldedPanoramic = false)
+        val packedCover = studio.alot.volna.launcher.home.glass.GlassDesktopGridPacker.pack(specsCover, columns = 4)
+        val calPlacement = packedCover.placements.first { it.stableId == "wid:w_cal" }
+        assertEquals(4, calPlacement.colSpan)
+        assertEquals(4, calPlacement.rowSpan)
+        // App icons cleanly flow below row 4!
+        val tgPlacement = packedCover.placements.first { it.stableId == "app:org.telegram.messenger/Main" }
+        assertEquals(4, tgPlacement.row)
+
+        // 3. Resize to panoramic 6x3 on Unfolded Fold without clobbering 4x4 Cover span!
+        val resizedUnfolded = resizedCover.resizeWidgetOnPagerPage(
+            pagerPage = 0,
+            widgetId = "w_cal",
+            newCols = 6,
+            newRows = 3,
+            columns = 6,
+            isUnfoldedPanoramic = true,
+        )
+        val updatedW = resizedUnfolded.hubWidgets.single()
+        assertEquals(6 to 3, updatedW.resolveSpans(columns = 6, isUnfoldedPanoramic = true))
+        assertEquals(4 to 4, updatedW.resolveSpans(columns = 4, isUnfoldedPanoramic = false))
+
+        // 4. Hop widget across hinge from Page 0 (Table 1) -> Page 1 (Table 2) and back!
+        val (onPage1, p1) = resizedUnfolded.moveCellAcrossDesktopPages(0, "wid:w_cal", 1)
+        assertEquals(1, p1)
+        assertEquals(0, onPage1.hubWidgets.size)
+        assertEquals(1, onPage1.desktopPages[0].widgets.size)
+
+        val (backOnPage0, p0) = onPage1.moveCellAcrossDesktopPages(1, "wid:w_cal", -1)
+        assertEquals(0, p0)
+        assertEquals(1, backOnPage0.hubWidgets.size)
+    }
 }

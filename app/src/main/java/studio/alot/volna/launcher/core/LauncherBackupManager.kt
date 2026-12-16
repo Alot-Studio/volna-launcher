@@ -57,6 +57,14 @@ data class DeckWidgetSlot(
     val slotId: String,
     val heightDp: Int = 136,
     val providerHint: String = "",
+    /** 2D Bento column span (`1..4` out of 4 subcolumns) on Cover / Compact screen. */
+    val spanCols: Int = 4,
+    /** 2D Bento row span (`0` = derived from [heightDp], or `1..4` explicit grid rows). */
+    val spanRows: Int = 0,
+    /** Independent Dual-Posture 2D column span (`0` = inherit [spanCols], or `1..4`) when Fold is unfolded. */
+    val unfoldedSpanCols: Int = 0,
+    /** Independent Dual-Posture 2D row span (`0` = inherit [spanRows], or `1..4`) when Fold is unfolded. */
+    val unfoldedSpanRows: Int = 0,
     /** Non-empty (`"package/authority"`) when this slot hosts a native VolnaPluginContract v1 widget. */
     val pluginGrantKey: String = "",
     /** Optional specific card ID exported by the plugin (`""` = automatic / primary card feed). */
@@ -72,6 +80,19 @@ data class DeckWidgetSlot(
 ) {
     val isProtocolWidget: Boolean
         get() = pluginGrantKey.isNotEmpty()
+
+    fun effectiveBentoSpans(isUnfolded: Boolean): Pair<Int, Int> {
+        val derivedRows = ((heightDp + 44) / 88).coerceIn(1, 4)
+        val baseCols = spanCols.coerceIn(1, 4)
+        val baseRows = if (spanRows > 0) spanRows.coerceIn(1, 4) else derivedRows
+        return if (isUnfolded) {
+            val uCols = if (unfoldedSpanCols > 0) unfoldedSpanCols.coerceIn(1, 4) else baseCols
+            val uRows = if (unfoldedSpanRows > 0) unfoldedSpanRows.coerceIn(1, 4) else baseRows
+            uCols to uRows
+        } else {
+            baseCols to baseRows
+        }
+    }
 }
 
 @Immutable

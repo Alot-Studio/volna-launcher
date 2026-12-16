@@ -432,7 +432,7 @@ fun HostedAppWidgetSlot(
     }
 
     val height = explicitHeightDp.takeIf { it > 0 }
-        ?: bound?.let { AppWidgets.naturalSizeDp(it.info, density.density).second.coerceIn(72, 400) }
+        ?: bound?.let { AppWidgets.naturalSizeDp(it.info, density.density).second.coerceIn(72, 960) }
         ?: 112
     val area = if (fillsArea) Modifier.fillMaxSize() else Modifier.fillMaxWidth().height(height.dp)
 
@@ -441,30 +441,39 @@ fun HostedAppWidgetSlot(
     } else {
         key(bound.id) {
             var menuOpen by remember { mutableStateOf(false) }
+            var hostViewRef by remember { mutableStateOf<android.appwidget.AppWidgetHostView?>(null) }
+            var lastReportedDp by remember { mutableStateOf(0 to 0) }
             Box(area) {
                 AndroidView(
-                    factory = { ctx -> AppWidgets.host(ctx).createView(ctx, bound.id, bound.info) },
+                    factory = { ctx ->
+                        AppWidgets.host(ctx).createView(ctx, bound.id, bound.info).also { created ->
+                            hostViewRef = created
+                        }
+                    },
                     update = { view ->
+                        hostViewRef = view
                         (view as? LongPressWidgetView)?.onLongPress = {
                             if (onExtraEditRequest != null) onExtraEditRequest() else menuOpen = true
                         }
                     },
                     modifier = Modifier.fillMaxSize().onSizeChanged { size ->
-                        val options = android.os.Bundle()
-                        AppWidgets.manager(context).getAppWidgetOptions(bound.id)?.let { options.putAll(it) }
-                        val w = (size.width / density.density).toInt()
-                        val h = (size.height / density.density).toInt()
-                        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, w)
-                        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, w)
-                        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, h)
-                        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            options.putParcelableArrayList(
-                                AppWidgetManager.OPTION_APPWIDGET_SIZES,
-                                arrayListOf(android.util.SizeF(w.toFloat(), h.toFloat())),
-                            )
+                        val w = (size.width / density.density).toInt().coerceAtLeast(40)
+                        val h = (size.height / density.density).toInt().coerceAtLeast(40)
+                        if (kotlin.math.abs(w - lastReportedDp.first) >= 2 || kotlin.math.abs(h - lastReportedDp.second) >= 2) {
+                            lastReportedDp = w to h
+                            val options = android.os.Bundle()
+                            AppWidgets.manager(context).getAppWidgetOptions(bound.id)?.let { options.putAll(it) }
+                            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, w)
+                            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, w)
+                            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, h)
+                            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val sizeList = arrayListOf(android.util.SizeF(w.toFloat(), h.toFloat()))
+                                options.putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizeList)
+                                runCatching { hostViewRef?.updateAppWidgetSize(options, sizeList) }
+                            }
+                            runCatching { AppWidgets.manager(context).updateAppWidgetOptions(bound.id, options) }
                         }
-                        AppWidgets.manager(context).updateAppWidgetOptions(bound.id, options)
                     },
                 )
                 if (menuOpen) {
