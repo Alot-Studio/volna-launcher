@@ -447,11 +447,19 @@ object LiveNotificationTelemetry {
             val currentDetail = detail
             if (remainder.isNotEmpty()) {
                 headline = remainder
-            } else if (!currentDetail.isNullOrBlank()) {
+            } else if (!currentDetail.isNullOrBlank() && !STANDALONE_DISTANCE_REGEX.matches(currentDetail)) {
                 headline = currentDetail
                 detail = orderedFragments.firstOrNull {
                     !it.equals(title.trim(), ignoreCase = true) && !it.equals(headline, ignoreCase = true)
                 }
+            } else {
+                // Title was purely a standalone step distance ("4 км") on a straight stretch -> avoid duplicating "4 км"
+                val nonMetricStreet = orderedFragments.firstOrNull { frag ->
+                    !frag.equals(stepDist, ignoreCase = true) &&
+                        !STANDALONE_DISTANCE_REGEX.matches(frag) &&
+                        !ETA_TOKEN_REGEX.containsMatchIn(frag)
+                }
+                headline = nonMetricStreet ?: ""
             }
         } else if (stepDist == null) {
             // Check if any early RemoteViews TextView is a standalone step distance like "450 м"
@@ -499,21 +507,31 @@ object LiveNotificationTelemetry {
             m.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
         }
 
-        // Total remaining trip distance (e.g. "6,2 км"), carefully excluding the immediate turn's stepDist ("350 м")!
+        // Total remaining trip distance (e.g. "4,9 км"), searching both ETA lines and standalone RemoteViews distance TextViews!
         val normalizedStep = stepDist?.lowercase(Locale.ROOT)?.replace(" ", "")
-        val remainingDistance = ANY_DISTANCE_REGEX.findAll(etaTextJoined.ifEmpty { fullCorpus })
+        val distanceSearchPool = if (etaTextJoined.isNotEmpty()) "$etaTextJoined · $fullCorpus" else fullCorpus
+        val remainingDistance = ANY_DISTANCE_REGEX.findAll(distanceSearchPool)
             .map { it.groupValues[1].trim() }
             .firstOrNull { cand ->
                 cand.lowercase(Locale.ROOT).replace(" ", "") != normalizedStep
             }
+        val normalizedRemDist = remainingDistance?.lowercase(Locale.ROOT)?.replace(" ", "")
 
-        // Clean secondary detail so it doesn't duplicate ETA metrics, alerts, or chained hints
+        // Clean secondary detail so it doesn't duplicate stepDist, remainingDistance, ETA metrics, alerts, or chained hints
+        fun isPureMetricFragment(s: String): Boolean {
+            val normNoSpace = s.trim().lowercase(Locale.ROOT).replace(" ", "")
+            if (normNoSpace == normalizedStep || normNoSpace == normalizedRemDist) return true
+            if (STANDALONE_DISTANCE_REGEX.matches(s.trim())) return true
+            return ETA_TOKEN_REGEX.containsMatchIn(s) &&
+                (s.contains("мин", ignoreCase = true) || s.contains("min", ignoreCase = true) ||
+                    s.contains("ч", ignoreCase = true) || s.contains("прибыт", ignoreCase = true) ||
+                    s.contains("остал", ignoreCase = true) || s.contains("в пути", ignoreCase = true) ||
+                    (arrivalTime != null && s.contains(arrivalTime)))
+        }
+
         val cleanedDetail = detail?.takeIf { d ->
-            val pureEtaLine = ETA_TOKEN_REGEX.containsMatchIn(d) &&
-                (d.contains("мин", ignoreCase = true) || d.contains("min", ignoreCase = true) ||
-                    d.contains("прибыт", ignoreCase = true) || d.contains("остал", ignoreCase = true) ||
-                    (arrivalTime != null && d.contains(arrivalTime)))
-            !pureEtaLine &&
+            !isPureMetricFragment(d) &&
+                !d.equals(headline, ignoreCase = true) &&
                 !d.equals(roadAlert, ignoreCase = true) &&
                 !d.equals(nextOrLane, ignoreCase = true)
         } ?: orderedFragments.firstOrNull { frag ->
@@ -522,7 +540,7 @@ object LiveNotificationTelemetry {
                 !frag.equals(subText.trim(), ignoreCase = true) &&
                 !frag.equals(roadAlert, ignoreCase = true) &&
                 !frag.equals(nextOrLane, ignoreCase = true) &&
-                !(ETA_TOKEN_REGEX.containsMatchIn(frag) && (frag.contains("мин", ignoreCase = true) || frag.contains("прибыт", ignoreCase = true) || frag.contains("остал", ignoreCase = true)))
+                !isPureMetricFragment(frag)
         }
 
         val compactSummaryParts = buildList {

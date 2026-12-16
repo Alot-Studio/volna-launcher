@@ -10,8 +10,11 @@ import org.junit.Test
 import studio.alot.volna.launcher.core.InlineNotificationAction
 import studio.alot.volna.launcher.core.InlineNotificationItem
 import studio.alot.volna.launcher.core.LiveNotificationTelemetry
+import androidx.compose.ui.graphics.Color
 import studio.alot.volna.launcher.core.NotificationOverloadAnalyzer
 import studio.alot.volna.launcher.core.ManeuverDirection
+import studio.alot.volna.launcher.theme.NavigatorBitmapContrastNormalizer
+import studio.alot.volna.launcher.theme.wcagContrastRatio
 
 class LiveNotificationTelemetryTest {
 
@@ -282,5 +285,134 @@ class LiveNotificationTelemetryTest {
             calmDigestEnabled = true,
         )
         assertFalse(workReport.offenders.single().isLikelyPromoOrBulk)
+    }
+
+    @Test
+    fun yandexMapsStraightStretchDeduplicatesStepDistanceAndPromotesTotalRemainingDistance() {
+        // Exact real-world Yandex Maps RemoteViews layout: title="4 км", separate TextViews for "4,9 км", "17 мин", "15:22"
+        val parsed = LiveNotificationTelemetry.parseNavigationFields(
+            packageName = "ru.yandex.yandexmaps",
+            fallbackAppName = "Яндекс Карты",
+            title = "4 км",
+            text = "",
+            subText = "",
+            progress = 0,
+            progressMax = 0,
+            progressIndeterminate = false,
+            extraTexts = listOf("4 км", "4,9 км", "В пути 17 мин", "Прибытие 15:22"),
+        )
+        assertEquals("4 км", parsed.distanceStep)
+        assertEquals("4,9 км", parsed.remainingDistance)
+        assertEquals("17 мин", parsed.remainingDuration)
+        assertEquals("15:22", parsed.arrivalTime)
+        assertFalse("primaryInstruction must not duplicate '4 км'", parsed.primaryInstruction.equals("4 км", ignoreCase = true))
+        assertNull("secondaryDetail must not dump raw '4,9 км'", parsed.secondaryDetail)
+    }
+
+    @Test
+    fun navigatorBitmapNormalizerEnforcesUniversalContrastWhilePreservingForksAndTrafficBars() {
+        val w = 24
+        val h = 24
+
+        // 1. White maneuver arrow (#FFFFFF) on Light coral-tinted pedestal (#FCE8E6) -> normalized to WCAG >= 6.8:1!
+        val lightPedestal = Color(0xFFFCE8E6)
+        val yandexRed = Color(0xFFFF4433)
+        val lightInk = NavigatorBitmapContrastNormalizer.computeHighContrastPedestalInk(
+            brandColor = yandexRed,
+            pedestalBg = lightPedestal,
+            isDark = false,
+        )
+        assertTrue(
+            "Expected AAA-grade ink contrast >= 6.8 on Light pedestal, got ${wcagContrastRatio(lightInk, lightPedestal)}",
+            wcagContrastRatio(lightInk, lightPedestal) >= 6.8f,
+        )
+
+        val whiteArrow = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x in 10..13 && y in 5..19) 0xFFFFFFFF.toInt() else 0x00000000
+        }
+        val normLight = NavigatorBitmapContrastNormalizer.normalizeNavigatorGraphicPixels(
+            pixels = whiteArrow,
+            width = w,
+            height = h,
+            pedestalBg = lightPedestal,
+            targetInk = lightInk,
+        )
+        assertNotNull(normLight)
+        val centerLightCol = Color(normLight!![12 * w + 11])
+        assertTrue(wcagContrastRatio(centerLightCol, lightPedestal) >= 6.8f)
+
+        // 2. Dark/black maneuver arrow (#111827) on Dark obsidian pedestal (#121620) -> normalized to crisp White!
+        val darkPedestal = Color(0xFF121620)
+        val darkInk = NavigatorBitmapContrastNormalizer.computeHighContrastPedestalInk(
+            brandColor = yandexRed,
+            pedestalBg = darkPedestal,
+            isDark = true,
+        )
+        val darkArrow = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x in 10..13 && y in 5..19) 0xFF111827.toInt() else 0x00000000
+        }
+        val normDark = NavigatorBitmapContrastNormalizer.normalizeNavigatorGraphicPixels(
+            pixels = darkArrow,
+            width = w,
+            height = h,
+            pedestalBg = darkPedestal,
+            targetInk = darkInk,
+        )
+        assertNotNull(normDark)
+        assertTrue(wcagContrastRatio(Color(normDark!![12 * w + 11]), darkPedestal) >= 10.0f)
+
+        // 3. Two-tone highway fork (opaque white #FFFFFF active turn + opaque grey #787878 inactive branch)
+        // preserves distinct alpha hierarchy (~255 vs ~92)!
+        val forkPixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                x in 7..10 && y in 6..18 -> 0xFFFFFFFF.toInt() // active left fork
+                x in 13..16 && y in 6..18 -> 0xFF787878.toInt() // inactive right fork
+                else -> 0x00000000
+            }
+        }
+        val normFork = NavigatorBitmapContrastNormalizer.normalizeNavigatorGraphicPixels(
+            pixels = forkPixels,
+            width = w,
+            height = h,
+            pedestalBg = lightPedestal,
+            targetInk = lightInk,
+        )
+        assertNotNull(normFork)
+        val activeAlpha = (normFork!![10 * w + 8] ushr 24) and 0xFF
+        val inactiveAlpha = (normFork[10 * w + 14] ushr 24) and 0xFF
+        assertEquals(255, activeAlpha)
+        assertTrue("Inactive fork branch must remain distinctly muted (got $inactiveAlpha)", inactiveAlpha in 80..120)
+
+        // 4. Multicolor Yandex route traffic progress bar (grey track + yellow cursor + dark outline + green traffic)
+        // MUST return null so native traffic colors stay untouched!
+        val trafficStrip = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (y !in 10..13) {
+                0x00000000
+            } else {
+                when {
+                    x in 3..11 -> 0xFFCBD5E1.toInt() // driven grey
+                    x == 12 -> 0xFF111827.toInt() // dark cursor outline
+                    x in 13..14 -> 0xFFFACC15.toInt() // yellow cursor
+                    x in 15..20 -> 0xFF22C55E.toInt() // green traffic ahead
+                    else -> 0x00000000
+                }
+            }
+        }
+        val normTraffic = NavigatorBitmapContrastNormalizer.normalizeNavigatorGraphicPixels(
+            pixels = trafficStrip,
+            width = w,
+            height = h,
+            pedestalBg = Color(0xFFE5E9F2),
+            targetInk = Color(0xFF0F172A),
+        )
+        assertNull("Colorful traffic bar must be preserved untouched", normTraffic)
     }
 }

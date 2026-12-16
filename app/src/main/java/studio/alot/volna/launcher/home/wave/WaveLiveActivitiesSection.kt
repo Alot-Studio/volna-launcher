@@ -94,6 +94,8 @@ import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
 import studio.alot.volna.launcher.theme.ephemeralLiveGlass
+import studio.alot.volna.launcher.theme.rememberNormalizedNavigatorBitmap
+import studio.alot.volna.launcher.theme.resolveAdaptiveAccent
 import studio.alot.volna.launcher.theme.specularGlass
 import kotlin.math.PI
 import kotlin.math.abs
@@ -407,14 +409,24 @@ private fun WaveCollapsedLiveOrbitRow(
                     .padding(horizontal = 10.dp, vertical = 6.dp)
                     .testTag("orbit-chip-navigation"),
             ) {
-                if (collapsedNav.maneuverBitmap != null) {
+                val orbitReadableBrand = remember(collapsedNav.brandTint, isDark) {
+                    resolveAdaptiveAccent(collapsedNav.brandTint, isDarkSurface = isDark)
+                }
+                val orbitPedestalRef = if (isDark) Color(0xFF141923) else Color(0xFFF3F6FC)
+                val normalizedOrbitArrow = rememberNormalizedNavigatorBitmap(
+                    source = collapsedNav.maneuverBitmap,
+                    brandColor = orbitReadableBrand,
+                    pedestalBg = orbitPedestalRef,
+                    isDark = isDark,
+                )
+                if (normalizedOrbitArrow != null) {
                     Image(
-                        bitmap = collapsedNav.maneuverBitmap,
+                        bitmap = normalizedOrbitArrow,
                         contentDescription = collapsedNav.appName,
                         modifier = Modifier.size(15.dp),
                     )
                 } else {
-                    ManeuverArrowGlyph(maneuver = collapsedNav.maneuver, size = 14.dp, color = collapsedNav.brandTint)
+                    ManeuverArrowGlyph(maneuver = collapsedNav.maneuver, size = 14.dp, color = orbitReadableBrand)
                 }
                 Text(
                     text = navSummary,
@@ -708,8 +720,46 @@ fun WaveLiveNavigationCard(
     val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
     val primaryText = adaptivePrimaryTextColor()
-    val brandColor = nav.brandTint
+    val rawBrandColor = nav.brandTint
+    val brandColor = remember(rawBrandColor, isDark) {
+        resolveAdaptiveAccent(rawBrandColor, isDarkSurface = isDark)
+    }
     val shape = RoundedCornerShape(22.dp)
+    val arrowPedestalBase = if (isDark) {
+        Color(0xFF0D111A).copy(alpha = 0.50f)
+    } else {
+        Color.White.copy(alpha = 0.74f)
+    }
+    val arrowPedestalRef = remember(rawBrandColor, isDark) {
+        if (isDark) {
+            Color(
+                red = 0.07f + rawBrandColor.red * 0.16f,
+                green = 0.09f + rawBrandColor.green * 0.16f,
+                blue = 0.13f + rawBrandColor.blue * 0.16f,
+                alpha = 1f,
+            )
+        } else {
+            Color(
+                red = (0.95f * 0.84f + rawBrandColor.red * 0.16f).coerceIn(0f, 1f),
+                green = (0.96f * 0.84f + rawBrandColor.green * 0.16f).coerceIn(0f, 1f),
+                blue = (0.98f * 0.84f + rawBrandColor.blue * 0.16f).coerceIn(0f, 1f),
+                alpha = 1f,
+            )
+        }
+    }
+    val normalizedManeuverBitmap = rememberNormalizedNavigatorBitmap(
+        source = nav.maneuverBitmap,
+        brandColor = rawBrandColor,
+        pedestalBg = arrowPedestalRef,
+        isDark = isDark,
+    )
+    val laneStripRef = if (isDark) Color(0xFF10141E) else Color(0xFFE5E9F2)
+    val normalizedLaneBitmap = rememberNormalizedNavigatorBitmap(
+        source = nav.laneBitmap,
+        brandColor = primaryText,
+        pedestalBg = laneStripRef,
+        isDark = isDark,
+    )
 
     val pulseTransition = rememberInfiniteTransition(label = "navBeacon")
     val beaconAlpha by pulseTransition.animateFloat(
@@ -830,12 +880,13 @@ fun WaveLiveNavigationCard(
                 modifier = Modifier
                     .size(52.dp)
                     .clip(RoundedCornerShape(15.dp))
-                    .background(brandColor.copy(alpha = if (isDark) 0.22f else 0.16f))
-                    .border(1.dp, brandColor.copy(alpha = 0.45f), RoundedCornerShape(15.dp)),
+                    .background(arrowPedestalBase)
+                    .background(rawBrandColor.copy(alpha = if (isDark) 0.24f else 0.15f))
+                    .border(1.dp, brandColor.copy(alpha = 0.42f), RoundedCornerShape(15.dp)),
             ) {
-                if (nav.maneuverBitmap != null) {
+                if (normalizedManeuverBitmap != null) {
                     Image(
-                        bitmap = nav.maneuverBitmap,
+                        bitmap = normalizedManeuverBitmap,
                         contentDescription = nav.primaryInstruction,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(32.dp),
@@ -877,15 +928,21 @@ fun WaveLiveNavigationCard(
                             )
                         }
                     }
-                    Text(
-                        text = nav.primaryInstruction,
-                        color = primaryText.copy(alpha = 0.94f),
-                        fontSize = 14.5.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val showDistinctInstruction = nav.primaryInstruction.isNotBlank() &&
+                        !nav.primaryInstruction.equals(nav.distanceStep, ignoreCase = true) &&
+                        !nav.primaryInstruction.equals(nav.appName, ignoreCase = true) &&
+                        !nav.primaryInstruction.equals(nav.remainingDistance, ignoreCase = true)
+                    if (showDistinctInstruction) {
+                        Text(
+                            text = nav.primaryInstruction,
+                            color = primaryText.copy(alpha = 0.94f),
+                            fontSize = 14.5.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 } else {
                     Text(
                         text = nav.primaryInstruction,
@@ -920,19 +977,19 @@ fun WaveLiveNavigationCard(
             }
         }
 
-        // 3. Visual Lane Guidance Strip extracted from custom RemoteViews (Yandex / 2GIS / Google Maps)
-        if (nav.laneBitmap != null) {
+        // 3. Visual Lane Guidance Strip / Route Bar extracted from custom RemoteViews (Yandex / 2GIS / Google Maps)
+        if (normalizedLaneBitmap != null) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(11.dp))
-                    .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.10f))
+                    .background(Color.Black.copy(alpha = if (isDark) 0.28f else 0.08f))
                     .border(0.75.dp, primaryText.copy(alpha = 0.10f), RoundedCornerShape(11.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
                 Image(
-                    bitmap = nav.laneBitmap,
+                    bitmap = normalizedLaneBitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.height(24.dp),
