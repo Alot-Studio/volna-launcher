@@ -74,8 +74,20 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.positionInRoot
 import android.content.Context
+import android.content.res.Configuration
+import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import kotlin.math.roundToInt
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -179,6 +191,502 @@ import studio.alot.volna.launcher.theme.specularGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+/**
+ * Predicts software keyboard availability, exact docking elevation, and first-search onboarding state
+ * for Pull-to-Search and Tap-to-Search so the unified search capsule never drops back to the bottom
+ * while waiting for `WindowInsets.ime`, and progressively retires onboarding hints after first use.
+ */
+internal object VolnaSearchImeDockPredictor {
+    private const val PREFS_NAME = "volna_search_ime_metrics"
+    private const val KEY_HAS_COMPLETED_SEARCH = "has_completed_first_search"
+
+    internal data class WellDockPlan(
+        val initialHoldPx: Float,
+        val targetDockPx: Float,
+    )
+
+    fun willSoftKeyboardOpen(
+        isVoiceSessionActive: Boolean,
+        keyboardType: Int,
+        hardKeyboardHidden: Int,
+        showImeWithHardKeyboard: Boolean,
+        hasEnabledIme: Boolean,
+    ): Boolean {
+        if (isVoiceSessionActive || !hasEnabledIme) return false
+        val physicalKeyboardSuppressesIme = keyboardType != Configuration.KEYBOARD_NOKEYS &&
+            hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
+            !showImeWithHardKeyboard
+        return !physicalKeyboardSuppressesIme
+    }
+
+    fun willSoftKeyboardOpen(
+        context: Context,
+        configuration: Configuration,
+        isVoiceSessionActive: Boolean,
+    ): Boolean {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val hasEnabledIme = runCatching {
+            imm?.enabledInputMethodList?.isNotEmpty() ?: true
+        }.getOrDefault(true)
+        val showImeWithHard = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "show_ime_with_hard_keyboard", 0) != 0
+        }.getOrDefault(false)
+        return willSoftKeyboardOpen(
+            isVoiceSessionActive = isVoiceSessionActive,
+            keyboardType = configuration.keyboard,
+            hardKeyboardHidden = configuration.hardKeyboardHidden,
+            showImeWithHardKeyboard = showImeWithHard,
+            hasEnabledIme = hasEnabledIme,
+        )
+    }
+
+    fun shouldShowOnboardingWellHints(
+        hasCompletedSearchPref: Boolean,
+        hasRecentSearchHistory: Boolean,
+    ): Boolean = !hasCompletedSearchPref && !hasRecentSearchHistory
+
+    fun hasCompletedFirstSearch(context: Context): Boolean = runCatching {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HAS_COMPLETED_SEARCH, false)
+    }.getOrDefault(false)
+
+    fun markFirstSearchCompleted(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_HAS_COMPLETED_SEARCH, true)
+                .apply()
+        }
+    }
+
+    fun bucketKey(orientation: Int, screenWidthDp: Int, screenHeightDp: Int): String {
+        val wBucket = screenWidthDp.coerceAtLeast(1) / 80
+        val hBucket = screenHeightDp.coerceAtLeast(1) / 80
+        return "ime_lift_px_${orientation}_${wBucket}_${hBucket}"
+    }
+
+    fun orientationFallbackKey(orientation: Int): String = "ime_lift_px_orient_$orientation"
+
+    fun sanitizeMeasuredImeLiftPx(
+        measuredLiftPx: Float,
+        usableHeightPx: Float,
+        densityScale: Float,
+    ): Float? {
+        if (!measuredLiftPx.isFinite()) return null
+        val scale = densityScale.coerceAtLeast(0.75f)
+        val minValidPx = 120f * scale
+        val maxValidPx = (usableHeightPx * 0.74f).coerceAtLeast(220f * scale)
+        return if (measuredLiftPx in minValidPx..maxValidPx) measuredLiftPx else null
+    }
+
+    fun estimateFallbackImeLiftPx(
+        usableHeightPx: Float,
+        densityScale: Float,
+        isLandscape: Boolean,
+    ): Float {
+        val scale = densityScale.coerceAtLeast(0.75f)
+        val safeUsable = usableHeightPx.coerceAtLeast(360f * scale)
+        return if (isLandscape) {
+            (safeUsable * 0.43f).coerceIn(176f * scale, 268f * scale)
+        } else {
+            (safeUsable * 0.37f).coerceIn(248f * scale, 344f * scale)
+        }
+    }
+
+    fun readCachedImeLiftPx(
+        context: Context,
+        orientation: Int,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        usableHeightPx: Float,
+        densityScale: Float,
+    ): Float? = runCatching {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val exactKey = bucketKey(orientation, screenWidthDp, screenHeightDp)
+        val raw = if (prefs.contains(exactKey)) {
+            prefs.getFloat(exactKey, -1f)
+        } else {
+            val orientKey = orientationFallbackKey(orientation)
+            if (prefs.contains(orientKey)) prefs.getFloat(orientKey, -1f) else -1f
+        }
+        if (raw > 0f) sanitizeMeasuredImeLiftPx(raw, usableHeightPx, densityScale) else null
+    }.getOrNull()
+
+    fun writeCachedImeLiftPx(
+        context: Context,
+        orientation: Int,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        measuredLiftPx: Float,
+        usableHeightPx: Float,
+        densityScale: Float,
+    ): Boolean {
+        val valid = sanitizeMeasuredImeLiftPx(measuredLiftPx, usableHeightPx, densityScale) ?: return false
+        return runCatching {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val exactKey = bucketKey(orientation, screenWidthDp, screenHeightDp)
+            val existing = prefs.getFloat(exactKey, -1f)
+            if (existing <= 0f || kotlin.math.abs(existing - valid) >= 1.5f) {
+                prefs.edit()
+                    .putFloat(exactKey, valid)
+                    .putFloat(orientationFallbackKey(orientation), valid)
+                    .apply()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun computePullTargetLiftPx(
+        willImeOpen: Boolean,
+        cachedImeLiftPx: Float?,
+        fallbackImeLiftPx: Float,
+        baseRestLiftPx: Float,
+        usableHeightPx: Float,
+    ): Float {
+        if (!willImeOpen) return baseRestLiftPx
+        val desired = cachedImeLiftPx ?: fallbackImeLiftPx
+        val maxSafe = (usableHeightPx * 0.48f).coerceAtLeast(baseRestLiftPx)
+        return desired.coerceIn(baseRestLiftPx, maxSafe)
+    }
+
+    fun computeWellDockPlan(
+        willImeOpen: Boolean,
+        cachedImeLiftPx: Float?,
+        fallbackImeLiftPx: Float,
+        openedFromPull: Boolean,
+        pullFromTop: Boolean,
+        releaseWellHeightPx: Float,
+        usableHeightPx: Float,
+        densityScale: Float,
+    ): WellDockPlan {
+        val cleanRelease = releaseWellHeightPx.coerceAtLeast(0f)
+        if (!willImeOpen) {
+            return WellDockPlan(
+                initialHoldPx = if (openedFromPull) cleanRelease else 0f,
+                targetDockPx = 0f,
+            )
+        }
+        val scale = densityScale.coerceAtLeast(0.75f)
+        val targetDockPx = if (cachedImeLiftPx != null) {
+            cachedImeLiftPx
+        } else if (openedFromPull && !pullFromTop) {
+            val minColdHoldPx = 156f * scale
+            val maxColdHoldPx = (usableHeightPx * 0.52f).coerceAtLeast(fallbackImeLiftPx)
+            if (cleanRelease >= minColdHoldPx) {
+                cleanRelease.coerceAtMost(maxColdHoldPx)
+            } else {
+                fallbackImeLiftPx
+            }
+        } else {
+            fallbackImeLiftPx
+        }
+        return WellDockPlan(
+            initialHoldPx = if (openedFromPull) cleanRelease else targetDockPx,
+            targetDockPx = targetDockPx,
+        )
+    }
+}
+
+/**
+ * Quiet Monochrome Specular-Quartz hints anchored in the Lower Keyboard Well (strictly BELOW the Search Bar):
+ * - Visible while the user pulls & explores Pull-to-Search before releasing, and physically occluded from
+ *   bottom to top as Android's software keyboard slides over the well!
+ * - Shows a calm 2x2 quartz capability grid ONLY until the user completes their very first search;
+ *   thereafter retires permanently into a single whisper-quiet frosted gesture pill.
+ */
+@Composable
+private fun VolnaSearchKeyboardWellHints(
+    showOnboardingGrid: Boolean,
+    pullFromTop: Boolean,
+    armed: Boolean,
+    revealProgress: Float,
+    imeOcclusionFraction: Float,
+    accent: Color,
+    primaryText: Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cleanAlpha = (revealProgress * (1f - imeOcclusionFraction * 1.18f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    if (cleanAlpha <= 0.008f) return
+
+    val cancelHintText = stringResource(
+        if (pullFromTop) R.string.search_pull_top_cancel_hint else R.string.search_pull_cancel_hint,
+    )
+
+    if (!showOnboardingGrid) {
+        // Everyday Zen Mode: whisper-quiet frosted glass gesture pill in the keyboard well
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .graphicsLayer {
+                    alpha = cleanAlpha * 0.90f
+                    val sc = 0.96f + 0.04f * revealProgress
+                    scaleX = sc
+                    scaleY = sc
+                },
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = accent,
+                        fillAlpha = if (isDark) 0.44f else 0.64f,
+                        cornerRadiusDp = 20.dp,
+                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (armed) accent else MutedFrostText.copy(alpha = 0.65f)),
+                )
+                Text(
+                    text = cancelHintText,
+                    color = if (armed) accent else MutedFrostText,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
+    }
+
+    // First-Run Discovery Mode: unified monochrome Specular-Quartz 2x2 capability card matching the app list above!
+    val cellBg = if (isDark) Color.White.copy(alpha = 0.055f) else Color(0xFF0F172A).copy(alpha = 0.045f)
+    val cellBorder = primaryText.copy(alpha = if (isDark) 0.08f else 0.09f)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .graphicsLayer {
+                alpha = cleanAlpha
+                val sc = 0.965f + 0.035f * revealProgress
+                scaleX = sc
+                scaleY = sc
+            }
+            .specularGlass(
+                shape = RoundedCornerShape(18.dp),
+                accentTint = accent,
+                fillAlpha = if (isDark) 0.54f else 0.72f,
+                cornerRadiusDp = 18.dp,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        ) {
+            Canvas(modifier = Modifier.size(10.dp)) {
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                val rOut = size.minDimension * 0.48f
+                val rIn = rOut * 0.28f
+                val star = Path().apply {
+                    moveTo(cx, cy - rOut)
+                    quadraticTo(cx + rIn * 0.35f, cy - rIn * 0.35f, cx + rOut, cy)
+                    quadraticTo(cx + rIn * 0.35f, cy + rIn * 0.35f, cx, cy + rOut)
+                    quadraticTo(cx - rIn * 0.35f, cy + rIn * 0.35f, cx - rOut, cy)
+                    quadraticTo(cx - rIn * 0.35f, cy - rIn * 0.35f, cx, cy - rOut)
+                    close()
+                }
+                drawPath(path = star, color = accent)
+            }
+            Text(
+                text = stringResource(R.string.search_feat_eyebrow),
+                color = primaryText.copy(alpha = 0.86f),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = cancelHintText,
+                color = if (armed) accent else MutedFrostText,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WellCapabilityQuartzCell(
+                title = stringResource(R.string.search_feat_apps_title),
+                subtitle = stringResource(R.string.search_feat_apps_sub),
+                glyphKind = 0,
+                accent = accent,
+                primaryText = primaryText,
+                cellBg = cellBg,
+                cellBorder = cellBorder,
+                modifier = Modifier.weight(1f),
+            )
+            WellCapabilityQuartzCell(
+                title = stringResource(R.string.search_feat_voice_title),
+                subtitle = stringResource(R.string.search_feat_voice_sub),
+                glyphKind = 1,
+                accent = accent,
+                primaryText = primaryText,
+                cellBg = cellBg,
+                cellBorder = cellBorder,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WellCapabilityQuartzCell(
+                title = stringResource(R.string.search_feat_contacts_title),
+                subtitle = stringResource(R.string.search_feat_contacts_sub),
+                glyphKind = 2,
+                accent = accent,
+                primaryText = primaryText,
+                cellBg = cellBg,
+                cellBorder = cellBorder,
+                modifier = Modifier.weight(1f),
+            )
+            WellCapabilityQuartzCell(
+                title = stringResource(R.string.search_feat_ai_title),
+                subtitle = stringResource(R.string.search_feat_ai_sub),
+                glyphKind = 3,
+                accent = accent,
+                primaryText = primaryText,
+                cellBg = cellBg,
+                cellBorder = cellBorder,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WellCapabilityQuartzCell(
+    title: String,
+    subtitle: String,
+    glyphKind: Int,
+    accent: Color,
+    primaryText: Color,
+    cellBg: Color,
+    cellBorder: Color,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(13.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .clip(shape)
+            .background(cellBg)
+            .border(width = 0.75.dp, color = cellBorder, shape = shape)
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.14f)),
+        ) {
+            Canvas(modifier = Modifier.size(13.dp)) {
+                val sw = 1.45.dp.toPx()
+                val w = size.width
+                val h = size.height
+                when (glyphKind) {
+                    0 -> {
+                        // Clean 2x2 app grid glyph
+                        val cell = w * 0.36f
+                        val gap = w * 0.22f
+                        val r = CornerRadius(1.6.dp.toPx(), 1.6.dp.toPx())
+                        drawRoundRect(accent, Offset(0f, 0f), Size(cell, cell), r, style = Stroke(sw))
+                        drawRoundRect(accent, Offset(cell + gap, 0f), Size(cell, cell), r, style = Stroke(sw))
+                        drawRoundRect(accent, Offset(0f, cell + gap), Size(cell, cell), r, style = Stroke(sw))
+                        drawRoundRect(accent, Offset(cell + gap, cell + gap), Size(cell, cell), r, style = Stroke(sw))
+                    }
+                    1 -> {
+                        // Minimal acoustic wave bars
+                        val xs = floatArrayOf(0.16f, 0.39f, 0.62f, 0.85f)
+                        val hs = floatArrayOf(0.38f, 0.84f, 0.62f, 0.42f)
+                        for (i in xs.indices) {
+                            val bh = h * hs[i]
+                            val x = w * xs[i]
+                            drawLine(
+                                color = accent,
+                                start = Offset(x, (h - bh) * 0.5f),
+                                end = Offset(x, (h + bh) * 0.5f),
+                                strokeWidth = sw * 1.1f,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                    2 -> {
+                        // Clean contact + quick action badge
+                        drawCircle(accent, radius = w * 0.21f, center = Offset(w * 0.5f, h * 0.31f), style = Stroke(sw))
+                        drawArc(
+                            color = accent,
+                            startAngle = 200f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = Offset(w * 0.14f, h * 0.54f),
+                            size = Size(w * 0.72f, h * 0.52f),
+                            style = Stroke(width = sw, cap = StrokeCap.Round),
+                        )
+                    }
+                    else -> {
+                        // Minimal sparkle / command glyph
+                        val cx = w * 0.5f
+                        val cy = h * 0.5f
+                        val ro = w * 0.46f
+                        val ri = ro * 0.26f
+                        val p = Path().apply {
+                            moveTo(cx, cy - ro)
+                            quadraticTo(cx + ri * 0.4f, cy - ri * 0.4f, cx + ro, cy)
+                            quadraticTo(cx + ri * 0.4f, cy + ri * 0.4f, cx, cy + ro)
+                            quadraticTo(cx - ri * 0.4f, cy + ri * 0.4f, cx - ro, cy)
+                            quadraticTo(cx - ri * 0.4f, cy - ri * 0.4f, cx, cy - ro)
+                            close()
+                        }
+                        drawPath(p, color = accent, style = Stroke(width = sw * 0.95f, join = StrokeJoin.Round))
+                    }
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = primaryText,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = MutedFrostText,
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 @Composable
 fun WaveBottomSearchPill(
@@ -428,11 +936,70 @@ fun WaveUniversalSearchOverlay(
         launchLiveVoiceSession()
     }
 
-    // Unified Single-Bar Pull -> Open Continuum:
-    // One physical Search Bar composable lives continuously from the first millimeter of Pull-to-Search
-    // through finger release, keyboard rise (`imePadding`), typing, and swipe-down dismissal!
+    // Unified 5-Row Specular Continuum:
+    // [1. Handle] -> [2. Real Search Menu unveiling live during pull] -> [3. 8dp gap] -> [4. Unified Search Capsule]
+    // -> [5. Lower Keyboard Well holding quiet quartz hints that Android's rising keyboard physically slides over!]
     val isDarkSearch = LocalIsDarkTheme.current
     val hostView = LocalView.current
+    val configuration = LocalConfiguration.current
+
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val liveImeLiftPx = (imeBottomPx - navBottomPx).coerceAtLeast(0).toFloat()
+
+    var outerOverlayHeightPx by remember { mutableFloatStateOf(0f) }
+    var innerColumnHeightPx by remember { mutableFloatStateOf(0f) }
+    val densityScale = density.density
+    val fallbackScreenHeightPx = with(density) { configuration.screenHeightDp.coerceAtLeast(480).dp.toPx() }
+    val usableScreenHeightPx = if (outerOverlayHeightPx > 120f) {
+        (outerOverlayHeightPx - navBottomPx).coerceAtLeast(with(density) { 360.dp.toPx() })
+    } else {
+        fallbackScreenHeightPx
+    }
+    val isLandscapeConfig = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val willSoftKeyboardOpen = remember(
+        configuration.orientation,
+        configuration.keyboard,
+        configuration.hardKeyboardHidden,
+        isVoiceSessionRunning,
+    ) {
+        VolnaSearchImeDockPredictor.willSoftKeyboardOpen(
+            context = context,
+            configuration = configuration,
+            isVoiceSessionActive = isVoiceSessionRunning,
+        )
+    }
+
+    var hasCompletedFirstSearchPref by remember {
+        mutableStateOf(VolnaSearchImeDockPredictor.hasCompletedFirstSearch(context))
+    }
+    val showOnboardingWellHints = VolnaSearchImeDockPredictor.shouldShowOnboardingWellHints(
+        hasCompletedSearchPref = hasCompletedFirstSearchPref,
+        hasRecentSearchHistory = recentSearches.isNotEmpty(),
+    )
+
+    var cachedImeLiftPx by remember(
+        configuration.orientation,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    ) {
+        mutableStateOf(
+            VolnaSearchImeDockPredictor.readCachedImeLiftPx(
+                context = context,
+                orientation = configuration.orientation,
+                screenWidthDp = configuration.screenWidthDp,
+                screenHeightDp = configuration.screenHeightDp,
+                usableHeightPx = usableScreenHeightPx,
+                densityScale = densityScale,
+            ),
+        )
+    }
+    val fallbackImeLiftPx = VolnaSearchImeDockPredictor.estimateFallbackImeLiftPx(
+        usableHeightPx = usableScreenHeightPx,
+        densityScale = densityScale,
+        isLandscape = isLandscapeConfig,
+    )
 
     val rawPullProg = if (pullState != null && !pullState.isQuickActionSession) pullState.progress else 0f
     val pullClamped01 = rawPullProg.coerceIn(0f, 1f)
@@ -454,14 +1021,33 @@ fun WaveUniversalSearchOverlay(
         label = "unifiedSearchOpenFrac",
     )
 
-    var innerColumnHeightPx by remember { mutableFloatStateOf(0f) }
-    val lastLivePullTyHolder = remember { floatArrayOf(0f) }
+    val lastLivePullWellHolder = remember { floatArrayOf(0f) }
+    val lastLivePullBarSlideHolder = remember { floatArrayOf(0f) }
+    val lastLivePullWidthHolder = remember { floatArrayOf(0.96f) }
+    val lastLivePullScaleHolder = remember { floatArrayOf(1f) }
+    val lastLivePullResAlphaHolder = remember { floatArrayOf(0f) }
+    val lastLivePullResSlideHolder = remember { floatArrayOf(0f) }
+    val lastLivePullResScaleHolder = remember { floatArrayOf(1f) }
     val wasPullingHolder = remember { booleanArrayOf(false) }
 
     var prevIsOpen by remember { mutableStateOf(isOpen) }
     var carryOffsetY by remember { mutableFloatStateOf(0f) }
     var openedFromPull by remember { mutableStateOf(false) }
+    var openedWithImeExpectation by remember { mutableStateOf(false) }
+    var releasePullWidthFrac by remember { mutableFloatStateOf(0.96f) }
+    var releasePullScale by remember { mutableFloatStateOf(1f) }
+    var releaseResultsAlpha by remember { mutableFloatStateOf(0f) }
+    var releaseResultsSlidePx by remember { mutableFloatStateOf(0f) }
+    var releaseResultsScale by remember { mutableFloatStateOf(1f) }
     var closingDismissOffsetPx by remember { mutableFloatStateOf(0f) }
+    var closingCarryOffsetY by remember { mutableFloatStateOf(0f) }
+
+    var imeDockHoldPx by remember { mutableFloatStateOf(0f) }
+    var imeDockTargetPx by remember { mutableFloatStateOf(0f) }
+    var imeHoldActive by remember { mutableStateOf(false) }
+    var imePeakSeenPx by remember { mutableFloatStateOf(0f) }
+    var closingImeHoldPx by remember { mutableFloatStateOf(0f) }
+    var imeHoldAdjustJob by remember { mutableStateOf<Job?>(null) }
 
     fun summonSearchKeyboardReliably() {
         runCatching {
@@ -476,14 +1062,14 @@ fun WaveUniversalSearchOverlay(
         if (isOpen) {
             queryField = TextFieldValue(initialQuery, selection = TextRange(initialQuery.length))
             lastInputSource = "text"
-            if (carryOffsetY != 0f) {
+            if (kotlin.math.abs(carryOffsetY) > 0.5f) {
                 val startCarry = carryOffsetY
                 launch {
                     try {
                         animate(
                             initialValue = startCarry,
                             targetValue = 0f,
-                            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 460f),
+                            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 480f),
                         ) { v, _ ->
                             carryOffsetY = v
                         }
@@ -491,13 +1077,46 @@ fun WaveUniversalSearchOverlay(
                         carryOffsetY = 0f
                     }
                 }
+            } else {
+                carryOffsetY = 0f
             }
-            // Start IME rise immediately on Frame 1 so keyboard & search capsule glide in exact 120Hz lockstep!
+            if (imeHoldActive && kotlin.math.abs(imeDockHoldPx - imeDockTargetPx) > 0.5f) {
+                val startWell = imeDockHoldPx
+                val targetWell = imeDockTargetPx
+                imeHoldAdjustJob?.cancel()
+                imeHoldAdjustJob = launch {
+                    try {
+                        animate(
+                            initialValue = startWell,
+                            targetValue = targetWell,
+                            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 460f),
+                        ) { v, _ ->
+                            imeDockHoldPx = v
+                        }
+                        imeDockHoldPx = targetWell
+                        if (targetWell <= 0.5f) {
+                            imeHoldActive = false
+                        }
+                    } finally {
+                        if (targetWell <= 0.5f) {
+                            imeDockHoldPx = 0f
+                            imeHoldActive = false
+                        }
+                    }
+                }
+            }
+            // Start IME rise immediately on Frame 1 while the Search Bar waits calmly at the docked elevation!
             withFrameNanos { }
             if (GigaTranscribeManager.voiceState.value is GigaVoiceState.Idle) {
                 summonSearchKeyboardReliably()
+                if (willSoftKeyboardOpen) {
+                    delay(32L)
+                    if (isOpen && GigaTranscribeManager.voiceState.value is GigaVoiceState.Idle) {
+                        keyboard?.show()
+                    }
+                }
             }
-            delay(240L)
+            delay(200L)
             fullCatalogUnlocked = true
         } else {
             fullCatalogUnlocked = initialQuery.isNotEmpty()
@@ -511,6 +1130,14 @@ fun WaveUniversalSearchOverlay(
         }
         keyboard?.hide()
         onDismiss()
+    }
+
+    val completeSearchActionAndClose = {
+        if (!hasCompletedFirstSearchPref) {
+            hasCompletedFirstSearchPref = true
+            VolnaSearchImeDockPredictor.markFirstSearchCompleted(context)
+        }
+        closeOverlay()
     }
 
     val activeClipboardInsight by ClipboardAnalyzer.activeInsight.collectAsState()
@@ -643,25 +1270,223 @@ fun WaveUniversalSearchOverlay(
     var dismissKeyboardHidden by remember { mutableStateOf(false) }
     var dismissSettleJob by remember { mutableStateOf<Job?>(null) }
 
+    val statusBarTopPx = with(density) { statusBarTopDp.toPx() }
+    val basePullLiftPx = with(density) { (pullRestBottomClearanceDp + 18.dp).toPx() }
+    val pullLiftTargetPx = VolnaSearchImeDockPredictor.computePullTargetLiftPx(
+        willImeOpen = willSoftKeyboardOpen,
+        cachedImeLiftPx = cachedImeLiftPx,
+        fallbackImeLiftPx = fallbackImeLiftPx,
+        baseRestLiftPx = basePullLiftPx,
+        usableHeightPx = usableScreenHeightPx,
+    )
+    val pullOverStretchPx = (rawPullProg - 1f).coerceAtLeast(0f) * with(density) { 16.dp.toPx() }
+    val livePullWellPx = if (pullFromTop) {
+        val topEntryWellPx = (usableScreenHeightPx - statusBarTopPx - with(density) { 108.dp.toPx() })
+            .coerceAtLeast(pullLiftTargetPx + with(density) { 88.dp.toPx() })
+        val topArmedWellPx = (topEntryWellPx - with(density) { 88.dp.toPx() })
+            .coerceAtLeast(pullLiftTargetPx)
+        (topEntryWellPx - (topEntryWellPx - topArmedWellPx) * pullClamped01 - pullOverStretchPx).coerceAtLeast(0f)
+    } else {
+        (pullLiftTargetPx * pullClamped01 + pullOverStretchPx).coerceAtLeast(0f)
+    }
+    val livePullBarSlidePx = if (pullFromTop) {
+        0f
+    } else {
+        (1f - pullClamped01) * with(density) { 14.dp.toPx() }
+    }
+
+    val livePreviewWidthFrac = (0.82f + 0.14f * pullClamped01).coerceIn(0.82f, 0.96f)
+    val livePreviewScale = if (pullArmed) {
+        1.014f + 0.014f * (rawPullProg - 1f).coerceAtLeast(0f)
+    } else {
+        0.91f + 0.09f * pullClamped01
+    }
+
+    val pullMenuU = ((pullClamped01 - 0.10f) / 0.90f).coerceIn(0f, 1f)
+    val pullMenuEase = pullMenuU * pullMenuU * (3f - 2f * pullMenuU)
+    val livePullResultsAlpha = (0.93f * pullMenuEase).coerceIn(0f, 0.93f)
+    val livePullResultsSlidePx = (if (pullFromTop) -1f else 1f) * (1f - pullMenuEase) * with(density) { 16.dp.toPx() }
+    val livePullResultsScale = 0.974f + 0.024f * pullMenuEase
+
+    if (!isOpen && rawPullProg > 0.015f) {
+        lastLivePullWellHolder[0] = livePullWellPx
+        lastLivePullBarSlideHolder[0] = livePullBarSlidePx
+        lastLivePullWidthHolder[0] = livePreviewWidthFrac
+        lastLivePullScaleHolder[0] = livePreviewScale
+        lastLivePullResAlphaHolder[0] = livePullResultsAlpha
+        lastLivePullResSlideHolder[0] = livePullResultsSlidePx
+        lastLivePullResScaleHolder[0] = livePullResultsScale
+        wasPullingHolder[0] = true
+    } else if (!isOpen && rawPullProg <= 0.005f) {
+        wasPullingHolder[0] = false
+    }
+
     // Synchronous Phase-1 composition handoff: 0.000px jump on BOTH `false -> true` AND `true -> false`!
     if (isOpen && !prevIsOpen) {
+        imeHoldAdjustJob?.cancel()
+        imeHoldAdjustJob = null
         closingDismissOffsetPx = 0f
+        closingCarryOffsetY = 0f
+        closingImeHoldPx = 0f
         dismissOffsetPx = 0f
-        if (wasPullingHolder[0]) {
-            carryOffsetY = lastLivePullTyHolder[0]
-            openedFromPull = true
-        } else {
-            carryOffsetY = 0f
-            openedFromPull = false
-        }
+        val fromPull = wasPullingHolder[0]
+        val expectImeNow = willSoftKeyboardOpen && (GigaTranscribeManager.voiceState.value is GigaVoiceState.Idle)
+        val plan = VolnaSearchImeDockPredictor.computeWellDockPlan(
+            willImeOpen = expectImeNow,
+            cachedImeLiftPx = cachedImeLiftPx,
+            fallbackImeLiftPx = fallbackImeLiftPx,
+            openedFromPull = fromPull,
+            pullFromTop = pullSessionFromTop,
+            releaseWellHeightPx = lastLivePullWellHolder[0],
+            usableHeightPx = usableScreenHeightPx,
+            densityScale = densityScale,
+        )
+        openedFromPull = fromPull
+        openedWithImeExpectation = expectImeNow
+        releasePullWidthFrac = if (fromPull) lastLivePullWidthHolder[0] else 1f
+        releasePullScale = if (fromPull) lastLivePullScaleHolder[0] else 1f
+        releaseResultsAlpha = if (fromPull) lastLivePullResAlphaHolder[0] else 0f
+        releaseResultsSlidePx = if (fromPull) lastLivePullResSlideHolder[0] else with(density) { 10.dp.toPx() }
+        releaseResultsScale = if (fromPull) lastLivePullResScaleHolder[0] else 0.986f
+        imeDockHoldPx = plan.initialHoldPx
+        imeDockTargetPx = plan.targetDockPx
+        imeHoldActive = plan.initialHoldPx > 0.5f || plan.targetDockPx > 0.5f
+        imePeakSeenPx = liveImeLiftPx
+        carryOffsetY = if (fromPull) lastLivePullBarSlideHolder[0] else 0f
         wasPullingHolder[0] = false
     } else if (!isOpen && prevIsOpen) {
+        imeHoldAdjustJob?.cancel()
+        imeHoldAdjustJob = null
         closingDismissOffsetPx = dismissOffsetPx
+        closingCarryOffsetY = carryOffsetY
+        closingImeHoldPx = if (imeHoldActive) imeDockHoldPx else 0f
+        imeDockHoldPx = 0f
+        imeDockTargetPx = 0f
+        imeHoldActive = false
+        imePeakSeenPx = 0f
         dismissOffsetPx = 0f
         carryOffsetY = 0f
         openedFromPull = false
+        openedWithImeExpectation = false
     }
     prevIsOpen = isOpen
+
+    // Zero-latency synchronous catch-up as soon as the real Android keyboard reaches our docked target!
+    if (isOpen && imeHoldActive) {
+        if (liveImeLiftPx > imePeakSeenPx) {
+            imePeakSeenPx = liveImeLiftPx
+        }
+        val requiredFloor = maxOf(imeDockHoldPx, imeDockTargetPx)
+        if (requiredFloor > 0.5f && liveImeLiftPx >= requiredFloor - 0.5f) {
+            imeHoldAdjustJob?.cancel()
+            imeHoldAdjustJob = null
+            imeDockHoldPx = 0f
+            imeDockTargetPx = 0f
+            imeHoldActive = false
+        }
+    }
+
+    val minImeRiseDetectPx = with(density) { 48.dp.toPx() }
+    val imeRetractDetectPx = with(density) { 12.dp.toPx() }
+    val shouldReleaseImeHoldImmediately = isOpen && imeHoldActive && (
+        isVoiceSessionRunning ||
+            dismissKeyboardHidden ||
+            (imePeakSeenPx >= minImeRiseDetectPx && liveImeLiftPx < imePeakSeenPx - imeRetractDetectPx)
+        )
+
+    LaunchedEffect(shouldReleaseImeHoldImmediately) {
+        if (shouldReleaseImeHoldImmediately && imeHoldActive) {
+            imeHoldAdjustJob?.cancel()
+            val startHold = imeDockHoldPx
+            imeDockTargetPx = 0f
+            imeHoldAdjustJob = dismissScope.launch {
+                try {
+                    animate(
+                        initialValue = startHold,
+                        targetValue = 0f,
+                        animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 540f),
+                    ) { v, _ ->
+                        imeDockHoldPx = v
+                    }
+                } finally {
+                    imeDockHoldPx = 0f
+                    imeHoldActive = false
+                }
+            }
+        }
+    }
+
+    // Settle detector + persistent keyboard-height cache updater + fail-safe release if no keyboard opens:
+    LaunchedEffect(
+        isOpen,
+        liveImeLiftPx,
+        configuration.orientation,
+        configuration.screenWidthDp,
+        configuration.screenHeightDp,
+    ) {
+        if (!isOpen) return@LaunchedEffect
+        if (liveImeLiftPx >= minImeRiseDetectPx) {
+            delay(65L)
+            val validSteady = VolnaSearchImeDockPredictor.sanitizeMeasuredImeLiftPx(
+                measuredLiftPx = liveImeLiftPx,
+                usableHeightPx = usableScreenHeightPx,
+                densityScale = densityScale,
+            )
+            if (validSteady != null) {
+                cachedImeLiftPx = validSteady
+                VolnaSearchImeDockPredictor.writeCachedImeLiftPx(
+                    context = context,
+                    orientation = configuration.orientation,
+                    screenWidthDp = configuration.screenWidthDp,
+                    screenHeightDp = configuration.screenHeightDp,
+                    measuredLiftPx = validSteady,
+                    usableHeightPx = usableScreenHeightPx,
+                    densityScale = densityScale,
+                )
+                if (imeHoldActive && imeDockHoldPx > validSteady + 0.5f) {
+                    imeHoldAdjustJob?.cancel()
+                    val startHold = imeDockHoldPx
+                    imeDockTargetPx = validSteady
+                    imeHoldAdjustJob = dismissScope.launch {
+                        try {
+                            animate(
+                                initialValue = startHold,
+                                targetValue = validSteady,
+                                animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 500f),
+                            ) { v, _ ->
+                                imeDockHoldPx = v
+                            }
+                        } finally {
+                            imeDockHoldPx = 0f
+                            imeDockTargetPx = 0f
+                            imeHoldActive = false
+                        }
+                    }
+                }
+            }
+        } else if (imeHoldActive) {
+            delay(620L)
+            if (isOpen && imeHoldActive && liveImeLiftPx < minImeRiseDetectPx) {
+                imeHoldAdjustJob?.cancel()
+                val startHold = imeDockHoldPx
+                imeDockTargetPx = 0f
+                imeHoldAdjustJob = dismissScope.launch {
+                    try {
+                        animate(
+                            initialValue = startHold,
+                            targetValue = 0f,
+                            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 420f),
+                        ) { v, _ ->
+                            imeDockHoldPx = v
+                        }
+                    } finally {
+                        imeDockHoldPx = 0f
+                        imeHoldActive = false
+                    }
+                }
+            }
+        }
+    }
 
     val dismissProg01 = if (isOpen) {
         (dismissOffsetPx / dismissThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -788,29 +1613,18 @@ fun WaveUniversalSearchOverlay(
         }
     }
 
-    val pullLiftTargetPx = with(density) { (pullRestBottomClearanceDp + 18.dp).toPx() }
-    val pullStartLowPx = with(density) { 18.dp.toPx() }
-    val pullOverStretchPx = (rawPullProg - 1f).coerceAtLeast(0f) * with(density) { 22.dp.toPx() }
-    val computedPullBarTy = if (pullFromTop) {
-        val safeColH = if (innerColumnHeightPx > 100f) innerColumnHeightPx else with(density) { 640.dp.toPx() }
-        val topSlotTy = -(safeColH - with(density) { (statusBarTopDp + 70.dp).toPx() }).coerceAtLeast(with(density) { 180.dp.toPx() })
-        (topSlotTy - with(density) { 84.dp.toPx() } * (1f - pullClamped01)) + pullOverStretchPx
-    } else {
-        pullStartLowPx + (-pullLiftTargetPx - pullStartLowPx) * pullClamped01 - pullOverStretchPx
-    }
-
-    if (!isOpen && rawPullProg > 0.015f) {
-        lastLivePullTyHolder[0] = computedPullBarTy
-        wasPullingHolder[0] = true
-    } else if (!isOpen && rawPullProg <= 0.005f) {
-        wasPullingHolder[0] = false
-    }
-
     val isLivePullPreview = !isOpen && rawPullProg > 0.01f
     val isClosingFromOpen = !isOpen && !isLivePullPreview
+    val bottomWellHeightPx = when {
+        isOpen -> maxOf(liveImeLiftPx, if (imeHoldActive) imeDockHoldPx else 0f)
+        isLivePullPreview -> livePullWellPx
+        isClosingFromOpen -> maxOf(liveImeLiftPx, closingImeHoldPx)
+        else -> 0f
+    }
     val activeBarTranslationY = when {
         isOpen -> carryOffsetY
-        isLivePullPreview -> computedPullBarTy
+        isLivePullPreview -> livePullBarSlidePx
+        isClosingFromOpen -> closingCarryOffsetY * openFraction
         else -> 0f
     }
 
@@ -829,25 +1643,47 @@ fun WaveUniversalSearchOverlay(
             accent.copy(alpha = (if (isDarkSearch) 0.15f else 0.10f) * pullTintStrength),
         )
     }
-    // Phase-separated content fade: Search results dissolve BEFORE the backdrop blur/scrim lifts so layers never collide!
+    // Live Specular Continuum Menu Unveil: the REAL Search Menu materializes smoothly during Pull-to-Search
+    // with 0.000 discontinuity on release (zero style swap!) and dissolves cleanly on exit!
     val resultsVisualAlpha = when {
         isOpen -> {
-            val enterAlpha = ((openFraction - 0.08f) / 0.92f).coerceIn(0f, 1f)
+            val enterAlpha = if (openedFromPull) {
+                (releaseResultsAlpha + (1f - releaseResultsAlpha) * openFraction).coerceIn(0f, 1f)
+            } else {
+                ((openFraction - 0.06f) / 0.94f).coerceIn(0f, 1f)
+            }
             val dragFade = (1f - 0.86f * dismissProg01).coerceIn(0.10f, 1f)
             (enterAlpha * dragFade).coerceIn(0f, 1f)
         }
+        isLivePullPreview -> livePullResultsAlpha
         isClosingFromOpen -> {
             val exitPhase = ((masterBackdropProgress - 0.24f) / 0.76f).coerceIn(0f, 1f)
             exitPhase * exitPhase
         }
         else -> 0f
     }
+    val resultsStageSlidePx = when {
+        isOpen -> releaseResultsSlidePx * (1f - openFraction)
+        isLivePullPreview -> livePullResultsSlidePx
+        else -> 0f
+    }
+    val resultsStageScale = when {
+        isOpen -> releaseResultsScale + (1f - releaseResultsScale) * openFraction
+        isLivePullPreview -> livePullResultsScale
+        else -> 1f
+    }
     val sheetDetachedCornerDp = (26f * dismissProg01).dp
+    val floatingBottomInsetPx = if (isFloatingPalette) {
+        navBottomPx + bottomWellHeightPx.roundToInt()
+    } else {
+        navBottomPx
+    }
 
     Box(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { outerOverlayHeightPx = it.height.toFloat() }
             .background(ObsidianSurface.copy(alpha = unifiedScrimAlpha))
             .then(
                 if (pullTintStrength > 0.005f) {
@@ -864,8 +1700,8 @@ fun WaveUniversalSearchOverlay(
                 },
             )
             .then(if (isFloatingPalette) Modifier.statusBarsPadding() else Modifier)
-            .navigationBarsPadding()
-            .imePadding(),
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets(bottom = floatingBottomInsetPx)),
     ) {
         Column(
             modifier = Modifier
@@ -873,7 +1709,14 @@ fun WaveUniversalSearchOverlay(
                 .then(if (isOpen) Modifier.nestedScroll(searchDismissNestedScroll) else Modifier)
                 .graphicsLayer {
                     translationY = when {
-                        isOpen -> dismissOffsetPx + (if (!openedFromPull) (1f - openFraction) * 18.dp.toPx() else 0f)
+                        isOpen -> {
+                            val tapRise = if (!openedFromPull && !openedWithImeExpectation) {
+                                (1f - openFraction) * 14.dp.toPx()
+                            } else {
+                                0f
+                            }
+                            dismissOffsetPx + tapRise
+                        }
                         isClosingFromOpen -> closingDismissOffsetPx + (1f - openFraction) * 26.dp.toPx()
                         else -> 0f
                     }
@@ -920,7 +1763,7 @@ fun WaveUniversalSearchOverlay(
                                     Modifier
                                 },
                             )
-                            .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                            .padding(start = 14.dp, end = 14.dp)
                     },
                 )
                 .then(if (isOpen) Modifier.testTag("app-drawer") else Modifier),
@@ -989,9 +1832,9 @@ fun WaveUniversalSearchOverlay(
                 .fillMaxSize()
                 .graphicsLayer {
                     alpha = resultsVisualAlpha
-                    if (openedFromPull && openFraction < 0.995f) {
-                        translationY = (1f - openFraction) * 16.dp.toPx()
-                    }
+                    translationY = resultsStageSlidePx
+                    scaleX = resultsStageScale
+                    scaleY = resultsStageScale
                 }
                 .volnaProgressiveSafeAreaBlur(
                     topBlurZoneDp = topBlurZoneDp,
@@ -1101,9 +1944,10 @@ fun WaveUniversalSearchOverlay(
                             accent = accent,
                             primaryText = primaryText,
                             onOpenApp = { app ->
+                                if (!isOpen) return@CompactDiscoveryAppRow
                                 HapticsEngine.stage1Snap(context)
                                 openApp(context, app)
-                                closeOverlay()
+                                completeSearchActionAndClose()
                             },
                             onLongPressApp = onLongPressApp,
                         )
@@ -1120,9 +1964,10 @@ fun WaveUniversalSearchOverlay(
                             accent = accent,
                             primaryText = primaryText,
                             onOpenApp = { app ->
+                                if (!isOpen) return@CompactDiscoveryAppRow
                                 HapticsEngine.stage1Snap(context)
                                 openApp(context, app)
-                                closeOverlay()
+                                completeSearchActionAndClose()
                             },
                             onLongPressApp = onLongPressApp,
                         )
@@ -1141,7 +1986,7 @@ fun WaveUniversalSearchOverlay(
                             .clickable {
                                 HapticsEngine.stage1Snap(context)
                                 WaveStateRepository.addStickyPin(context, stickyCmd.text)
-                                closeOverlay()
+                                completeSearchActionAndClose()
                             }
                             .padding(14.dp)
                             .testTag("sticky-pin-create-card"),
@@ -1196,7 +2041,7 @@ fun WaveUniversalSearchOverlay(
                         card = parsedBankCard,
                         accent = accent,
                         onActionTriggered = {
-                            closeOverlay()
+                            completeSearchActionAndClose()
                         },
                     )
                 }
@@ -1210,7 +2055,7 @@ fun WaveUniversalSearchOverlay(
                         accent = accent,
                         onActionTriggered = {
                             WaveStateRepository.recordSearchQuery(context, flatQuery)
-                            closeOverlay()
+                            completeSearchActionAndClose()
                         },
                     )
                 }
@@ -1235,7 +2080,7 @@ fun WaveUniversalSearchOverlay(
                                 onSent = {
                                     ClipboardAnalyzer.copyInternal(context, "Search Email", parsedEmail.address)
                                     WaveStateRepository.recordSearchQuery(context, flatQuery)
-                                    closeOverlay()
+                                    completeSearchActionAndClose()
                                 },
                             )
                         }
@@ -1270,7 +2115,7 @@ fun WaveUniversalSearchOverlay(
                                 onSent = {
                                     ClipboardAnalyzer.copyInternal(context, "Search Handle", parsedSocialHandle.handleWithAt)
                                     WaveStateRepository.recordSearchQuery(context, flatQuery)
-                                    closeOverlay()
+                                    completeSearchActionAndClose()
                                 },
                             )
                         }
@@ -1293,7 +2138,7 @@ fun WaveUniversalSearchOverlay(
                         accent = accent,
                         onActionTriggered = {
                             WaveStateRepository.recordSearchQuery(context, flatQuery)
-                            closeOverlay()
+                            completeSearchActionAndClose()
                         },
                     )
                 }
@@ -1319,7 +2164,7 @@ fun WaveUniversalSearchOverlay(
                                 onSent = {
                                     ClipboardAnalyzer.copyInternal(context, "Search URL", parsedUrl.url)
                                     WaveStateRepository.recordSearchQuery(context, flatQuery)
-                                    closeOverlay()
+                                    completeSearchActionAndClose()
                                 },
                             )
                         }
@@ -1344,7 +2189,7 @@ fun WaveUniversalSearchOverlay(
                         defaultAccent = accent,
                         onCommitted = {
                             if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
-                            closeOverlay()
+                            completeSearchActionAndClose()
                         },
                     )
                 }
@@ -1365,7 +2210,7 @@ fun WaveUniversalSearchOverlay(
                             promptText = aiPromptText,
                             onActionDone = {
                                 WaveStateRepository.recordSearchQuery(context, flatQuery)
-                                closeOverlay()
+                                completeSearchActionAndClose()
                             },
                         )
                         val waveStateForSearch by WaveStateRepository.state.collectAsState()
@@ -1390,7 +2235,7 @@ fun WaveUniversalSearchOverlay(
                                     ) {
                                         WaveStateRepository.recordSearchQuery(context, flatQuery)
                                         ExternalRouters.openAnonSearchEngine(context, engine, flatQuery)
-                                        closeOverlay()
+                                        completeSearchActionAndClose()
                                     }
                                 }
                                 if (enginePair.size == 1 && activeAnonEngines.size > 1) {
@@ -1426,7 +2271,7 @@ fun WaveUniversalSearchOverlay(
                                     ) {
                                         WaveStateRepository.recordSearchQuery(context, flatQuery)
                                         ExternalRouters.searchInAppStore(context, store, flatQuery)
-                                        closeOverlay()
+                                        completeSearchActionAndClose()
                                     }
                                 }
                             }
@@ -1452,7 +2297,7 @@ fun WaveUniversalSearchOverlay(
                     HapticsEngine.stage1Snap(context)
                     if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
                     Shortcuts.start(context, sc)
-                    closeOverlay()
+                    completeSearchActionAndClose()
                 }
             }
 
@@ -1482,10 +2327,12 @@ fun WaveUniversalSearchOverlay(
                                 accent = accent,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    HapticsEngine.stage1Snap(context)
+                                    if (isOpen) {
+                                        HapticsEngine.stage1Snap(context)
                                     if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
                                     openApp(context, match.item)
-                                    closeOverlay()
+                                    completeSearchActionAndClose()
+                                    }
                                 },
                                 onLongClick = {
                                     HapticsEngine.stage1Snap(context)
@@ -1512,10 +2359,12 @@ fun WaveUniversalSearchOverlay(
                         accent = accent,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            HapticsEngine.stage1Snap(context)
+                            if (isOpen) {
+                                HapticsEngine.stage1Snap(context)
                             if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
                             openApp(context, match.item)
-                            closeOverlay()
+                            completeSearchActionAndClose()
+                            }
                         },
                         onLongClick = {
                             HapticsEngine.stage1Snap(context)
@@ -1637,102 +2486,7 @@ fun WaveUniversalSearchOverlay(
 
         }
 
-        // Pull-to-Search 5-Feature Illustrated Bento Showcase + Cancel Hint Pill floating right above
-        // THE SAME Search Bar during pull, and gliding smoothly upward & dissolving on release!
-        val basePullLevel = if (isOpen) lastPullRevealPeak.coerceAtLeast(1f) else pullClamped01
-        val rawReveal = ((basePullLevel - 0.15f) / 0.36f).coerceIn(0f, 1f)
-        val smoothPullReveal = rawReveal * rawReveal * (3f - 2f * rawReveal)
-        val showcaseFade = (smoothPullReveal * (1f - openFraction * 1.95f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
-        val showPullShowcaseLayer = (isLivePullPreview || (isOpen && openedFromPull)) && showcaseFade > 0.008f
-        if (showPullShowcaseLayer && stageMaxHeight >= 340.dp) {
-            val effectivePullProg = if (isOpen) 1f else ((pullClamped01 - 0.15f) / 0.85f).coerceIn(0f, 1f)
-            val showcaseScale = (0.94f + 0.06f * smoothPullReveal) * (1f - 0.045f * openFraction)
-            val maxSafeUpwardShiftPx = with(density) { (stageMaxHeight - 398.dp).coerceAtLeast(0.dp).toPx() }
-            val topAnchoredTy = -with(density) { (stageMaxHeight - statusBarTopDp - 430.dp).coerceAtLeast(0.dp).toPx() }
-            val showcaseTy = if (pullSessionFromTop) {
-                topAnchoredTy - openFraction * with(density) { 26.dp.toPx() }
-            } else {
-                activeBarTranslationY.coerceAtLeast(-maxSafeUpwardShiftPx) - openFraction * with(density) { 28.dp.toPx() }
-            }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        translationY = showcaseTy
-                        alpha = showcaseFade
-                        scaleX = showcaseScale
-                        scaleY = showcaseScale
-                    }
-                    .padding(bottom = 4.dp),
-            ) {
-                if (pullSessionFromTop) {
-                    if (pullClamped01 > 0.20f || isOpen) {
-                        Box(
-                            modifier = Modifier
-                                .volnaTintedGlassSurface(
-                                    shape = RoundedCornerShape(50),
-                                    cornerRadiusDp = 20.dp,
-                                    tint = accent,
-                                    prominent = pullArmed,
-                                )
-                                .padding(horizontal = 14.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.search_pull_top_cancel_hint),
-                                color = if (pullArmed) accent else primaryText.copy(alpha = 0.82f),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    VolnaSearchPullCapabilitiesShowcase(
-                        progress = effectivePullProg,
-                        sheenPhase = if (isOpen) 1f else pullClamped01,
-                        armed = pullArmed || isOpen,
-                        fromTop = true,
-                        accent = accent,
-                        primaryText = primaryText,
-                        isDark = isDarkSearch,
-                        modifier = Modifier.fillMaxWidth(0.98f),
-                    )
-                } else {
-                    VolnaSearchPullCapabilitiesShowcase(
-                        progress = effectivePullProg,
-                        sheenPhase = if (isOpen) 1f else pullClamped01,
-                        armed = pullArmed || isOpen,
-                        fromTop = false,
-                        accent = accent,
-                        primaryText = primaryText,
-                        isDark = isDarkSearch,
-                        modifier = Modifier.fillMaxWidth(0.98f),
-                    )
-                    if (pullClamped01 > 0.20f || isOpen) {
-                        Box(
-                            modifier = Modifier
-                                .volnaTintedGlassSurface(
-                                    shape = RoundedCornerShape(50),
-                                    cornerRadiusDp = 20.dp,
-                                    tint = accent,
-                                    prominent = pullArmed || isOpen,
-                                )
-                                .padding(horizontal = 14.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.search_pull_cancel_hint),
-                                color = if (pullArmed || isOpen) accent else primaryText.copy(alpha = 0.82f),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -1771,15 +2525,22 @@ fun WaveUniversalSearchOverlay(
             val barCornerDp = if (isExpandedMultiline) 22.dp else 28.dp
             val capsuleShape = RoundedCornerShape(barCornerDp)
             val barWidthFrac = when {
-                isOpen -> if (openedFromPull) (0.96f + 0.04f * openFraction).coerceIn(0.96f, 1f) else 1f
+                isOpen -> if (openedFromPull) {
+                    (releasePullWidthFrac + (1f - releasePullWidthFrac) * openFraction).coerceIn(0.78f, 1f)
+                } else {
+                    1f
+                }
                 isClosingFromOpen -> 1f
-                else -> (0.78f + 0.18f * pullClamped01).coerceIn(0.78f, 0.96f)
+                else -> livePreviewWidthFrac
             }
             val pullBarScale = when {
-                isOpen -> if (openedFromPull) (1f + 0.018f * (1f - openFraction)) else 1f
+                isOpen -> if (openedFromPull) {
+                    releasePullScale + (1f - releasePullScale) * openFraction
+                } else {
+                    1f
+                }
                 isClosingFromOpen -> 0.985f + 0.015f * openFraction
-                pullArmed -> 1.018f + 0.020f * (rawPullProg - 1f).coerceAtLeast(0f)
-                else -> 0.89f + 0.11f * pullClamped01
+                else -> livePreviewScale
             }
             val pullCapsuleFade = run {
                 val p = ((pullClamped01 - 0.01f) / 0.34f).coerceIn(0f, 1f)
@@ -2392,6 +3153,41 @@ fun WaveUniversalSearchOverlay(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if (!isFloatingPalette) {
+            Spacer(Modifier.height(10.dp))
+            val wellHeightDp = with(density) { bottomWellHeightPx.roundToInt().coerceAtLeast(0).toDp() }
+            val wellRevealU = ((wellHeightDp - 36.dp) / 118.dp).coerceIn(0f, 1f)
+            val wellRevealEase = wellRevealU * wellRevealU * (3f - 2f * wellRevealU)
+            val imeOcclusionFrac = if (bottomWellHeightPx > 1f) {
+                (liveImeLiftPx / bottomWellHeightPx).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val showLowerWellContent = (isLivePullPreview || (isOpen && openedFromPull && imeHoldActive)) &&
+                wellRevealEase > 0.01f &&
+                imeOcclusionFrac < 0.92f
+            Box(
+                contentAlignment = Alignment.TopCenter,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(wellHeightDp)
+                    .clipToBounds(),
+            ) {
+                if (showLowerWellContent) {
+                    VolnaSearchKeyboardWellHints(
+                        showOnboardingGrid = showOnboardingWellHints,
+                        pullFromTop = if (isOpen) pullSessionFromTop else pullFromTop,
+                        armed = pullArmed || isOpen,
+                        revealProgress = wellRevealEase,
+                        imeOcclusionFraction = imeOcclusionFrac,
+                        accent = accent,
+                        primaryText = primaryText,
+                        isDark = isDarkSearch,
+                    )
                 }
             }
         }

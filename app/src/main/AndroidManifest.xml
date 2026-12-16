@@ -297,7 +297,7 @@
         <!-- Open Volna Host Theme Contract v1: read-only color & theme tokens for 3rd-party widgets/assistants (zero permissions). -->
         <provider
             android:name=".plugins.VolnaHostThemeProvider"
-            android:authorities="studio.alot.volna.launcher.theme"
+            android:authorities="${applicationId}.theme"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
