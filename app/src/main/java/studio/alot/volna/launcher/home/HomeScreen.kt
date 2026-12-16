@@ -318,8 +318,9 @@ fun HomeScreen(
         waveState.iconPackPackage.ifBlank { config.theme.iconPack }
     }
 
+    val isDarkForIconPrewarm = LocalIsDarkTheme.current
     // Background icon pre-warming across ALL 3 launcher modes so opening Universal Search or swiping pages has 0ms stall
-    LaunchedEffect(visibleApps, effectiveIconPack, waveState.perAppIconOverrides, config.home.iconSize) {
+    LaunchedEffect(visibleApps, effectiveIconPack, waveState.perAppIconOverrides, config.home.iconSize, accent, isDarkForIconPrewarm) {
         if (visibleApps.isEmpty()) return@LaunchedEffect
         val pxHome = with(density) { config.home.iconSize.dp.roundToPx() }
         val px40 = with(density) { 40.dp.roundToPx() }
@@ -330,6 +331,8 @@ fun HomeScreen(
             sizesPx = listOf(pxHome, px40, px36).distinct(),
             effectivePack = effectiveIconPack,
             overrides = waveState.perAppIconOverrides,
+            accent = accent,
+            isDark = isDarkForIconPrewarm,
         )
     }
 

@@ -10,6 +10,8 @@ import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.compose.runtime.Immutable
 import studio.alot.volna.launcher.R
+import studio.alot.volna.launcher.plugins.VolnaHostThemeProvider
+import studio.alot.volna.launcher.plugins.VolnaHostThemeTokens
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -1553,7 +1555,7 @@ object ExternalRouters {
         }
         val isRu = Locale.getDefault().language.startsWith("ru", ignoreCase = true)
         val fallbackUrl = if (isRu) buildYandexSearchUrl(q) else buildGoogleSearchUrl(q)
-        openUrlNormally(context, fallbackUrl)
+        openUrlInVolnaCustomTab(context, fallbackUrl)
     }
 
     fun openAnonSearchEngine(context: Context, engine: AnonSearchEngineSpec, query: String) {
@@ -1780,6 +1782,60 @@ object ExternalRouters {
         startSafely(context, intent)
     }
 
+    data class VolnaCustomTabColors(
+        val toolbarArgb: Int,
+        val secondaryToolbarArgb: Int,
+        val navigationBarArgb: Int,
+        val dividerArgb: Int,
+        val colorScheme: Int,
+    )
+
+    /** Maps Volna's active host theme tokens to Chromium / Firefox / Yandex Custom Tabs chrome colors. */
+    fun resolveVolnaCustomTabColors(tokens: VolnaHostThemeTokens): VolnaCustomTabColors =
+        VolnaCustomTabColors(
+            toolbarArgb = tokens.cardSolidSurfaceArgb,
+            secondaryToolbarArgb = tokens.cardSolidSurfaceArgb,
+            navigationBarArgb = tokens.cardSolidSurfaceArgb,
+            dividerArgb = tokens.borderRimArgb,
+            // androidx.browser.customtabs.CustomTabsIntent: COLOR_SCHEME_LIGHT = 1, COLOR_SCHEME_DARK = 2
+            colorScheme = if (tokens.isDarkTheme) 2 else 1,
+        )
+
+    fun applyVolnaCustomTabTheme(context: Context, intent: Intent): Intent {
+        val colors = resolveVolnaCustomTabColors(VolnaHostThemeProvider.currentTokens(context))
+        val colorBundle = Bundle().apply {
+            putInt("android.support.customtabs.extra.TOOLBAR_COLOR", colors.toolbarArgb)
+            putInt("android.support.customtabs.extra.SECONDARY_TOOLBAR_COLOR", colors.secondaryToolbarArgb)
+            putInt("androidx.browser.customtabs.extra.NAVIGATION_BAR_COLOR", colors.navigationBarArgb)
+            putInt("androidx.browser.customtabs.extra.NAVIGATION_BAR_DIVIDER_COLOR", colors.dividerArgb)
+        }
+        intent.putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME", colors.colorScheme)
+        intent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", colors.toolbarArgb)
+        intent.putExtra("android.support.customtabs.extra.SECONDARY_TOOLBAR_COLOR", colors.secondaryToolbarArgb)
+        intent.putExtra("androidx.browser.customtabs.extra.NAVIGATION_BAR_COLOR", colors.navigationBarArgb)
+        intent.putExtra("androidx.browser.customtabs.extra.NAVIGATION_BAR_DIVIDER_COLOR", colors.dividerArgb)
+        intent.putExtra("androidx.browser.customtabs.extra.COLOR_SCHEME_PARAMS", Bundle().apply {
+            putBundle("1", colorBundle)
+            putBundle("2", colorBundle)
+        })
+        return intent
+    }
+
+    /** Opens an HTTP(S) web search / fallback page inside a Volna-tinted Custom Tab matching live Dark/Light glass chrome. */
+    fun openUrlInVolnaCustomTab(context: Context, url: String) {
+        HapticsEngine.stage1Snap(context)
+        val normalizedUrl = normalizeHttpUrl(url)
+        val uri = Uri.parse(normalizedUrl)
+        val tabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+            putExtra("androidx.browser.customtabs.extra.SHARE_STATE", 1)
+            putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        applyVolnaCustomTabTheme(context, tabIntent)
+        startSafely(context, tabIntent)
+    }
+
     fun openUrlAnonymously(context: Context, url: String) {
         HapticsEngine.stage1Snap(context)
         val normalizedUrl = normalizeHttpUrl(url)
@@ -1794,6 +1850,7 @@ object ExternalRouters {
                 putExtra("open_to_browser", true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY)
             }
+            applyVolnaCustomTabTheme(context, fxIntent)
             if (runCatching { context.startActivity(fxIntent) }.isSuccess) return
         }
 
@@ -1811,6 +1868,7 @@ object ExternalRouters {
                     Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
         }
+        applyVolnaCustomTabTheme(context, ephemeralTab)
         startSafely(context, ephemeralTab)
     }
 

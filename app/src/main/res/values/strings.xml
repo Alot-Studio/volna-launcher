@@ -240,6 +240,8 @@
     <string name="gesture_opt_none">Off</string>
     <string name="icon_pack_title">Icon pack</string>
     <string name="icon_pack_system">System default</string>
+    <string name="icon_pack_volna_glass">Volna Glass</string>
+    <string name="icon_pack_volna_glass_hint">Harmonizes every 3rd-party app icon into Volna’s frosted glass &amp; accent palette</string>
     <string name="permissions_section">Services &amp; access</string>
     <string name="grant_notifications_btn">Notification &amp; media access</string>
     <string name="grant_contacts_btn">Contact name lookup (optional)</string>
@@ -449,7 +451,7 @@
     <string name="glass_labels_chip">Labels</string>
     <string name="open_url_normal">Open</string>
     <string name="apply_aurora_lockscreen_btn">Set Living Aurora on Lock Screen &amp; Multitasking</string>
-    <string name="apply_aurora_lockscreen_hint">Applies Volna’s animated circadian Aurora as system Live Wallpaper for Lock Screen &amp; Recents</string>
+    <string name="apply_aurora_lockscreen_hint">Applies Volna’s animated Aurora to Lock Screen, Recents &amp; syncs Android Material You colors across apps</string>
     <string name="smart_cat_social">Social &amp; Mail</string>
     <string name="smart_cat_finance">Finance &amp; Pay</string>
     <string name="smart_cat_maps">Maps &amp; Travel</string>

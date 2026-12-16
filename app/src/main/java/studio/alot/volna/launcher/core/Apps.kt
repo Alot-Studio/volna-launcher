@@ -22,9 +22,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import studio.alot.volna.launcher.theme.LocalIsDarkTheme
+import studio.alot.volna.launcher.theme.VOLNA_GLASS_ICON_PACK_ID
+import studio.alot.volna.launcher.theme.VOLNA_SYSTEM_ICON_OVERRIDE_ID
+import studio.alot.volna.launcher.theme.VolnaGlassIconSynthesizer
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -122,9 +129,36 @@ private fun buildIconCacheKey(
     effectivePack: String,
     overrideSpec: IconOverrideSpec?,
     dayOfMonth: Int,
+    accentArgb: Int,
+    isDark: Boolean,
 ): String {
     val overrideKey = overrideSpec?.let { "${it.packPackage}:${it.drawableName}" }.orEmpty()
-    return "${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth"
+    val usesVolnaGlass = overrideSpec?.packPackage == VOLNA_GLASS_ICON_PACK_ID ||
+        (overrideSpec == null && effectivePack == VOLNA_GLASS_ICON_PACK_ID)
+    val glassThemeSalt = if (usesVolnaGlass) {
+        ":g_${accentArgb.toUInt().toString(16)}_${if (isDark) 1 else 0}"
+    } else {
+        ""
+    }
+    return "${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+}
+
+private fun synthesizeBadgedVolnaGlassIcon(
+    context: Context,
+    app: AppEntry,
+    sizePx: Int,
+    accent: Color,
+    isDark: Boolean,
+): Bitmap {
+    val glass = VolnaGlassIconSynthesizer.synthesizeIcon(
+        drawable = app.info.getIcon(0),
+        sizePx = sizePx,
+        accent = accent,
+        isDark = isDark,
+    )
+    return context.packageManager
+        .getUserBadgedIcon(BitmapDrawable(context.resources, glass), app.user)
+        .toBitmap(sizePx, sizePx)
 }
 
 private fun renderAndCacheAppIcon(
@@ -136,35 +170,52 @@ private fun renderAndCacheAppIcon(
     overrideSpec: IconOverrideSpec?,
     dayOfMonth: Int,
     cacheKey: String,
+    accent: Color,
+    isDark: Boolean,
 ): ImageBitmap {
     IconCache[cacheKey]?.let { return it }
-    val bitmap = if (overrideSpec != null) {
-        IconPackManager.readOrBuildDiskCached(context, cacheKey) {
-            val raw = IconPackManager.loadOverrideBitmap(context, overrideSpec, sizePx)
-            if (raw != null) {
-                context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, raw), app.user)
-                    .toBitmap(sizePx, sizePx)
-            } else {
-                defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+    val bitmap = when {
+        overrideSpec?.packPackage == VOLNA_SYSTEM_ICON_OVERRIDE_ID -> {
+            defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+        }
+        overrideSpec?.packPackage == VOLNA_GLASS_ICON_PACK_ID -> {
+            IconPackManager.readOrBuildDiskCached(context, cacheKey) {
+                synthesizeBadgedVolnaGlassIcon(context, app, sizePx, accent, isDark)
             }
         }
-    } else if (effectivePack.isNotBlank()) {
-        IconPackManager.readOrBuildDiskCached(context, cacheKey) {
-            val themed = IconPackManager.loadPack(context, effectivePack)?.resolveIconBitmap(
-                app = app,
-                baseBitmapProvider = { app.info.getIcon(0).toBitmap(sizePx, sizePx) },
-                sizePx = sizePx,
-                dayOfMonth = dayOfMonth,
-            )
-            if (themed != null) {
-                context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, themed), app.user)
-                    .toBitmap(sizePx, sizePx)
-            } else {
-                defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+        overrideSpec != null -> {
+            IconPackManager.readOrBuildDiskCached(context, cacheKey) {
+                val raw = IconPackManager.loadOverrideBitmap(context, overrideSpec, sizePx)
+                if (raw != null) {
+                    context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, raw), app.user)
+                        .toBitmap(sizePx, sizePx)
+                } else {
+                    defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+                }
             }
         }
-    } else {
-        defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+        effectivePack == VOLNA_GLASS_ICON_PACK_ID -> {
+            IconPackManager.readOrBuildDiskCached(context, cacheKey) {
+                synthesizeBadgedVolnaGlassIcon(context, app, sizePx, accent, isDark)
+            }
+        }
+        effectivePack.isNotBlank() -> {
+            IconPackManager.readOrBuildDiskCached(context, cacheKey) {
+                val themed = IconPackManager.loadPack(context, effectivePack)?.resolveIconBitmap(
+                    app = app,
+                    baseBitmapProvider = { app.info.getIcon(0).toBitmap(sizePx, sizePx) },
+                    sizePx = sizePx,
+                    dayOfMonth = dayOfMonth,
+                )
+                if (themed != null) {
+                    context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, themed), app.user)
+                        .toBitmap(sizePx, sizePx)
+                } else {
+                    defaultSystemIconBitmap(context, app, sizePx, fullBleed)
+                }
+            }
+        }
+        else -> defaultSystemIconBitmap(context, app, sizePx, fullBleed)
     }
     return bitmap.asImageBitmap().also { IconCache[cacheKey] = it }
 }
@@ -179,15 +230,18 @@ suspend fun prewarmAppIconsInBackground(
     sizesPx: List<Int>,
     effectivePack: String,
     overrides: Map<String, IconOverrideSpec>,
+    accent: Color = Color(0xFF5C9DFF),
+    isDark: Boolean = true,
 ) = withContext(Dispatchers.Default) {
     val day = LocalDate.now().dayOfMonth
+    val accentArgb = accent.toArgb()
     for (sizePx in sizesPx.distinct()) {
         if (sizePx <= 0) continue
         for (app in apps) {
             val ov = overrides[app.packageName]
-            val key = buildIconCacheKey(app, sizePx, false, effectivePack, ov, day)
+            val key = buildIconCacheKey(app, sizePx, false, effectivePack, ov, day, accentArgb, isDark)
             if (IconCache[key] == null) {
-                runCatching { renderAndCacheAppIcon(context, app, sizePx, false, effectivePack, ov, day, key) }
+                runCatching { renderAndCacheAppIcon(context, app, sizePx, false, effectivePack, ov, day, key, accent, isDark) }
             }
         }
     }
@@ -200,16 +254,19 @@ fun rememberAppIcon(app: AppEntry, sizePx: Int, fullBleed: Boolean = false): Ima
     val configIconPack = LocalIconPack.current
     val effectivePack = waveState.iconPackPackage.ifBlank { configIconPack }
     val overrideSpec = waveState.perAppIconOverrides[app.packageName]
+    val liveAccent = MaterialTheme.colorScheme.primary
+    val liveIsDark = LocalIsDarkTheme.current
+    val liveAccentArgb = liveAccent.toArgb()
     val dayOfMonth = remember { LocalDate.now().dayOfMonth }
-    val cacheKey = remember(app.key, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth) {
-        buildIconCacheKey(app, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth)
+    val cacheKey = remember(app.key, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth, liveAccentArgb, liveIsDark) {
+        buildIconCacheKey(app, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth, liveAccentArgb, liveIsDark)
     }
 
     var icon by remember(cacheKey) { mutableStateOf(IconCache[cacheKey]) }
     if (icon == null) {
         LaunchedEffect(cacheKey) {
             icon = withContext(Dispatchers.Default) {
-                renderAndCacheAppIcon(context, app, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth, cacheKey)
+                renderAndCacheAppIcon(context, app, sizePx, fullBleed, effectivePack, overrideSpec, dayOfMonth, cacheKey, liveAccent, liveIsDark)
             }
         }
     }

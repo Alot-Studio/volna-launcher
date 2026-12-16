@@ -135,9 +135,15 @@
         <intent>
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent>
-        <!-- Open Volna Plugin Contract v1 ContentProviders (zero QUERY_ALL_PACKAGES needed) -->
+        <!-- Open Volna Plugin Contract v1 & Host Theme Sync v1 subscribers (zero QUERY_ALL_PACKAGES needed) -->
         <intent>
             <action android:name="studio.alot.volna.launcher.action.PLUGIN_V1" />
+        </intent>
+        <intent>
+            <action android:name="studio.alot.volna.launcher.action.THEME_CHANGED" />
+        </intent>
+        <intent>
+            <action android:name="studio.alot.volna.launcher.action.HOST_THEME_V1" />
         </intent>
         <intent>
             <action android:name="io.wave.launcher.action.PLUGIN_V1" />

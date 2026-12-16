@@ -231,6 +231,8 @@
     <string name="gesture_opt_none">Выкл</string>
     <string name="icon_pack_title">Пакет иконок</string>
     <string name="icon_pack_system">Системные</string>
+    <string name="icon_pack_volna_glass">Стекло Волны</string>
+    <string name="icon_pack_volna_glass_hint">Адаптирует любые сторонние иконки под матовое стекло и выбранный акцент Волны</string>
     <string name="permissions_section">Сервисы и доступы</string>
     <string name="grant_notifications_btn">Доступ к уведомлениям и медиа</string>
     <string name="grant_contacts_btn">Определение имени контакта (опц.)</string>
@@ -452,7 +454,7 @@
     <string name="glass_labels_chip">Подписи</string>
     <string name="open_url_normal">Открыть</string>
     <string name="apply_aurora_lockscreen_btn">Установить Аврору на экран блокировки и многозадачность</string>
-    <string name="apply_aurora_lockscreen_hint">Включает системные живые обои Авроры для экрана блокировки и фона недавних приложений</string>
+    <string name="apply_aurora_lockscreen_hint">Включает живые обои Авроры для экрана блокировки, недавних и синхронизации палитры Material You со всеми приложениями</string>
     <string name="smart_cat_social">Общение</string>
     <string name="smart_cat_finance">Финансы</string>
     <string name="smart_cat_maps">Карты и путь</string>

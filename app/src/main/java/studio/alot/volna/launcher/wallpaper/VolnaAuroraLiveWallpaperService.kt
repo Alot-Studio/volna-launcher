@@ -1,5 +1,6 @@
 package studio.alot.volna.launcher.wallpaper
 
+import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
@@ -13,7 +14,12 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.UserManager
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.luminance
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.SurfaceHolder
@@ -30,7 +36,9 @@ import studio.alot.volna.launcher.core.PhoneSettings
 import studio.alot.volna.launcher.core.ThemeConfig
 import studio.alot.volna.launcher.theme.GEMINI_LIVING_HORIZON_AGSL
 import studio.alot.volna.launcher.theme.GeminiLivingHorizon
+import studio.alot.volna.launcher.theme.resolveAdaptiveAccent
 import java.time.LocalTime
+import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -65,12 +73,31 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
         private var lastConfigCheckMs = 0L
         private var cachedBatteryPct = 85
         private var cachedIsCharging = false
-        private var cachedThemeConfig = ThemeConfig(mode = "auto", background = "aurora")
+        private var cachedThemeConfig = ThemeConfig(mode = "auto", background = "aurora", accent = "wallpaper")
+        private var lastMonetTriplet: MonetSeedTriplet? = null
+        private var lastColorsNotifyElapsedMs = 0L
+        private var notifyColorsPending = false
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val deferredNotifyColorsRunnable = Runnable {
+            notifyColorsPending = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                lastColorsNotifyElapsedMs = SystemClock.elapsedRealtime()
+                runCatching { notifyColorsChanged() }
+            }
+        }
+
+        override fun onCreate(surfaceHolder: SurfaceHolder?) {
+            super.onCreate(surfaceHolder)
+            if (!isPreview) {
+                activeEngines.add(this)
+            }
+        }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
             surfaceReady = true
             if (!isPreview) {
+                activeEngines.add(this)
                 writeDevicePreferredFlag(applicationContext, true)
             }
             refreshThemeConfigIfNeeded(force = true)
@@ -122,8 +149,65 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
         }
 
         override fun onDestroy() {
+            activeEngines.remove(this)
+            mainHandler.removeCallbacks(deferredNotifyColorsRunnable)
+            notifyColorsPending = false
             stopFrameLoop()
             super.onDestroy()
+        }
+
+        /**
+         * Exports Volna's active Accent & Circadian Aurora / Fixed Designer palette directly into Android's
+         * Material You (`Monet`) engine (`system_accent1..3`, `system_neutral1..2`) so Telegram, SystemUI,
+         * browsers, and all Dynamic Color apps re-tint harmoniously with Volna Launcher!
+         */
+        @RequiresApi(Build.VERSION_CODES.O_MR1)
+        override fun onComputeColors(): WallpaperColors? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+            refreshThemeConfigIfNeeded(force = true)
+            val sysDark = GeminiLivingHorizon.resolveLiveSystemDark(applicationContext)
+            val triplet = computeMonetSeedTriplet(cachedThemeConfig, LocalTime.now(), sysDark)
+            lastMonetTriplet = triplet
+            val primary = android.graphics.Color.valueOf(triplet.primaryArgb)
+            val secondary = android.graphics.Color.valueOf(triplet.secondaryArgb)
+            val tertiary = android.graphics.Color.valueOf(triplet.tertiaryArgb)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                var hints = 0
+                if (triplet.supportsDarkText) hints = hints or WallpaperColors.HINT_SUPPORTS_DARK_TEXT
+                if (triplet.isDark) hints = hints or WallpaperColors.HINT_SUPPORTS_DARK_THEME
+                WallpaperColors(primary, secondary, tertiary, hints)
+            } else {
+                WallpaperColors(primary, secondary, tertiary)
+            }
+        }
+
+        /**
+         * Coalesces `notifyColorsChanged()` around AOSP's internal 1000ms silent drop gate in `WallpaperService.Engine`,
+         * guaranteeing that rapid accent swatch taps in Volna Settings always propagate the final color to Android Monet.
+         */
+        private fun scheduleMonetColorsInvalidation() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1 || isPreview) return
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val sinceLast = nowElapsed - lastColorsNotifyElapsedMs
+            if (sinceLast >= 1_050L && !notifyColorsPending) {
+                lastColorsNotifyElapsedMs = nowElapsed
+                runCatching { notifyColorsChanged() }
+            } else if (!notifyColorsPending) {
+                notifyColorsPending = true
+                val waitMs = (1_050L - sinceLast).coerceIn(80L, 1_050L)
+                mainHandler.postDelayed(deferredNotifyColorsRunnable, waitMs)
+            }
+        }
+
+        internal fun onHostThemeChangedFromLauncher() {
+            mainHandler.post {
+                refreshThemeConfigIfNeeded(force = true)
+                if (surfaceReady && (engineVisible || isFixedColorMode())) {
+                    drawAuroraFrame(System.nanoTime())
+                }
+                syncLoopState()
+                scheduleMonetColorsInvalidation()
+            }
         }
 
         private fun isFixedColorMode(): Boolean =
@@ -175,7 +259,17 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
                 val themeObj = effective["theme"]?.jsonObject
                 val mode = (themeObj?.get("mode") as? JsonPrimitive)?.content ?: "auto"
                 val bg = (themeObj?.get("background") as? JsonPrimitive)?.content ?: "aurora"
-                cachedThemeConfig = ThemeConfig(mode = mode, background = bg)
+                val accent = (themeObj?.get("accent") as? JsonPrimitive)?.content ?: "wallpaper"
+                val nextCfg = ThemeConfig(mode = mode, background = bg, accent = accent)
+                cachedThemeConfig = nextCfg
+                val sysDark = GeminiLivingHorizon.resolveLiveSystemDark(applicationContext)
+                val nextTriplet = computeMonetSeedTriplet(nextCfg, LocalTime.now(), sysDark)
+                if (lastMonetTriplet != null && nextTriplet != lastMonetTriplet) {
+                    lastMonetTriplet = nextTriplet
+                    scheduleMonetColorsInvalidation()
+                } else if (lastMonetTriplet == null) {
+                    lastMonetTriplet = nextTriplet
+                }
             }
         }
 
@@ -362,9 +456,91 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
         }
     }
 
+    data class MonetSeedTriplet(
+        val primaryArgb: Int,
+        val secondaryArgb: Int,
+        val tertiaryArgb: Int,
+        val isDark: Boolean,
+        val supportsDarkText: Boolean,
+    )
+
     companion object {
         private const val DEVICE_PREFS_NAME = "volna_system_wallpaper_prefs"
         private const val KEY_PREFERRED = "volna_system_wallpaper_preferred"
+        private val activeEngines = CopyOnWriteArraySet<AuroraEngine>()
+
+        private fun parseHexColorOrNull(raw: String): Color? {
+            val clean = raw.trim()
+            if (!clean.startsWith("#") || clean.length != 7) return null
+            return runCatching { Color(0xFF000000 or clean.removePrefix("#").toLong(16)) }.getOrNull()
+        }
+
+        /**
+         * Pure, deterministic Monet seed calculator for Android 8.1–16 `WallpaperColors`:
+         * - When the user selects an explicit custom accent in Volna Settings (`#RRGGBB`), that accent drives
+         *   `primaryArgb` directly (adapting pure achromatic `#FFFFFF`/`#000000` swatches so Monet stays legible).
+         * - When `accent == "wallpaper"` ("Под цвет фона"), uses Volna's Circadian Aurora chapter accent or Fixed
+         *   Designer Studio accent, keeping Volna and every Material You app on the device in lockstep!
+         */
+        fun computeMonetSeedTriplet(
+            theme: ThemeConfig,
+            time: LocalTime,
+            systemDark: Boolean,
+        ): MonetSeedTriplet {
+            val effectiveTheme = if (theme.background == "wallpaper") {
+                theme.copy(background = "aurora")
+            } else {
+                theme
+            }
+            val isDark = GeminiLivingHorizon.resolveEffectiveDarkMode(effectiveTheme, systemDark, time)
+            val explicitUserAccent = if (theme.accent.equals("wallpaper", ignoreCase = true)) {
+                null
+            } else {
+                parseHexColorOrNull(theme.accent)?.let { raw ->
+                    // Pure white/black swatches have 0 chroma; resolveAdaptiveAccent gives architectural slate/pearl
+                    val r = raw.red
+                    val g = raw.green
+                    val b = raw.blue
+                    val chroma = maxOf(r, g, b) - minOf(r, g, b)
+                    if (chroma < 0.06f) resolveAdaptiveAccent(raw, isDarkSurface = isDark) else raw
+                }
+            }
+
+            val fixedBgColor = parseHexColorOrNull(effectiveTheme.background)
+            if (fixedBgColor != null) {
+                val stops = GeminiLivingHorizon.computeFixedDesignerStops(fixedBgColor)
+                val recommended = parseHexColorOrNull(
+                    GeminiLivingHorizon.recommendedAccentForFixedHex(effectiveTheme.background),
+                ) ?: stops.sheen
+                val primary = explicitUserAccent ?: recommended
+                val supportsDarkText = !stops.isPureOled && fixedBgColor.luminance() > 0.52f
+                return MonetSeedTriplet(
+                    primaryArgb = primary.toArgb(),
+                    secondaryArgb = stops.sheen.toArgb(),
+                    tertiaryArgb = stops.zenith.toArgb(),
+                    isDark = !supportsDarkText,
+                    supportsDarkText = supportsDarkText,
+                )
+            }
+
+            val palette = GeminiLivingHorizon.samplePalette(time, isDark)
+            val autoAuroraAccent = parseHexColorOrNull(palette.accentHex) ?: palette.primary
+            val primary = explicitUserAccent ?: autoAuroraAccent
+            return MonetSeedTriplet(
+                primaryArgb = primary.toArgb(),
+                secondaryArgb = palette.primary.toArgb(),
+                tertiaryArgb = palette.secondary.toArgb(),
+                isDark = isDark,
+                supportsDarkText = !isDark,
+            )
+        }
+
+        /** Immediately notifies any running system Live Wallpaper engine that Volna's theme/accent changed. */
+        fun notifyThemeChanged() {
+            activeEngines.forEach { engine ->
+                runCatching { engine.onHostThemeChangedFromLauncher() }
+            }
+        }
 
         fun isCredentialStorageUnlocked(context: Context): Boolean = runCatching {
             context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true

@@ -239,6 +239,8 @@
     <string name="gesture_opt_none">Aucun</string>
     <string name="icon_pack_title">Pack d’icônes</string>
     <string name="icon_pack_system">Icônes système</string>
+    <string name="icon_pack_volna_glass">Verre Volna</string>
+    <string name="icon_pack_volna_glass_hint">Harmonise toutes les icônes tierces avec le verre dépoli et l’accent de Volna</string>
     <string name="permissions_section">Services et accès</string>
     <string name="grant_notifications_btn">Accès aux notifications et médias</string>
     <string name="grant_contacts_btn">Noms des contacts (optionnel)</string>
@@ -448,7 +450,7 @@
     <string name="glass_labels_chip">Titres</string>
     <string name="open_url_normal">Ouvrir</string>
     <string name="apply_aurora_lockscreen_btn">Appliquer l’Aurore sur l’écran verrouillé et le multitâche</string>
-    <string name="apply_aurora_lockscreen_hint">Active le fond d’écran animé Aurore pour l’écran de verrouillage et les applications récentes</string>
+    <string name="apply_aurora_lockscreen_hint">Active l’Aurore sur l’écran verrouillé, le multitâche et synchronise la palette Material You avec les autres applications</string>
     <string name="smart_cat_social">Messages &amp; Mail</string>
     <string name="smart_cat_finance">Finances</string>
     <string name="smart_cat_maps">Cartes &amp; Trajets</string>

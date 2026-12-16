@@ -22,7 +22,7 @@
 
 <p align="center">
   <a href="https://play.google.com/store/apps/details?id=studio.alot.volna.launcher"><img src="https://img.shields.io/badge/Google_Play-Install-34A853?style=flat-square&logo=google-play&logoColor=white" alt="Google Play"></a>
-  <a href="https://github.com/Alot-Studio/volna-launcher/releases"><img src="https://img.shields.io/github/v/release/Alot-Studio/volna-launcher?include_prereleases&label=Release&color=0EA5E9&style=flat-square" alt="Releases"></a>
+  <a href="https://github.com/Alot-Studio/volna-launcher/releases"><img src="https://img.shields.io/github/v/release/Alot-Studio/volna-launcher?label=Release&color=0EA5E9&style=flat-square" alt="Releases"></a>
   <a href="https://github.com/Alot-Studio/volna-launcher/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alot-Studio/volna-launcher/check.yml?branch=main&label=CI%20Check&color=10B981&style=flat-square" alt="CI Gate"></a>
   <img src="https://img.shields.io/badge/Android-8.0%E2%80%9316%2B%20(API%2026%E2%80%9337)-3B82F6?style=flat-square" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/UI-120Hz%20Compose%20%2B%20AGSL-7C3AED?style=flat-square" alt="120Hz Compose + AGSL">
@@ -175,3 +175,10 @@ cd volna-launcher
 - Gratefully acknowledges [`MedTahiri/ai-launcher-android`](https://github.com/MedTahiri/ai-launcher-android) (MIT) and [`k2-fsa/sherpa-onnx`](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0).
 - Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE)). Product names (**Volna Launcher**, **Волна Лаунчер**, **Alot Studio**) and brand assets are protected under Section 6 of the Apache License 2.0.
 - Privacy Policy (Google Play / APK): **[`PRIVACY.md`](PRIVACY.md)** — zero data collection, 100% on-device processing.
+
+## System-Wide Visual Harmony & Open Theme Protocol (`VolnaHostThemeContract v1`)
+
+- **Material You (`Monet`) System Orchestration:** Volna's Living Aurora Live Wallpaper exports your active Volna accent and circadian palette via `WallpaperColors`, automatically harmonizing Dynamic Color apps across Android 12–16.
+- **Built-in `✦ Volna Glass` Adaptive Icon Engine & Themed Custom Tabs:** Harmonizes unthemed 3rd-party app icons (even apps lacking an Android 13 `<monochrome>` layer) into frosted glass + accent duotone, and tints Custom Tabs browser chrome.
+- **Open Host Theme SDK for Companion Apps & Widgets:** Full `ContentProvider` + `Broadcast` specification and zero-dependency Kotlin snippet in **[`docs/VOLNA_THEME_PROTOCOL.md`](docs/VOLNA_THEME_PROTOCOL.md)**.
+

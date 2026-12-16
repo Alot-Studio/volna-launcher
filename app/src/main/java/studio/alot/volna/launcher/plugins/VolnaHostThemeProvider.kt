@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.toArgb
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService
 import java.io.File
 
 /**
@@ -310,6 +311,7 @@ class VolnaHostThemeProvider : ContentProvider() {
                 appCtx.contentResolver.notifyChange(CONTENT_URI, null)
             }
             dispatchThemeBroadcasts(appCtx, base)
+            VolnaAuroraLiveWallpaperService.notifyThemeChanged()
         }
 
         private fun dispatchThemeBroadcasts(context: Context, tokens: VolnaHostThemeTokens) {
@@ -318,6 +320,7 @@ class VolnaHostThemeProvider : ContentProvider() {
                 context.sendBroadcast(Intent(ACTION_THEME_CHANGED).putExtras(extras))
             }
             runCatching {
+                val pm = context.packageManager
                 val targetPackages = LinkedHashSet<String>()
                 AppWidgetManager.getInstance(context).installedProviders.forEach { info ->
                     val pkg = info.provider.packageName
@@ -325,6 +328,17 @@ class VolnaHostThemeProvider : ContentProvider() {
                 }
                 VolnaPluginHost.discoveredPlugins.value.forEach { plugin ->
                     if (plugin.packageName != context.packageName) targetPackages.add(plugin.packageName)
+                }
+                // Also discover any standalone companion/3rd-party app subscribing to Volna's Open Host Theme Contract!
+                listOf(ACTION_THEME_CHANGED, ACTION_HOST_THEME_V1).forEach { action ->
+                    runCatching { pm.queryBroadcastReceivers(Intent(action), 0) }
+                        .getOrDefault(emptyList())
+                        .forEach { ri ->
+                            val pkg = ri.activityInfo?.packageName
+                            if (!pkg.isNullOrBlank() && pkg != context.packageName) {
+                                targetPackages.add(pkg)
+                            }
+                        }
                 }
                 targetPackages.forEach { pkg ->
                     context.sendBroadcast(Intent(ACTION_THEME_CHANGED).setPackage(pkg).putExtras(extras))

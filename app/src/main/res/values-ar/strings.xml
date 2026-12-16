@@ -247,6 +247,8 @@
     <string name="gesture_opt_none">إيقاف</string>
     <string name="icon_pack_title">حزمة الأيقونات</string>
     <string name="icon_pack_system">الافتراضي للنظام</string>
+    <string name="icon_pack_volna_glass">زجاج فولنا</string>
+    <string name="icon_pack_volna_glass_hint">يُوحّد جميع أيقونات التطبيقات الخارجية مع الزجاج المصنفر ولون فولنا المميز</string>
     <string name="permissions_section">الخدمات والأذونات</string>
     <string name="grant_notifications_btn">الوصول للإشعارات والوسائط</string>
     <string name="grant_contacts_btn">أسماء جهات الاتصال (اختياري)</string>
@@ -456,7 +458,7 @@
     <string name="glass_labels_chip">الأسماء</string>
     <string name="open_url_normal">فتح</string>
     <string name="apply_aurora_lockscreen_btn">تعيين الشفق الحي لشاشة القفل وتعدد المهام</string>
-    <string name="apply_aurora_lockscreen_hint">يُفعّل خلفية الشفق المتحركة لشاشة القفل وخلفية التطبيقات الأخيرة</string>
+    <string name="apply_aurora_lockscreen_hint">يُفعّل خلفية الشفق لشاشة القفل والتطبيقات الأخيرة ويُزامن ألوان Material You مع تطبيقات النظام</string>
     <string name="smart_cat_social">التواصل والبريد</string>
     <string name="smart_cat_finance">المالية والبنوك</string>
     <string name="smart_cat_maps">الخرائط والتنقل</string>

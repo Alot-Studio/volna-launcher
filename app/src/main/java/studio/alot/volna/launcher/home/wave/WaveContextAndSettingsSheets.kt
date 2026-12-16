@@ -148,6 +148,8 @@ import studio.alot.volna.launcher.theme.GeminiAtmospherePreviewCanvas
 import studio.alot.volna.launcher.theme.GeminiLivingHorizon
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
+import studio.alot.volna.launcher.theme.VOLNA_GLASS_ICON_PACK_ID
+import studio.alot.volna.launcher.theme.VOLNA_SYSTEM_ICON_OVERRIDE_ID
 import java.time.LocalTime
 import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
 import studio.alot.volna.launcher.theme.ObsidianSurface
@@ -1235,7 +1237,8 @@ private fun PerAppIconPickerDialog(
     val context = LocalContext.current
     val packs = remember { IconPack.installed(context) }
     var chosenPack by remember {
-        mutableStateOf(waveState.iconPackPackage.ifBlank { packs.firstOrNull()?.second.orEmpty() })
+        val initialExternal = waveState.iconPackPackage.takeIf { pkg -> pkg.isNotBlank() && packs.any { it.second == pkg } }
+        mutableStateOf(initialExternal ?: packs.firstOrNull()?.second.orEmpty())
     }
     var filter by remember { mutableStateOf("") }
 
@@ -1280,8 +1283,49 @@ private fun PerAppIconPickerDialog(
             )
         }
 
+        val currentOverridePkg = waveState.perAppIconOverrides[app.packageName]?.packPackage
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            VolnaGlassChip(
+                text = "✦ " + stringResource(R.string.icon_pack_volna_glass),
+                selected = currentOverridePkg == VOLNA_GLASS_ICON_PACK_ID,
+                accent = accent,
+                onClick = {
+                    HapticsEngine.stage1Snap(context)
+                    WaveStateRepository.update(context) {
+                        it.copy(
+                            perAppIconOverrides = it.perAppIconOverrides +
+                                (app.packageName to IconOverrideSpec(VOLNA_GLASS_ICON_PACK_ID, "auto")),
+                        )
+                    }
+                    IconCache.clear()
+                    IconPackManager.clearCache(context)
+                    onPicked()
+                },
+            )
+            VolnaGlassChip(
+                text = stringResource(R.string.icon_pack_system),
+                selected = currentOverridePkg == VOLNA_SYSTEM_ICON_OVERRIDE_ID,
+                accent = accent,
+                onClick = {
+                    HapticsEngine.stage1Snap(context)
+                    WaveStateRepository.update(context) {
+                        it.copy(
+                            perAppIconOverrides = it.perAppIconOverrides +
+                                (app.packageName to IconOverrideSpec(VOLNA_SYSTEM_ICON_OVERRIDE_ID, "raw")),
+                        )
+                    }
+                    IconCache.clear()
+                    IconPackManager.clearCache(context)
+                    onPicked()
+                },
+            )
+        }
+
         if (packs.isEmpty()) {
-            Text(stringResource(R.string.icon_pack_system), color = MutedFrostText, fontSize = 13.5.sp)
+            Text(stringResource(R.string.icon_pack_volna_glass_hint), color = MutedFrostText, fontSize = 12.5.sp)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 packs.forEach { (label, pkg) ->
@@ -2307,15 +2351,30 @@ fun WaveSettingsSheet(
                                 SettingsGroupCard(accent = accent) {
                                     SectionHeader(stringResource(R.string.icon_pack_title), primaryText)
                                     val activePack = waveState.iconPackPackage.ifBlank { draft.theme.iconPack }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         VolnaGlassChip(
                                             text = stringResource(R.string.icon_pack_system),
                                             selected = activePack.isEmpty(),
                                             accent = accent,
                                             onClick = {
+                                                HapticsEngine.stage1Snap(context)
                                                 WaveStateRepository.update(context) { it.copy(iconPackPackage = "") }
                                                 IconCache.clear()
                                                 applyDraftLive(draft.copy(theme = draft.theme.copy(iconPack = "")))
+                                            },
+                                        )
+                                        VolnaGlassChip(
+                                            text = "✦ " + stringResource(R.string.icon_pack_volna_glass),
+                                            selected = activePack == VOLNA_GLASS_ICON_PACK_ID,
+                                            accent = accent,
+                                            onClick = {
+                                                HapticsEngine.stage1Snap(context)
+                                                WaveStateRepository.update(context) { it.copy(iconPackPackage = VOLNA_GLASS_ICON_PACK_ID) }
+                                                IconCache.clear()
+                                                applyDraftLive(draft.copy(theme = draft.theme.copy(iconPack = VOLNA_GLASS_ICON_PACK_ID)))
                                             },
                                         )
                                         installedPacks.forEach { (label, pkg) ->
@@ -2330,6 +2389,13 @@ fun WaveSettingsSheet(
                                                 },
                                             )
                                         }
+                                    }
+                                    if (activePack == VOLNA_GLASS_ICON_PACK_ID) {
+                                        Text(
+                                            text = stringResource(R.string.icon_pack_volna_glass_hint),
+                                            color = MutedFrostText,
+                                            fontSize = 11.5.sp,
+                                        )
                                     }
                                 }
 
