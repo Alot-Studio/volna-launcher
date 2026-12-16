@@ -114,6 +114,7 @@ import studio.alot.volna.launcher.core.Shortcuts
 import studio.alot.volna.launcher.core.WaveStateRepository
 import studio.alot.volna.launcher.core.openApp
 import studio.alot.volna.launcher.core.rememberAppIcon
+import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.VolnaCloseCrossGlyph
 import androidx.compose.material3.LocalTextStyle
@@ -131,6 +132,49 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+@Composable
+private fun VolnaFrostedCountBadge(
+    count: Int,
+    expanded: Boolean,
+    accent: Color,
+    primaryText: Color,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val pillShape = RoundedCornerShape(50)
+    val glassBase = if (isDark) {
+        Color(0xFF0E131D).copy(alpha = if (expanded) 0.52f else 0.38f)
+    } else {
+        Color.White.copy(alpha = if (expanded) 0.80f else 0.68f)
+    }
+    val accentWash = if (isDark) {
+        accent.copy(alpha = if (expanded) 0.34f else 0.22f)
+    } else {
+        accent.copy(alpha = if (expanded) 0.20f else 0.12f)
+    }
+    val borderAlpha = if (expanded) 0.66f else 0.38f
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 28.dp, minHeight = 24.dp)
+            .clip(pillShape)
+            .background(glassBase)
+            .background(accentWash)
+            .border(width = 0.8.dp, color = accent.copy(alpha = borderAlpha), shape = pillShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = count.toString(),
+            color = if (expanded) accent else primaryText,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
 
 private val DesaturatedMindfulFilter: ColorFilter by lazy {
     ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.28f) })
@@ -448,7 +492,7 @@ fun WaveFavoriteAppRow(
                     }
                 }
 
-                if (hasNotificationDot || notifications.isNotEmpty()) {
+                if (hasNotificationDot && notifications.isEmpty()) {
                     val ribbonDp = ((effectiveIconDp + 8) * 0.37f).coerceIn(19f, 23f).dp
                     NotificationDot(
                         modifier = Modifier
@@ -512,27 +556,17 @@ fun WaveFavoriteAppRow(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 34.dp, minHeight = 30.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(
-                                if (expandedNotifs) accent.copy(alpha = 0.34f)
-                                else accent.copy(alpha = 0.22f),
-                            )
-                            .border(
-                                width = 0.75.dp,
-                                color = accent.copy(alpha = if (expandedNotifs) 0.65f else 0.36f),
-                                shape = RoundedCornerShape(50),
-                            )
                             .clickable {
                                 HapticsEngine.stage1Snap(context)
                                 expandedNotifs = !expandedNotifs
                             }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
                             .testTag("notif-count-${app.packageName}"),
                     ) {
-                        Text(
-                            text = notifications.size.toString(),
-                            color = primaryText,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
+                        VolnaFrostedCountBadge(
+                            count = notifications.size,
+                            expanded = expandedNotifs,
+                            accent = accent,
+                            primaryText = primaryText,
                         )
                     }
                 } else if (popupBinding != null) {
@@ -1216,14 +1250,12 @@ fun WaveInlineFolderRow(
             Spacer(Modifier.width(8.dp))
 
             if (totalNotifs > 0) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(accent.copy(alpha = 0.24f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(totalNotifs.toString(), color = primaryText, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
+                VolnaFrostedCountBadge(
+                    count = totalNotifs,
+                    expanded = expanded,
+                    accent = accent,
+                    primaryText = primaryText,
+                )
                 Spacer(Modifier.width(6.dp))
             }
             ChevronRightGlyph(size = 13.dp, color = MutedFrostText)
