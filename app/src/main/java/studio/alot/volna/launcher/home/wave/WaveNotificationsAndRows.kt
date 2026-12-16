@@ -75,6 +75,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -188,9 +189,9 @@ fun WaveFavoriteAppRow(
         if (notifications.isEmpty()) expandedNotifs = false
     }
 
-    val swipeOffset = remember { Animatable(0f) }
-    val rightCommitPx = with(density) { 68.dp.toPx() }
-    val leftSnoozeCommitPx = with(density) { 72.dp.toPx() }
+    val swipeOffset = remember(app.key) { Animatable(0f) }
+    val rightCommitPx = with(density) { 58.dp.toPx() }
+    val leftSnoozeCommitPx = with(density) { 62.dp.toPx() }
     var swipeTensionFired by remember { mutableStateOf(false) }
     var swipeCommitFired by remember { mutableStateOf(false) }
 
@@ -234,7 +235,9 @@ fun WaveFavoriteAppRow(
     val canSwipeLeft = notifications.isNotEmpty()
     val canSwipeHorizontally = canSwipeRight || canSwipeLeft
 
-    fun executeRightSwipe() {
+    val liveCanSwipeRight by rememberUpdatedState(canSwipeRight)
+    val liveCanSwipeLeft by rememberUpdatedState(canSwipeLeft)
+    val liveExecuteRightSwipe by rememberUpdatedState {
         when (rightOutcome) {
             WaveRowRightSwipeOutcome.POPUP_WIDGET -> popupBinding?.let { onOpenPopupWidget(displayLabel, it) }
             WaveRowRightSwipeOutcome.SECONDARY_ACTION -> secondaryAction?.let {
@@ -246,8 +249,7 @@ fun WaveFavoriteAppRow(
             WaveRowRightSwipeOutcome.NONE -> Unit
         }
     }
-
-    fun executeLeftSnoozeAll() {
+    val liveExecuteLeftSnoozeAll by rememberUpdatedState {
         val keys = notifications.map { it.key }
         if (keys.isNotEmpty()) {
             expandedNotifs = false
@@ -299,7 +301,7 @@ fun WaveFavoriteAppRow(
                 .clip(RoundedCornerShape(16.dp))
                 .then(
                     if (canSwipeHorizontally) {
-                        Modifier.pointerInput(notifications.size, popupBinding, secondaryAction) {
+                        Modifier.pointerInput(app.key, canSwipeHorizontally) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     swipeTensionFired = false
@@ -307,25 +309,27 @@ fun WaveFavoriteAppRow(
                                 },
                                 onDragEnd = {
                                     val finalOffset = swipeOffset.value
-                                    val triggeredRight = canSwipeRight && finalOffset >= rightCommitPx
-                                    val triggeredLeft = canSwipeLeft && finalOffset <= -leftSnoozeCommitPx
+                                    val triggeredRight = liveCanSwipeRight && finalOffset >= rightCommitPx
+                                    val triggeredLeft = liveCanSwipeLeft && finalOffset <= -leftSnoozeCommitPx
                                     scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                     if (triggeredRight) {
-                                        executeRightSwipe()
+                                        liveExecuteRightSwipe()
                                     } else if (triggeredLeft) {
-                                        executeLeftSnoozeAll()
+                                        liveExecuteLeftSnoozeAll()
                                     }
                                 },
                                 onDragCancel = {
                                     scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                 },
                             ) { change, dragAmount ->
-                                val minBound = if (canSwipeLeft) -leftSnoozeCommitPx * 1.45f else 0f
-                                val maxBound = if (canSwipeRight) rightCommitPx * 1.45f else 0f
-                                val next = (swipeOffset.value + dragAmount * 0.72f).coerceIn(minBound, maxBound)
-                                if (kotlin.math.abs(next) > 4f) change.consume()
+                                val allowLeft = liveCanSwipeLeft
+                                val allowRight = liveCanSwipeRight
+                                val minBound = if (allowLeft) -leftSnoozeCommitPx * 1.45f else 0f
+                                val maxBound = if (allowRight) rightCommitPx * 1.45f else 0f
+                                val next = (swipeOffset.value + dragAmount * 0.82f).coerceIn(minBound, maxBound)
+                                if (kotlin.math.abs(next) > 3f) change.consume()
 
-                                if (next > 0f && canSwipeRight) {
+                                if (next > 0f && allowRight) {
                                     if (!swipeTensionFired && next >= rightCommitPx * 0.5f) {
                                         swipeTensionFired = true
                                         HapticsEngine.swipeTensionTick(context)
@@ -334,7 +338,7 @@ fun WaveFavoriteAppRow(
                                         swipeCommitFired = true
                                         HapticsEngine.stage1Snap(context)
                                     }
-                                } else if (next < 0f && canSwipeLeft) {
+                                } else if (next < 0f && allowLeft) {
                                     val absLeft = -next
                                     if (!swipeTensionFired && absLeft >= leftSnoozeCommitPx * 0.5f) {
                                         swipeTensionFired = true
@@ -356,8 +360,8 @@ fun WaveFavoriteAppRow(
                     if (isMindful) {
                         Modifier.pointerInput(app.key) {
                             awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val downPos = down.position
                                 val downTime = System.currentTimeMillis()
                                 isHolding = true
                                 var upSeen = false
@@ -365,18 +369,23 @@ fun WaveFavoriteAppRow(
                                     val event = awaitPointerEvent()
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                     if (change == null || !change.pressed) {
-                                        change?.consume()
+                                        val consumedByChild = change?.isConsumed == true
+                                        if (!consumedByChild) {
+                                            change?.consume()
+                                            val elapsed = System.currentTimeMillis() - downTime
+                                            if (isHolding && elapsed < 350L) {
+                                                Toast.makeText(context, R.string.mindful_hold_hint, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                         upSeen = true
-                                    } else if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop * 1.6f) {
+                                    } else if (
+                                        change.isConsumed ||
+                                        (change.position - downPos).getDistance() > viewConfiguration.touchSlop * 0.85f
+                                    ) {
+                                        // Do NOT consume move events so horizontal row swipes & vertical scroll take over cleanly!
                                         isHolding = false
                                         break
-                                    } else {
-                                        change.consume()
                                     }
-                                }
-                                val elapsed = System.currentTimeMillis() - downTime
-                                if (isHolding && elapsed < 350L) {
-                                    Toast.makeText(context, R.string.mindful_hold_hint, Toast.LENGTH_SHORT).show()
                                 }
                                 isHolding = false
                             }
@@ -564,7 +573,11 @@ fun WaveFavoriteAppRow(
             ) {
                 notifications.take(4).forEach { notif ->
                     key(notif.key) {
-                        TwoStageSwipeNotificationCard(item = notif, accent = accent)
+                        TwoStageSwipeNotificationCard(
+                            item = notif,
+                            accent = accent,
+                            onCollapseStack = { expandedNotifs = false },
+                        )
                     }
                 }
             }
@@ -586,17 +599,21 @@ internal fun TwoStageSwipeNotificationCard(
     accent: Color,
     insideHorizontalPager: Boolean = false,
     onSwipeLockChanged: ((Boolean) -> Unit)? = null,
+    onCollapseStack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val primaryText = adaptivePrimaryTextColor()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    val offsetX = remember { Animatable(0f) }
-    val stage1Px = with(density) { 72.dp.toPx() }
-    val stage2Px = with(density) { 146.dp.toPx() }
+    val offsetX = remember(item.key) { Animatable(0f) }
+    val stage1Px = with(density) { 68.dp.toPx() }
+    val stage2Px = with(density) { 140.dp.toPx() }
+    val rightCollapsePx = with(density) { 60.dp.toPx() }
+    val liveItem by rememberUpdatedState(item)
+    val liveOnCollapse by rememberUpdatedState(onCollapseStack)
 
-    var swipeStage by remember { mutableIntStateOf(0) } // 0 = rest, 1 = dismiss, 2 = snooze
+    var swipeStage by remember { mutableIntStateOf(0) } // -1 = collapse right, 0 = rest, 1 = dismiss, 2 = snooze
     var tensionFired by remember { mutableStateOf(false) }
     var holdUnlocked by remember { mutableStateOf(false) }
     var pendingSnoozePicker by remember { mutableStateOf(false) }
@@ -614,8 +631,22 @@ internal fun TwoStageSwipeNotificationCard(
     }
 
     fun applyHorizontalStep(dragDeltaX: Float): Boolean {
-        val next = (offsetX.value + dragDeltaX).coerceAtMost(0f)
-        val absDrag = -next
+        val maxRight = if (liveOnCollapse != null) rightCollapsePx * 1.35f else 0f
+        val next = (offsetX.value + dragDeltaX).coerceIn(-stage2Px * 1.35f, maxRight)
+        if (next > 0f && liveOnCollapse != null) {
+            if (!tensionFired && next >= rightCollapsePx * 0.5f) {
+                tensionFired = true
+                HapticsEngine.swipeTensionTick(context)
+            }
+            val newStage = if (next >= rightCollapsePx) -1 else 0
+            if (newStage != swipeStage) {
+                if (newStage == -1) HapticsEngine.stage1Snap(context)
+                swipeStage = newStage
+            }
+            scope.launch { offsetX.snapTo(next) }
+            return next > 3f
+        }
+        val absDrag = (-next).coerceAtLeast(0f)
         if (!tensionFired && absDrag >= stage1Px * 0.5f) {
             tensionFired = true
             HapticsEngine.swipeTensionTick(context)
@@ -634,11 +665,16 @@ internal fun TwoStageSwipeNotificationCard(
             swipeStage = newStage
         }
         scope.launch { offsetX.snapTo(next) }
-        return next < -4f
+        return kotlin.math.abs(next) > 3f
     }
 
     fun commitOrResetSwipe() {
         when (swipeStage) {
+            -1 -> {
+                swipeStage = 0
+                scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                liveOnCollapse?.invoke()
+            }
             2 -> {
                 swipeStage = 0
                 scope.launch { offsetX.animateTo(0f, waveSpring()) }
@@ -646,7 +682,7 @@ internal fun TwoStageSwipeNotificationCard(
             }
             1 -> {
                 swipeStage = 0
-                LauncherNotificationHub.dismiss(item.key)
+                LauncherNotificationHub.dismiss(liveItem.key)
             }
             else -> {
                 swipeStage = 0
@@ -1207,6 +1243,7 @@ fun WaveInlineFolderRow(
                     .testTag("open-folder"),
             ) {
                 resolvedApps.forEach { app ->
+                    key(app.key) {
                     WaveFavoriteAppRow(
                         app = app,
                         displayLabel = customNames[app.packageName] ?: app.label,
@@ -1222,6 +1259,7 @@ fun WaveInlineFolderRow(
                         onOpenPopupWidget = onOpenPopupWidget,
                         onTriggerQuickNote = onTriggerQuickNote,
                     )
+                    }
                 }
             }
         }

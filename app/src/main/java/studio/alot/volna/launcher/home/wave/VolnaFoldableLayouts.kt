@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -121,23 +122,25 @@ fun VolnaActionWingFavoritesSection(
     Column(modifier = modifier.fillMaxWidth()) {
         if (safeCols == 1) {
             favoriteApps.forEach { app ->
-                val notifs = notificationsByPkg[app.packageName].orEmpty()
-                WaveFavoriteAppRow(
-                    app = app,
-                    displayLabel = waveState.customNames[app.packageName] ?: app.label,
-                    isMindful = app.packageName in activeMindfulPkgs,
-                    rowDensity = waveState.ergonomics.rowDensity,
-                    iconSizeDp = config.home.iconSize,
-                    showLabel = config.home.showLabels,
-                    notifications = notifs,
-                    hasNotificationDot = notifs.isNotEmpty() || app.packageName in legacyDots,
-                    popupBinding = waveState.popupWidgets[app.packageName],
-                    secondaryAction = waveState.secondaryActions[app.packageName],
-                    accent = accent,
-                    onLongPressApp = onLongPressApp,
-                    onOpenPopupWidget = onOpenPopupWidget,
-                    onTriggerQuickNote = { onOpenSearch(". ") },
-                )
+                key(app.key) {
+                    val notifs = notificationsByPkg[app.packageName].orEmpty()
+                    WaveFavoriteAppRow(
+                        app = app,
+                        displayLabel = waveState.customNames[app.packageName] ?: app.label,
+                        isMindful = app.packageName in activeMindfulPkgs,
+                        rowDensity = waveState.ergonomics.rowDensity,
+                        iconSizeDp = config.home.iconSize,
+                        showLabel = config.home.showLabels,
+                        notifications = notifs,
+                        hasNotificationDot = notifs.isNotEmpty() || app.packageName in legacyDots,
+                        popupBinding = waveState.popupWidgets[app.packageName],
+                        secondaryAction = waveState.secondaryActions[app.packageName],
+                        accent = accent,
+                        onLongPressApp = onLongPressApp,
+                        onOpenPopupWidget = onOpenPopupWidget,
+                        onTriggerQuickNote = { onOpenSearch(". ") },
+                    )
+                }
             }
         } else {
             favoriteApps.chunked(safeCols).forEach { rowApps ->
@@ -147,24 +150,26 @@ fun VolnaActionWingFavoritesSection(
                     verticalAlignment = Alignment.Top,
                 ) {
                     rowApps.forEach { app ->
-                        val notifs = notificationsByPkg[app.packageName].orEmpty()
-                        WaveFavoriteAppRow(
-                            app = app,
-                            displayLabel = waveState.customNames[app.packageName] ?: app.label,
-                            isMindful = app.packageName in activeMindfulPkgs,
-                            rowDensity = waveState.ergonomics.rowDensity,
-                            iconSizeDp = config.home.iconSize,
-                            showLabel = config.home.showLabels,
-                            notifications = notifs,
-                            hasNotificationDot = notifs.isNotEmpty() || app.packageName in legacyDots,
-                            popupBinding = waveState.popupWidgets[app.packageName],
-                            secondaryAction = waveState.secondaryActions[app.packageName],
-                            accent = accent,
-                            onLongPressApp = onLongPressApp,
-                            onOpenPopupWidget = onOpenPopupWidget,
-                            onTriggerQuickNote = { onOpenSearch(". ") },
-                            modifier = Modifier.weight(1f),
-                        )
+                        key(app.key) {
+                            val notifs = notificationsByPkg[app.packageName].orEmpty()
+                            WaveFavoriteAppRow(
+                                app = app,
+                                displayLabel = waveState.customNames[app.packageName] ?: app.label,
+                                isMindful = app.packageName in activeMindfulPkgs,
+                                rowDensity = waveState.ergonomics.rowDensity,
+                                iconSizeDp = config.home.iconSize,
+                                showLabel = config.home.showLabels,
+                                notifications = notifs,
+                                hasNotificationDot = notifs.isNotEmpty() || app.packageName in legacyDots,
+                                popupBinding = waveState.popupWidgets[app.packageName],
+                                secondaryAction = waveState.secondaryActions[app.packageName],
+                                accent = accent,
+                                onLongPressApp = onLongPressApp,
+                                onOpenPopupWidget = onOpenPopupWidget,
+                                onTriggerQuickNote = { onOpenSearch(". ") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                     repeat(safeCols - rowApps.size) {
                         Spacer(Modifier.weight(1f))
@@ -295,23 +300,25 @@ fun VolnaActionWingFavoritesSection(
             }
 
             visibleAppsToShow.forEach { app ->
-                val notifs = regularNotifsMap[app.packageName].orEmpty()
-                WaveFavoriteAppRow(
-                    app = app,
-                    displayLabel = waveState.customNames[app.packageName] ?: app.label,
-                    isMindful = app.packageName in activeMindfulPkgs,
-                    rowDensity = waveState.ergonomics.rowDensity,
-                    iconSizeDp = config.home.iconSize,
-                    showLabel = config.home.showLabels,
-                    notifications = notifs,
-                    hasNotificationDot = true,
-                    popupBinding = waveState.popupWidgets[app.packageName],
-                    secondaryAction = waveState.secondaryActions[app.packageName],
-                    accent = accent,
-                    onLongPressApp = onLongPressApp,
-                    onOpenPopupWidget = onOpenPopupWidget,
-                    onTriggerQuickNote = { onOpenSearch(". ") },
-                )
+                key(app.key) {
+                    val notifs = regularNotifsMap[app.packageName].orEmpty()
+                    WaveFavoriteAppRow(
+                        app = app,
+                        displayLabel = waveState.customNames[app.packageName] ?: app.label,
+                        isMindful = app.packageName in activeMindfulPkgs,
+                        rowDensity = waveState.ergonomics.rowDensity,
+                        iconSizeDp = config.home.iconSize,
+                        showLabel = config.home.showLabels,
+                        notifications = notifs,
+                        hasNotificationDot = true,
+                        popupBinding = waveState.popupWidgets[app.packageName],
+                        secondaryAction = waveState.secondaryActions[app.packageName],
+                        accent = accent,
+                        onLongPressApp = onLongPressApp,
+                        onOpenPopupWidget = onOpenPopupWidget,
+                        onTriggerQuickNote = { onOpenSearch(". ") },
+                    )
+                }
             }
 
             val tuckedAppsCount = regularNotifyingApps.size - visibleAppsToShow.size
