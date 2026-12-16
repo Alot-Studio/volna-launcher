@@ -158,6 +158,8 @@ data class ClipboardReactionsSettings(
 @Serializable
 data class WaveLauncherState(
     val favorites: List<String> = emptyList(),
+    /** True once the user explicitly edits favorites (add/remove/picker) so default lists never resurrect removed apps. */
+    val favoritesCustomized: Boolean = false,
     val inlineFolders: List<InlineFolderState> = emptyList(),
     val profiles: List<WaveFocusProfile> = defaultWaveProfiles(),
     val selectedProfileMode: String = "all",
@@ -321,7 +323,7 @@ object WaveStateRepository {
                         )
                         mutated = true
                     }
-                    val resolved = if (working.favorites.isEmpty() && defaultFavorites.isNotEmpty()) {
+                    val resolved = if (!working.favoritesCustomized && working.favorites.isEmpty() && defaultFavorites.isNotEmpty()) {
                         working.copy(favorites = defaultFavorites)
                     } else {
                         working

@@ -2861,7 +2861,7 @@ private fun ColumnScope.OnboardingSlideReadinessAndFavorites(
                                     } else {
                                         (currentFavs + app.packageName).distinct()
                                     }
-                                    WaveStateRepository.update(context) { it.copy(favorites = next) }
+                                    WaveStateRepository.update(context) { it.copy(favorites = next, favoritesCustomized = true) }
                                     onUpdateDraft(draft.copy(home = draft.home.copy(favorites = next)))
                                 }
                                 .padding(horizontal = 11.dp, vertical = 7.5.dp),

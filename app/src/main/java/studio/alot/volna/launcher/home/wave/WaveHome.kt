@@ -120,6 +120,81 @@ val COMMON_MESSENGER_AND_DAILY_FAVORITES = listOf(
     "com.android.settings",
 )
 
+/**
+ * Single authoritative Favorites resolver across Wave Home, Compact Home, Context Sheet, and Settings:
+ * - Honors an active Focus Profile's non-empty `favoritesOverride` first.
+ * - Once `waveState.favorites` is populated or `waveState.favoritesCustomized == true`, uses ONLY `waveState.favorites`
+ *   (never re-merging `config.home.favorites` or `COMMON_MESSENGER_AND_DAILY_FAVORITES` over apps the user removed!).
+ * - Falls back to `(configFavorites + COMMON_MESSENGER_AND_DAILY_FAVORITES)` ONLY on an uninitialized first boot.
+ */
+fun resolveEffectiveWaveFavoritePackages(
+    waveState: WaveLauncherState,
+    configFavorites: List<String>,
+    activeProfileFavoritesOverride: List<String>? = null,
+): List<String> {
+    val profileFavs = activeProfileFavoritesOverride?.takeIf { it.isNotEmpty() }
+    if (profileFavs != null) {
+        return profileFavs.distinct()
+    }
+    if (waveState.favoritesCustomized || waveState.favorites.isNotEmpty()) {
+        return waveState.favorites.distinct()
+    }
+    return (configFavorites + COMMON_MESSENGER_AND_DAILY_FAVORITES).distinct()
+}
+
+/**
+ * Quiet, tactile Specular-Glass Horizon Floor Handle rendered inside the generous bottom scroll cushion
+ * below notifications/favorites so users can comfortably work with bottom notifications without cramped edges,
+ * while seeing and feeling the magnetic latch before Pull-to-Search engages.
+ */
+@Composable
+private fun WaveBottomSearchDetentFooter(
+    pullState: VolnaSearchPullState,
+    accent: Color,
+    primaryText: Color,
+    bottomSpacerDp: androidx.compose.ui.unit.Dp,
+    onOpenSearch: () -> Unit,
+) {
+    val tension = maxOf(
+        pullState.bottomClutchTensionFraction,
+        if (!pullState.isPullFromTop) pullState.progress.coerceIn(0f, 1f) else 0f,
+    ).coerceIn(0f, 1f)
+    val barWidth by animateDpAsState(
+        targetValue = (34f + 22f * tension).dp,
+        animationSpec = waveSpring(dampingRatio = 0.86f, stiffness = 520f),
+        label = "waveSearchDetentBarW",
+    )
+    val barColor = androidx.compose.ui.graphics.lerp(
+        primaryText.copy(alpha = 0.13f),
+        accent.copy(alpha = 0.62f),
+        tension,
+    )
+    val trailingPad = (bottomSpacerDp - 28.dp).coerceAtLeast(18.dp)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 14.dp, bottom = trailingPad),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable { onOpenSearch() }
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(barWidth)
+                    .height(3.5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(barColor),
+            )
+        }
+    }
+}
+
 @Composable
 fun WaveHome(
     config: LauncherConfig,
@@ -183,22 +258,35 @@ fun WaveHome(
         }
     }
 
-    val effectiveFavoritePkgs = remember(config.home.favorites, waveState.favorites, activeProfileFavoritesOverride) {
-        val profileFavs = activeProfileFavoritesOverride?.takeIf { it.isNotEmpty() }
-        val base = profileFavs ?: if (waveState.favorites.isNotEmpty()) waveState.favorites else config.home.favorites
-        if (profileFavs == null) {
-            (config.home.favorites + base + COMMON_MESSENGER_AND_DAILY_FAVORITES).distinct()
-        } else {
-            base.distinct()
-        }
+    val effectiveFavoritePkgs = remember(
+        config.home.favorites,
+        waveState.favorites,
+        waveState.favoritesCustomized,
+        activeProfileFavoritesOverride,
+    ) {
+        resolveEffectiveWaveFavoritePackages(
+            waveState = waveState,
+            configFavorites = config.home.favorites,
+            activeProfileFavoritesOverride = activeProfileFavoritesOverride,
+        )
     }
 
-    val favoriteApps = remember(effectiveFavoritePkgs, visibleApps, allApps, hiddenPackages) {
-        effectiveFavoritePkgs.mapNotNull { pkg ->
+    val favoriteApps = remember(
+        effectiveFavoritePkgs,
+        visibleApps,
+        allApps,
+        hiddenPackages,
+        waveState.favoritesCustomized,
+        activeProfileFavoritesOverride,
+    ) {
+        val resolved = effectiveFavoritePkgs.mapNotNull { pkg ->
             visibleApps.firstOrNull { it.packageName == pkg }
-                ?: allApps.firstOrNull { it.packageName == pkg }?.takeIf { pkg in config.home.favorites && pkg !in hiddenPackages }
-        }.ifEmpty {
+                ?: allApps.firstOrNull { it.packageName == pkg }?.takeIf { pkg !in hiddenPackages }
+        }
+        if (resolved.isEmpty() && !waveState.favoritesCustomized && activeProfileFavoritesOverride.isNullOrEmpty()) {
             visibleApps.take(6)
+        } else {
+            resolved
         }
     }
 
@@ -559,8 +647,14 @@ fun WaveHome(
         val hasTopSystemPrompt = configProblems.isNotEmpty() ||
             (!isDefaultLauncher && config.home.showDefaultPrompt) ||
             showWallpaperRestoreBanner
+        val hasActiveHomeNotifications = waveState.showHomeNotificationsPanel && (
+            nonFavoriteNotifyingApps.isNotEmpty() ||
+                favoriteApps.any { notificationsByPkg[it.packageName]?.isNotEmpty() == true }
+            )
+        val baseBottomCushionDp = if (hasActiveHomeNotifications) 88.dp else 52.dp
         val scrollBottomBlurZoneDp = if (hasPinnedBottomBar) 20.dp else (navBarBottomDp + 22.dp)
-        val scrollTrailingSpacerDp = if (hasPinnedBottomBar) 6.dp else (navBarBottomDp + 14.dp)
+        val scrollTrailingSpacerDp = if (hasPinnedBottomBar) baseBottomCushionDp else (navBarBottomDp + baseBottomCushionDp + 8.dp)
+        val showDetentFooterCue = pullUpIsSearch && !waveState.ergonomics.showBottomSearchBar
 
         val alphabetBgBlur by animateDpAsState(
             targetValue = if (alphabetPopupOpen) 20.dp else 0.dp,
@@ -681,7 +775,20 @@ fun WaveHome(
                                 onOpenPopupWidget = onOpenPopupWidget,
                                 onOpenSearch = onOpenSearch,
                             )
-                            Spacer(Modifier.height(scrollTrailingSpacerDp))
+                            if (showDetentFooterCue) {
+                                WaveBottomSearchDetentFooter(
+                                    pullState = searchPull,
+                                    accent = accent,
+                                    primaryText = primaryText,
+                                    bottomSpacerDp = scrollTrailingSpacerDp,
+                                    onOpenSearch = {
+                                        HapticsEngine.stage1Snap(context)
+                                        onOpenSearch("")
+                                    },
+                                )
+                            } else {
+                                Spacer(Modifier.height(scrollTrailingSpacerDp))
+                            }
                         }
                     }
 
@@ -828,7 +935,20 @@ fun WaveHome(
                                 modifier = Modifier
                                     .heightIn(min = 260.dp),
                             )
-                            Spacer(Modifier.height(scrollTrailingSpacerDp))
+                            if (showDetentFooterCue) {
+                                WaveBottomSearchDetentFooter(
+                                    pullState = searchPull,
+                                    accent = accent,
+                                    primaryText = primaryText,
+                                    bottomSpacerDp = scrollTrailingSpacerDp,
+                                    onOpenSearch = {
+                                        HapticsEngine.stage1Snap(context)
+                                        onOpenSearch("")
+                                    },
+                                )
+                            } else {
+                                Spacer(Modifier.height(scrollTrailingSpacerDp))
+                            }
                         }
                     }
                 }

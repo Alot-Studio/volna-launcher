@@ -1293,6 +1293,9 @@ fun VolnaBluetoothMusicSettingsSection(
  * Global exclusivity guard ensuring that once a vertical Pull-to-Quick-Action or Pull-to-Search
  * gesture engages, zero stray widget long-presses, shortcut long-presses, or background taps fire!
  */
+private fun monotonicUptimeMs(): Long =
+    runCatching { monotonicUptimeMs() }.getOrElse { System.nanoTime() / 1_000_000L }
+
 object VolnaPullGestureGuard {
     private val pullActive = AtomicBoolean(false)
     private val lastPullReleaseUptimeMs = AtomicLong(0L)
@@ -1300,13 +1303,13 @@ object VolnaPullGestureGuard {
     fun setPullActive(active: Boolean) {
         val prev = pullActive.getAndSet(active)
         if (prev && !active) {
-            lastPullReleaseUptimeMs.set(SystemClock.uptimeMillis())
+            lastPullReleaseUptimeMs.set(monotonicUptimeMs())
         }
     }
 
     fun isSuppressed(graceMs: Long = 240L): Boolean {
         if (pullActive.get()) return true
-        val elapsed = SystemClock.uptimeMillis() - lastPullReleaseUptimeMs.get()
+        val elapsed = monotonicUptimeMs() - lastPullReleaseUptimeMs.get()
         return elapsed in 0..graceMs
     }
 }
@@ -1336,7 +1339,7 @@ object VolnaSearchBarMorphBridge {
         val snap = latestPullCapsuleRect
         if (snap.width > 10f && snap.height > 10f) {
             armedOriginRect = snap
-            armedAtUptimeMs = SystemClock.uptimeMillis()
+            armedAtUptimeMs = monotonicUptimeMs()
         } else {
             armedOriginRect = null
         }
@@ -1344,12 +1347,12 @@ object VolnaSearchBarMorphBridge {
 
     fun hasFreshOrigin(maxAgeMs: Long = 700L): Boolean {
         val rect = armedOriginRect ?: return false
-        return rect.width > 10f && (SystemClock.uptimeMillis() - armedAtUptimeMs) in 0..maxAgeMs
+        return rect.width > 10f && (monotonicUptimeMs() - armedAtUptimeMs) in 0..maxAgeMs
     }
 
     fun consumePendingOrigin(maxAgeMs: Long = 700L): Rect? {
         val rect = armedOriginRect ?: return null
-        val age = SystemClock.uptimeMillis() - armedAtUptimeMs
+        val age = monotonicUptimeMs() - armedAtUptimeMs
         armedOriginRect = null
         return if (rect.width > 10f && age in 0..maxAgeMs) rect else null
     }
@@ -1359,9 +1362,22 @@ object VolnaSearchBarMorphBridge {
 class VolnaSearchPullState(
     private val scope: CoroutineScope,
     private val commitThresholdPx: Float,
+    private val restingBottomClutchPx: Float = 0f,
+    private val spilloverBottomClutchPx: Float = 0f,
+    private val restingTopClutchPx: Float = 0f,
+    private val spilloverTopClutchPx: Float = 0f,
 ) {
     private var settleJob: Job? = null
     private var dragOffsetState by mutableFloatStateOf(0f)
+    private var clutchAccumulatedPx by mutableFloatStateOf(0f)
+
+    /**
+     * True when the current touch stroke consumed real vertical list scroll pixels before reaching the
+     * top/bottom boundary. Engages a firmer boundary stop (`spilloverBottomClutchPx`) and disables
+     * velocity-fling auto-commit so scrolling down to read bottom notifications never opens Search by accident!
+     */
+    var touchSessionScrolledContent by mutableStateOf(false)
+        private set
 
     /** Active touch session polarity: `+1` = downward pull, `-1` = upward pull, `0` = idle. */
     var gesturePolarity by mutableIntStateOf(0)
@@ -1385,6 +1401,46 @@ class VolnaSearchPullState(
     /** Normalized progress `0f..1.35f` where `1.0f` = ready to execute on release. */
     val progress: Float
         get() = (kotlin.math.abs(dragOffsetState) / commitThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1.35f)
+
+    /**
+     * Normalized `0f..1f` pre-release magnetic latch tension at the bottom floor, allowing the subtle
+     * Specular Horizon Handle to glow and widen smoothly as the thumb leans against the stop!
+     */
+    val bottomClutchTensionFraction: Float
+        get() {
+            if (gesturePolarity < 0) return 1f
+            if (clutchAccumulatedPx >= 0f) return 0f
+            val req = requiredClutchFor(-1)
+            if (req <= 1f) return 0f
+            return ((-clutchAccumulatedPx) / req).coerceIn(0f, 1f)
+        }
+
+    private fun requiredClutchFor(intendedPolarity: Int): Float = when {
+        intendedPolarity < 0 -> if (touchSessionScrolledContent) spilloverBottomClutchPx else restingBottomClutchPx
+        intendedPolarity > 0 -> if (touchSessionScrolledContent) spilloverTopClutchPx else restingTopClutchPx
+        else -> 0f
+    }
+
+    fun onTouchDown() {
+        touchSessionScrolledContent = false
+        if (gesturePolarity == 0 && kotlin.math.abs(dragOffsetState) < 0.5f) {
+            clutchAccumulatedPx = 0f
+        }
+    }
+
+    fun notifyContentScrolled(consumedY: Float) {
+        if (kotlin.math.abs(consumedY) > 1.5f && gesturePolarity == 0) {
+            touchSessionScrolledContent = true
+            clutchAccumulatedPx = 0f
+        }
+    }
+
+    fun clearClutchOnPointerUp() {
+        if (gesturePolarity == 0 && kotlin.math.abs(dragOffsetState) < 0.5f) {
+            clutchAccumulatedPx = 0f
+            touchSessionScrolledContent = false
+        }
+    }
 
     val isPullFromTop: Boolean
         get() = when {
@@ -1419,6 +1475,7 @@ class VolnaSearchPullState(
         deltaPx: Float,
         intendedPolarity: Int,
         intendedActionId: String = "search",
+        onClutchDetentReleaseTick: () -> Unit = {},
         onHalfwayTick: () -> Unit,
         onCommitArmedTick: () -> Unit,
         onDisarmedTick: () -> Unit,
@@ -1427,8 +1484,30 @@ class VolnaSearchPullState(
         settleJob?.cancel()
         settleJob = null
 
+        var effectiveDeltaPx = deltaPx
         if (gesturePolarity == 0) {
             if (intendedPolarity == 0) return
+            val requiredClutch = requiredClutchFor(intendedPolarity)
+            if (requiredClutch > 0.5f) {
+                val nextClutch = if (intendedPolarity < 0) {
+                    (clutchAccumulatedPx + deltaPx).coerceAtMost(0f)
+                } else {
+                    (clutchAccumulatedPx + deltaPx).coerceAtLeast(0f)
+                }
+                clutchAccumulatedPx = nextClutch
+                val absClutch = kotlin.math.abs(nextClutch)
+                if (absClutch < requiredClutch) {
+                    // Magnetically latched at the boundary stop: absorb micro-overscroll silently!
+                    return
+                }
+                effectiveDeltaPx = if (intendedPolarity < 0) {
+                    nextClutch + requiredClutch
+                } else {
+                    nextClutch - requiredClutch
+                }
+                onClutchDetentReleaseTick()
+            }
+
             gesturePolarity = intendedPolarity
             lastVisualPolarity = intendedPolarity
             val cleanAction = when (intendedActionId) {
@@ -1441,11 +1520,12 @@ class VolnaSearchPullState(
             activeActionId = cleanAction
             horizontalSteerNorm = if (cleanAction == "quick_settings") 1f else -1f
             VolnaPullGestureGuard.setPullActive(true)
+            if (kotlin.math.abs(effectiveDeltaPx) < 0.01f) return
         }
 
         val current = dragOffsetState
         val absCur = kotlin.math.abs(current)
-        val expanding = (gesturePolarity > 0 && deltaPx > 0f) || (gesturePolarity < 0 && deltaPx < 0f)
+        val expanding = (gesturePolarity > 0 && effectiveDeltaPx > 0f) || (gesturePolarity < 0 && effectiveDeltaPx < 0f)
         val resist = if (!expanding) {
             // 1:1 responsive retraction when scrubbing back toward cancel!
             0.96f
@@ -1457,7 +1537,7 @@ class VolnaSearchPullState(
             }
         }
 
-        val unclamped = current + deltaPx * resist
+        val unclamped = current + effectiveDeltaPx * resist
         val next = if (gesturePolarity > 0) {
             unclamped.coerceIn(0f, commitThresholdPx * 1.42f)
         } else {
@@ -1505,11 +1585,16 @@ class VolnaSearchPullState(
         val cur = dragOffsetState
         val pol = gesturePolarity
         val prog = kotlin.math.abs(cur) / commitThresholdPx.coerceAtLeast(1f)
-        val fastFlingSameDir = (pol > 0 && cur > 0f && velocityY > 1100f && prog >= 0.42f) ||
-            (pol < 0 && cur < 0f && velocityY < -1100f && prog >= 0.42f)
-        val shouldOpen = (thresholdArmed || prog >= 1.0f || fastFlingSameDir) && prog >= 0.35f
+        val allowVelocityShortcut = !touchSessionScrolledContent
+        val fastFlingSameDir = allowVelocityShortcut && (
+            (pol > 0 && cur > 0f && velocityY > 1200f && prog >= 0.46f) ||
+                (pol < 0 && cur < 0f && velocityY < -1450f && prog >= 0.58f)
+            )
+        val shouldOpen = (thresholdArmed || prog >= 1.0f || fastFlingSameDir) && prog >= 0.38f
         val committedAction = activeActionId
 
+        clutchAccumulatedPx = 0f
+        touchSessionScrolledContent = false
         thresholdArmed = false
         halfwayTicked = false
         gesturePolarity = 0
@@ -1544,6 +1629,8 @@ class VolnaSearchPullState(
     fun resetImmediate() {
         settleJob?.cancel()
         settleJob = null
+        clutchAccumulatedPx = 0f
+        touchSessionScrolledContent = false
         thresholdArmed = false
         halfwayTicked = false
         gesturePolarity = 0
@@ -1554,11 +1641,30 @@ class VolnaSearchPullState(
 }
 
 @Composable
-fun rememberVolnaSearchPullState(commitThresholdDp: Dp = 104.dp): VolnaSearchPullState {
+fun rememberVolnaSearchPullState(
+    commitThresholdDp: Dp = 118.dp,
+    restingBottomClutchDp: Dp = 24.dp,
+    spilloverBottomClutchDp: Dp = 68.dp,
+    restingTopClutchDp: Dp = 8.dp,
+    spilloverTopClutchDp: Dp = 48.dp,
+): VolnaSearchPullState {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val thresholdPx = with(density) { commitThresholdDp.toPx() }
-    return remember(thresholdPx) { VolnaSearchPullState(scope, thresholdPx) }
+    val restBottomPx = with(density) { restingBottomClutchDp.toPx() }
+    val spillBottomPx = with(density) { spilloverBottomClutchDp.toPx() }
+    val restTopPx = with(density) { restingTopClutchDp.toPx() }
+    val spillTopPx = with(density) { spilloverTopClutchDp.toPx() }
+    return remember(thresholdPx, restBottomPx, spillBottomPx, restTopPx, spillTopPx) {
+        VolnaSearchPullState(
+            scope = scope,
+            commitThresholdPx = thresholdPx,
+            restingBottomClutchPx = restBottomPx,
+            spilloverBottomClutchPx = spillBottomPx,
+            restingTopClutchPx = restTopPx,
+            spilloverTopClutchPx = spillTopPx,
+        )
+    }
 }
 
 /**
@@ -1631,6 +1737,9 @@ fun Modifier.volnaInteractiveSearchPull(
                 source: NestedScrollSource,
             ): Offset {
                 if (!liveEnabled || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (kotlin.math.abs(consumed.y) > 1.5f) {
+                    pullState.notifyContentScrolled(consumed.y)
+                }
                 val pol = pullState.gesturePolarity
 
                 if (available.y > 0.5f) {
@@ -1643,6 +1752,7 @@ fun Modifier.volnaInteractiveSearchPull(
                             deltaPx = available.y,
                             intendedPolarity = 1,
                             intendedActionId = act,
+                            onClutchDetentReleaseTick = { HapticsEngine.swipeTensionTick(context) },
                             onHalfwayTick = { HapticsEngine.swipeTensionTick(context) },
                             onCommitArmedTick = { HapticsEngine.stage1Snap(context) },
                             onDisarmedTick = { HapticsEngine.swipeTensionTick(context) },
@@ -1659,6 +1769,7 @@ fun Modifier.volnaInteractiveSearchPull(
                             deltaPx = available.y,
                             intendedPolarity = -1,
                             intendedActionId = act,
+                            onClutchDetentReleaseTick = { HapticsEngine.swipeTensionTick(context) },
                             onHalfwayTick = { HapticsEngine.swipeTensionTick(context) },
                             onCommitArmedTick = { HapticsEngine.stage1Snap(context) },
                             onDisarmedTick = { HapticsEngine.swipeTensionTick(context) },
@@ -1677,6 +1788,7 @@ fun Modifier.volnaInteractiveSearchPull(
                     }
                     return available
                 }
+                pullState.clearClutchOnPointerUp()
                 return Velocity.Zero
             }
         }
@@ -1687,6 +1799,7 @@ fun Modifier.volnaInteractiveSearchPull(
             if (!enabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                pullState.onTouchDown()
                 var anchorX = down.position.x
                 var anchorLocked = false
                 var pullWasEngaged = false
@@ -1730,7 +1843,10 @@ fun Modifier.volnaInteractiveSearchPull(
                             if (!ch.isConsumed) ch.consume()
                         }
                     }
-                    if (finalEv.changes.none { it.pressed }) break
+                    if (finalEv.changes.none { it.pressed }) {
+                        pullState.clearClutchOnPointerUp()
+                        break
+                    }
                 }
             }
         }

@@ -138,6 +138,7 @@ import studio.alot.volna.launcher.theme.topSafeBlurStrength
 import studio.alot.volna.launcher.theme.volnaProgressiveSafeAreaBlur
 import studio.alot.volna.launcher.home.wave.COMMON_MESSENGER_AND_DAILY_FAVORITES
 import studio.alot.volna.launcher.home.wave.WaveAppContextSheet
+import studio.alot.volna.launcher.home.wave.resolveEffectiveWaveFavoritePackages
 import studio.alot.volna.launcher.home.wave.WaveAudioReflexPill
 import studio.alot.volna.launcher.home.wave.WaveBottomSearchPill
 import studio.alot.volna.launcher.core.PhoneSettings
@@ -1047,6 +1048,7 @@ fun HomeScreen(
                 WaveAppContextSheet(
                     app = targetApp,
                     waveState = waveState,
+                    configFavorites = config.home.favorites,
                     allowUninstall = config.home.allowUninstall,
                     accent = accent,
                     removeShortcutLabel = contextRemoveLabel,
@@ -1320,16 +1322,26 @@ private fun CompactFlagshipHome(
         AudioReflexController.topInstalledAudioApps(visibleApps, waveState.recentApps)
     }
 
-    val effectiveFavorites = remember(config, waveState.favorites, activeProfileFavoritesOverride, visibleApps, allApps) {
-        val profileFavs = activeProfileFavoritesOverride?.takeIf { it.isNotEmpty() }
-        val basePkgs = profileFavs ?: if (waveState.favorites.isNotEmpty()) {
-            (config.home.favorites + waveState.favorites).distinct()
-        } else {
-            (config.home.favorites + COMMON_MESSENGER_AND_DAILY_FAVORITES).distinct()
-        }
-        basePkgs.filter { it !in config.hiddenNow }
+    val effectiveFavorites = remember(
+        config,
+        waveState.favorites,
+        waveState.favoritesCustomized,
+        activeProfileFavoritesOverride,
+        visibleApps,
+        allApps,
+    ) {
+        val basePkgs = resolveEffectiveWaveFavoritePackages(
+            waveState = waveState,
+            configFavorites = config.home.favorites,
+            activeProfileFavoritesOverride = activeProfileFavoritesOverride,
+        )
+        val resolved = basePkgs.filter { it !in config.hiddenNow }
             .mapNotNull { pkg -> visibleApps.firstOrNull { it.packageName == pkg } ?: allApps.firstOrNull { it.packageName == pkg } }
-            .ifEmpty { visibleApps.take(effectiveColumns * 2) }
+        if (resolved.isEmpty() && !waveState.favoritesCustomized && activeProfileFavoritesOverride.isNullOrEmpty()) {
+            visibleApps.take(effectiveColumns * 2)
+        } else {
+            resolved
+        }
     }
 
     var alphabetPopupOpen by remember { mutableStateOf(false) }

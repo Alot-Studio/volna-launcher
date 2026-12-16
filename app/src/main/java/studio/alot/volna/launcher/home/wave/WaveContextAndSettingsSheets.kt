@@ -437,6 +437,7 @@ fun WaveRestrictedSettingsDialog(
 fun WaveAppContextSheet(
     app: AppEntry,
     waveState: WaveLauncherState,
+    configFavorites: List<String> = emptyList(),
     allowUninstall: Boolean,
     accent: Color,
     removeShortcutLabel: String? = null,
@@ -448,7 +449,16 @@ fun WaveAppContextSheet(
     val density = LocalDensity.current
     val primaryText = adaptivePrimaryTextColor()
     val displayLabel = waveState.customNames[app.packageName]?.takeIf { it.isNotBlank() } ?: app.label
-    val isFavorite = app.packageName in waveState.favorites
+    val activeProf = remember(waveState) { waveState.resolveActiveProfile(java.time.LocalDateTime.now()) }
+    val hasProfileFavOverride = activeProf != null && activeProf.id != "all" && activeProf.favoritesOverride.isNotEmpty()
+    val effectiveFavPkgs = remember(waveState.favorites, waveState.favoritesCustomized, configFavorites, activeProf) {
+        resolveEffectiveWaveFavoritePackages(
+            waveState = waveState,
+            configFavorites = configFavorites,
+            activeProfileFavoritesOverride = activeProf?.favoritesOverride,
+        )
+    }
+    val isFavorite = app.packageName in effectiveFavPkgs
     val isMindful = app.packageName in waveState.mindfulApps
     val inAnyFolder = remember(waveState.inlineFolders, app.packageName) {
         waveState.inlineFolders.any { app.packageName in it.apps }
@@ -602,8 +612,29 @@ fun WaveAppContextSheet(
                 ) {
                     HapticsEngine.stage1Snap(context)
                     WaveStateRepository.update(context) { st ->
-                        val nextFavs = if (isFavorite) st.favorites - app.packageName else (st.favorites + app.packageName).distinct()
-                        st.copy(favorites = nextFavs)
+                        if (hasProfileFavOverride) {
+                            val updatedProfiles = st.profiles.map { prof ->
+                                if (prof.id == activeProf.id) {
+                                    val nextOverride = if (isFavorite) {
+                                        prof.favoritesOverride - app.packageName
+                                    } else {
+                                        (prof.favoritesOverride + app.packageName).distinct()
+                                    }
+                                    prof.copy(favoritesOverride = nextOverride)
+                                } else {
+                                    prof
+                                }
+                            }
+                            st.copy(profiles = updatedProfiles)
+                        } else {
+                            val baseFavs = resolveEffectiveWaveFavoritePackages(st, configFavorites, null)
+                            val nextFavs = if (isFavorite) {
+                                baseFavs - app.packageName
+                            } else {
+                                (baseFavs + app.packageName).distinct()
+                            }
+                            st.copy(favorites = nextFavs, favoritesCustomized = true)
+                        }
                     }
                     onDismiss()
                 }
@@ -1116,9 +1147,11 @@ fun WaveAppContextSheet(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             WaveStateRepository.update(context) { st ->
+                                val baseFavs = resolveEffectiveWaveFavoritePackages(st, configFavorites, null)
                                 st.copy(
                                     hiddenApps = st.hiddenApps + app.packageName,
-                                    favorites = st.favorites - app.packageName,
+                                    favorites = baseFavs - app.packageName,
+                                    favoritesCustomized = true,
                                     recentApps = st.recentApps - app.packageName,
                                 )
                             }
@@ -1535,7 +1568,7 @@ fun WaveSettingsSheet(
             color = ObsidianSurface,
         ) {
             if (pickingFavorites) {
-                val currentFavs = waveState.favorites.ifEmpty { draft.home.favorites }
+                val currentFavs = resolveEffectiveWaveFavoritePackages(waveState, draft.home.favorites, null)
                 UnifiedFavoritesPicker(
                     apps = allApps,
                     customNames = waveState.customNames,
@@ -1545,7 +1578,7 @@ fun WaveSettingsSheet(
                     showOrderNumbers = true,
                     onDone = { chosen ->
                         HapticsEngine.stage1Snap(context)
-                        WaveStateRepository.update(context) { it.copy(favorites = chosen) }
+                        WaveStateRepository.update(context) { it.copy(favorites = chosen, favoritesCustomized = true) }
                         applyDraftLive(draft.copy(home = draft.home.copy(favorites = chosen)))
                         pickingFavorites = false
                     },
@@ -2447,7 +2480,7 @@ fun WaveSettingsSheet(
                                         stringResource(if (draft.home.style == "glass") R.string.dock_apps else R.string.favorite_apps),
                                         primaryText,
                                     )
-                                    val favCount = waveState.favorites.ifEmpty { draft.home.favorites }.size
+                                    val favCount = resolveEffectiveWaveFavoritePackages(waveState, draft.home.favorites, null).size
                                     VolnaGlassButton(
                                         text = if (favCount == 0) {
                                                 stringResource(R.string.choose_apps)
