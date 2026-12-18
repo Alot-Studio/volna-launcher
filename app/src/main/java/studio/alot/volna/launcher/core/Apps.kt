@@ -7,8 +7,11 @@ import android.content.pm.LauncherActivityInfo
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -140,7 +143,28 @@ private fun buildIconCacheKey(
     } else {
         ""
     }
-    return "v3:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+    return "v4:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+}
+
+/**
+ * Resolves the raw unmasked `AdaptiveIconDrawable` directly from APK resources whenever OEM ROMs
+ * (e.g. Xiaomi HyperOS / MIUI `IconCustomizer`) flatten `LauncherActivityInfo.getIcon` into a padded squircle bitmap.
+ */
+private fun loadRawUnmaskedAppDrawable(context: Context, app: AppEntry, densityDpi: Int): Drawable {
+    val launcherIcon = app.info.getIcon(densityDpi)
+    if (launcherIcon is AdaptiveIconDrawable) return launcherIcon
+    val rawAdaptive = runCatching {
+        val pm = context.packageManager
+        val actInfo = pm.getActivityInfo(app.info.componentName, 0)
+        val resId = if (actInfo.icon != 0) actInfo.icon else app.info.applicationInfo.icon
+        if (resId != 0) {
+            pm.getResourcesForApplication(app.info.applicationInfo)
+                .getDrawableForDensity(resId, densityDpi, null)
+        } else {
+            null
+        }
+    }.getOrNull()
+    return if (rawAdaptive is AdaptiveIconDrawable) rawAdaptive else launcherIcon
 }
 
 private fun synthesizeBadgedVolnaGlassIcon(
@@ -152,7 +176,7 @@ private fun synthesizeBadgedVolnaGlassIcon(
 ): Bitmap {
     val densityDpi = context.resources.displayMetrics.densityDpi
     val glass = VolnaGlassIconSynthesizer.synthesizeIcon(
-        drawable = app.info.getIcon(densityDpi),
+        drawable = loadRawUnmaskedAppDrawable(context, app, densityDpi),
         sizePx = sizePx,
         accent = accent,
         isDark = isDark,
@@ -285,7 +309,8 @@ private fun defaultSystemIconBitmap(context: Context, app: AppEntry, sizePx: Int
 private fun fullBleedIcon(context: Context, app: AppEntry, sizePx: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val drawable = app.info.getIcon(context.resources.displayMetrics.densityDpi)
+    val densityDpi = context.resources.displayMetrics.densityDpi
+    val drawable = loadRawUnmaskedAppDrawable(context, app, densityDpi)
     if (drawable is AdaptiveIconDrawable) {
         val inset = (sizePx * 0.22f).toInt()
         listOfNotNull(drawable.background, drawable.foreground).forEach {
@@ -294,19 +319,28 @@ private fun fullBleedIcon(context: Context, app: AppEntry, sizePx: Int): Bitmap 
             m.draw(canvas)
         }
     } else {
-        val probe = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val probeSize = maxOf(sizePx, 128)
+        val probe = Bitmap.createBitmap(probeSize, probeSize, Bitmap.Config.ARGB_8888)
         val probeCanvas = Canvas(probe)
         val m = drawable.constantState?.newDrawable(context.resources)?.mutate() ?: drawable.mutate()
-        m.setBounds(0, 0, sizePx, sizePx)
+        m.setBounds(0, 0, probeSize, probeSize)
         m.draw(probeCanvas)
-        val px = IntArray(sizePx * sizePx)
-        probe.getPixels(px, 0, sizePx, 0, 0, sizePx, sizePx)
-        if (VolnaGlassIconSynthesizer.hasTransparentSilhouette(px, sizePx, sizePx)) {
+        val px = IntArray(probeSize * probeSize)
+        probe.getPixels(px, 0, probeSize, 0, 0, probeSize, probeSize)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // If OEM ROM (e.g. HyperOS / MIUI) returned a pre-masked squircle tile with outer transparent margin,
+        // crop tightly + 3.8% corner-bleed so it fills Volna's rounded-square tile 100% flush with zero corner gaps!
+        val squircleBounds = VolnaGlassIconSynthesizer.detectPreMaskedSquircleTileBounds(px, probeSize, probeSize)
+        if (squircleBounds != null) {
+            val srcCrop = VolnaGlassIconSynthesizer.computeFlushSquircleCropRect(squircleBounds, probeSize, probeSize)
+            canvas.drawBitmap(probe, srcCrop, Rect(0, 0, sizePx, sizePx), paint)
+        } else if (VolnaGlassIconSynthesizer.hasTransparentSilhouette(px, probeSize, probeSize)) {
             val pad = (sizePx * 0.08f).toInt()
             m.setBounds(pad, pad, sizePx - pad, sizePx - pad)
             m.draw(canvas)
         } else {
-            canvas.drawBitmap(probe, 0f, 0f, null)
+            canvas.drawBitmap(probe, null, Rect(0, 0, sizePx, sizePx), paint)
         }
     }
     return if (app.user == android.os.Process.myUserHandle()) {
