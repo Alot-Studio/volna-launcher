@@ -143,14 +143,14 @@ fun FocusPause(app: AppEntry, seconds: Int, onOpen: () -> Unit, onCancel: () -> 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(80.dp)
+                    .size(72.dp)
                     .adaptiveIconJewelFrame(RoundedCornerShape(22.dp), accent),
             ) {
                 icon?.let {
                     Image(
                         bitmap = it,
                         contentDescription = null,
-                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)),
+                        modifier = Modifier.matchParentSize(),
                     )
                 }
             }

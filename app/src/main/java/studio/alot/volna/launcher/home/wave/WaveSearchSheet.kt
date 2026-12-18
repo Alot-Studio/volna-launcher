@@ -187,6 +187,7 @@ import studio.alot.volna.launcher.theme.LocalLauncherFontFamily
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.ObsidianSurface
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
+import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
 import studio.alot.volna.launcher.theme.specularGlass
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -3225,11 +3226,16 @@ private fun SearchAppResultRow(
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("drawer-app-${app.packageName}"),
     ) {
-        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .adaptiveIconJewelFrame(RoundedCornerShape(12.dp), accent),
+            contentAlignment = Alignment.Center,
+        ) {
             if (iconBmp != null) {
-                Image(iconBmp, contentDescription = displayName, modifier = Modifier.size(40.dp))
+                Image(iconBmp, contentDescription = displayName, modifier = Modifier.matchParentSize())
             } else {
-                WaveIconSkeletonBox(size = 38.dp, cornerRadius = 11.dp, accent = accent)
+                WaveIconSkeletonBox(size = 40.dp, cornerRadius = 12.dp, accent = accent)
             }
         }
         Spacer(Modifier.width(14.dp))
@@ -3343,11 +3349,16 @@ private fun CompactDiscoveryAppRow(
                         )
                         .padding(vertical = 4.dp, horizontal = 2.dp),
                 ) {
-                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .adaptiveIconJewelFrame(RoundedCornerShape(11.dp), accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         if (bmp != null) {
-                            Image(bmp, contentDescription = label, modifier = Modifier.size(36.dp))
+                            Image(bmp, contentDescription = label, modifier = Modifier.matchParentSize())
                         } else {
-                            WaveIconSkeletonBox(size = 34.dp, cornerRadius = 10.dp, accent = accent)
+                            WaveIconSkeletonBox(size = 36.dp, cornerRadius = 11.dp, accent = accent)
                         }
                     }
                     Spacer(Modifier.height(3.dp))
@@ -3436,7 +3447,7 @@ private fun ShortcutSearchResultRow(
             ) {
                 when {
                     shortcutIcon != null -> Image(shortcutIcon!!, contentDescription = null, modifier = Modifier.size(28.dp))
-                    parentAppIcon != null -> Image(parentAppIcon, contentDescription = null, modifier = Modifier.size(26.dp))
+                    parentAppIcon != null -> Image(parentAppIcon, contentDescription = null, modifier = Modifier.matchParentSize())
                     else -> ChevronRightGlyph(size = 14.dp, color = MutedFrostText)
                 }
             }
@@ -3446,14 +3457,14 @@ private fun ShortcutSearchResultRow(
                     modifier = Modifier
                         .size(18.dp)
                         .align(Alignment.BottomEnd)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(5.5.dp))
                         .background(ObsidianSurface)
-                        .border(1.2.dp, ObsidianSurface, CircleShape),
+                        .border(1.2.dp, ObsidianSurface, RoundedCornerShape(5.5.dp)),
                 ) {
                     Image(
                         bitmap = parentAppIcon,
                         contentDescription = parentDisplayName,
-                        modifier = Modifier.size(16.dp).clip(CircleShape),
+                        modifier = Modifier.size(16.dp).clip(RoundedCornerShape(5.dp)),
                     )
                 }
             }

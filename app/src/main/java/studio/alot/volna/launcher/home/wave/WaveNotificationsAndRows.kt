@@ -304,7 +304,9 @@ fun WaveFavoriteAppRow(
 
     val verticalPad = (9f * rowDensity).coerceIn(5f, 15f).dp
     val effectiveIconDp = ((iconSizeDp * 0.78f).coerceIn(30f, 76f) * rowDensity.coerceIn(0.85f, 1.15f)).toInt()
-    val iconPx = with(density) { effectiveIconDp.dp.roundToPx() }
+    val tileSizeDp = effectiveIconDp + 4
+    val tileCornerDp = (tileSizeDp * 0.30f).coerceIn(11f, 17f).dp
+    val iconPx = with(density) { tileSizeDp.dp.roundToPx() }
     val iconBitmap = rememberAppIcon(app, iconPx)
 
     Column(
@@ -453,7 +455,7 @@ fun WaveFavoriteAppRow(
             // App Icon + Mindful Friction Specular Progress Ring + Glowing Notification Dot
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size((effectiveIconDp + 8).dp).adaptiveIconJewelFrame(RoundedCornerShape(14.dp), accent),
+                modifier = Modifier.size(tileSizeDp.dp).adaptiveIconJewelFrame(RoundedCornerShape(tileCornerDp), accent),
             ) {
                 if (iconBitmap != null) {
                     Image(
@@ -461,7 +463,7 @@ fun WaveFavoriteAppRow(
                         contentDescription = displayLabel,
                         colorFilter = if (isMindful) DesaturatedMindfulFilter else null,
                         modifier = Modifier
-                            .size(effectiveIconDp.dp)
+                            .matchParentSize()
                             .graphicsLayer { alpha = if (isMindful) 0.80f else 1f },
                     )
                 } else {
@@ -493,13 +495,13 @@ fun WaveFavoriteAppRow(
                 }
 
                 if (hasNotificationDot && notifications.isEmpty()) {
-                    val ribbonDp = ((effectiveIconDp + 8) * 0.37f).coerceIn(19f, 23f).dp
+                    val ribbonDp = (tileSizeDp * 0.38f).coerceIn(18f, 23f).dp
                     NotificationDot(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .testTag("dot-${app.packageName}"),
                         size = ribbonDp,
-                        cornerRadius = 14.dp,
+                        cornerRadius = tileCornerDp,
                         tint = accent,
                         dimmed = isMindful,
                     )
@@ -1226,7 +1228,7 @@ fun WaveInlineFolderRow(
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             pair.forEach { app ->
                                 val bmp = rememberAppIcon(app, miniPx)
-                                Box(Modifier.size(((boxSize - 10) / 2).dp)) {
+                                Box(Modifier.size(((boxSize - 10) / 2).dp).clip(RoundedCornerShape(5.dp))) {
                                     bmp?.let { Image(it, contentDescription = null, modifier = Modifier.fillMaxSize()) }
                                 }
                             }
@@ -1876,7 +1878,7 @@ fun VolnaNotificationDetoxDialog(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(30.dp)
                                         .adaptiveIconJewelFrame(RoundedCornerShape(9.dp), accent),
                                 ) {
                                     bmp?.let {
@@ -1884,8 +1886,7 @@ fun VolnaNotificationDetoxDialog(
                                             bitmap = it,
                                             contentDescription = null,
                                             modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(RoundedCornerShape(7.dp))
+                                                .matchParentSize()
                                                 .graphicsLayer { alpha = if (isHidden) 0.56f else 1f },
                                         )
                                     }

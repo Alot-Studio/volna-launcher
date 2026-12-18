@@ -118,25 +118,27 @@ fun AppIcon(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            val tileSize = (iconSize + 2).dp
+            val tileCorner = (tileSize * 0.30f).coerceIn(11.dp, 17.dp)
             Box(
                 Modifier
-                    .size((iconSize + 6).dp)
-                    .adaptiveIconJewelFrame(RoundedCornerShape(14.dp), MaterialTheme.colorScheme.primary),
+                    .size(tileSize)
+                    .adaptiveIconJewelFrame(RoundedCornerShape(tileCorner), MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center,
             ) {
                 icon?.let {
                     Image(
                         it,
                         contentDescription = displayLabel,
-                        modifier = Modifier.size(iconSize.dp).clip(RoundedCornerShape(12.dp)),
+                        modifier = Modifier.matchParentSize(),
                     )
                 }
                 if (hasDot) {
-                    val ribbonDp = (iconSize * 0.38f).coerceIn(19f, 23f).dp
+                    val ribbonDp = (tileSize * 0.38f).coerceIn(18.dp, 23.dp)
                     NotificationDot(
                         modifier = Modifier.align(Alignment.TopEnd).testTag("dot-${app.packageName}"),
                         size = ribbonDp,
-                        cornerRadius = 14.dp,
+                        cornerRadius = tileCorner,
                     )
                 }
             }

@@ -1265,14 +1265,14 @@ fun GlassWorkspaceAppPickerDialog(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .adaptiveIconJewelFrame(RoundedCornerShape(10.dp), accent),
                         ) {
                             bmp?.let {
                                 Image(
                                     bitmap = it,
                                     contentDescription = null,
-                                    modifier = Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)),
+                                    modifier = Modifier.matchParentSize(),
                                 )
                             }
                         }

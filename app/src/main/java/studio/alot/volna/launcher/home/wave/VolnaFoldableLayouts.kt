@@ -836,7 +836,9 @@ fun VolnaAppPairCreatorDialog(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     if (bmp != null) {
-                        Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)))
+                        Box(Modifier.size(30.dp).adaptiveIconJewelFrame(RoundedCornerShape(9.dp), accent)) {
+                            Image(bitmap = bmp, contentDescription = null, modifier = Modifier.matchParentSize())
+                        }
                     }
                     Text(
                         text = customNames[app.packageName] ?: app.label,
@@ -1034,7 +1036,9 @@ fun VolnaTabletopFlexDeskDeck(
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                     ) {
                         if (bmp != null) {
-                            Image(bitmap = bmp, contentDescription = app.label, modifier = Modifier.size(34.dp))
+                            Box(Modifier.size(38.dp).adaptiveIconJewelFrame(RoundedCornerShape(11.5.dp), accent)) {
+                                Image(bitmap = bmp, contentDescription = app.label, modifier = Modifier.matchParentSize())
+                            }
                         }
                         Text(
                             text = customNames[app.packageName] ?: app.label,
@@ -1184,7 +1188,7 @@ private fun TaskbarAppTile(
             Image(
                 bitmap = bmp,
                 contentDescription = app.label,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.matchParentSize(),
             )
         }
         if (hasDot) {

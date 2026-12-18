@@ -525,14 +525,14 @@ fun WaveAppContextSheet(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(52.dp)
-                        .adaptiveIconJewelFrame(RoundedCornerShape(16.dp), accent),
+                        .size(50.dp)
+                        .adaptiveIconJewelFrame(RoundedCornerShape(15.dp), accent),
                 ) {
                     iconBmp?.let {
                         Image(
                             bitmap = it,
                             contentDescription = displayLabel,
-                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+                            modifier = Modifier.matchParentSize(),
                         )
                     }
                 }

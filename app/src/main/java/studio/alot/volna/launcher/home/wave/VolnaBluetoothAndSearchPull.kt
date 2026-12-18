@@ -664,16 +664,14 @@ private fun VolnaBluetoothMusicDeckWidget(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .adaptiveIconJewelFrame(RoundedCornerShape(14.dp), cardTint),
                 ) {
                     if (appIcon != null) {
                         Image(
                             bitmap = appIcon,
                             contentDescription = displayAppLabel,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(11.dp)),
+                            modifier = Modifier.matchParentSize(),
                         )
                     } else {
                         HeadphonesVectorGlyph(size = 20.dp, color = cardTint)
@@ -1031,14 +1029,14 @@ fun VolnaBluetoothMusicPickerDialog(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .adaptiveIconJewelFrame(RoundedCornerShape(10.dp), rowTint),
                     ) {
                         bmp?.let {
                             Image(
                                 bitmap = it,
                                 contentDescription = null,
-                                modifier = Modifier.size(31.dp).clip(RoundedCornerShape(8.dp)),
+                                modifier = Modifier.matchParentSize(),
                             )
                         }
                     }

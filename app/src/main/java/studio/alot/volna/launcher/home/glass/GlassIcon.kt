@@ -88,19 +88,20 @@ class IconCallbacks(
 @Composable
 fun GlassIconImage(app: AppEntry, size: Dp, modifier: Modifier = Modifier) {
     val sizePx = with(LocalDensity.current) { size.roundToPx() }
+    val corner = (size * 0.30f).coerceIn(10.dp, 17.dp)
+    val shape = RoundedCornerShape(corner)
     val icon = rememberAppIcon(app, sizePx, fullBleed = true)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
-            .adaptiveIconJewelFrame(SoftSquareShape, MaterialTheme.colorScheme.primary)
-            .padding(2.dp),
+            .adaptiveIconJewelFrame(shape, MaterialTheme.colorScheme.primary),
     ) {
         icon?.let {
             Image(
                 bitmap = it,
                 contentDescription = app.label,
-                modifier = Modifier.size((size - 4.dp).coerceAtLeast(16.dp)).clip(SoftSquareShape),
+                modifier = Modifier.matchParentSize(),
             )
         }
     }

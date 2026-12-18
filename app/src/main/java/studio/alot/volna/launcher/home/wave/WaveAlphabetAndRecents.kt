@@ -82,6 +82,7 @@ import studio.alot.volna.launcher.core.rememberAppIcon
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
+import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
 import studio.alot.volna.launcher.theme.specularGlass
 import java.text.Normalizer
 import kotlin.math.abs
@@ -245,7 +246,7 @@ fun WaveRecentAppsStrip(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(CircleShape)
+                    .adaptiveIconJewelFrame(RoundedCornerShape(11.dp), accent)
                     .combinedClickable(
                         onClick = {
                             HapticsEngine.stage1Snap(context)
@@ -257,7 +258,7 @@ fun WaveRecentAppsStrip(
                         },
                     ),
             ) {
-                icon?.let { Image(it, contentDescription = app.label, modifier = Modifier.size(32.dp)) }
+                icon?.let { Image(it, contentDescription = app.label, modifier = Modifier.matchParentSize()) }
             }
         }
     }
@@ -524,8 +525,13 @@ fun BoxScope.WaveGaussianAlphabetRail(
                                 )
                                 .padding(horizontal = 3.dp, vertical = 4.dp),
                         ) {
-                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                                bmp?.let { Image(it, contentDescription = displayName, modifier = Modifier.size(40.dp)) }
+                            Box(
+                                Modifier
+                                    .size(42.dp)
+                                    .adaptiveIconJewelFrame(RoundedCornerShape(13.dp), accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                bmp?.let { Image(it, contentDescription = displayName, modifier = Modifier.matchParentSize()) }
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(

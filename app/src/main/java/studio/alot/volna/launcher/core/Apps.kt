@@ -140,7 +140,7 @@ private fun buildIconCacheKey(
     } else {
         ""
     }
-    return "${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+    return "v3:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
 }
 
 private fun synthesizeBadgedVolnaGlassIcon(
@@ -150,15 +150,21 @@ private fun synthesizeBadgedVolnaGlassIcon(
     accent: Color,
     isDark: Boolean,
 ): Bitmap {
+    val densityDpi = context.resources.displayMetrics.densityDpi
     val glass = VolnaGlassIconSynthesizer.synthesizeIcon(
-        drawable = app.info.getIcon(0),
+        drawable = app.info.getIcon(densityDpi),
         sizePx = sizePx,
         accent = accent,
         isDark = isDark,
+        resources = context.resources,
     )
-    return context.packageManager
-        .getUserBadgedIcon(BitmapDrawable(context.resources, glass), app.user)
-        .toBitmap(sizePx, sizePx)
+    return if (app.user == android.os.Process.myUserHandle()) {
+        glass
+    } else {
+        context.packageManager
+            .getUserBadgedIcon(BitmapDrawable(context.resources, glass), app.user)
+            .toBitmap(sizePx, sizePx)
+    }
 }
 
 private fun renderAndCacheAppIcon(
@@ -239,16 +245,16 @@ suspend fun prewarmAppIconsInBackground(
         if (sizePx <= 0) continue
         for (app in apps) {
             val ov = overrides[app.packageName]
-            val key = buildIconCacheKey(app, sizePx, false, effectivePack, ov, day, accentArgb, isDark)
+            val key = buildIconCacheKey(app, sizePx, true, effectivePack, ov, day, accentArgb, isDark)
             if (IconCache[key] == null) {
-                runCatching { renderAndCacheAppIcon(context, app, sizePx, false, effectivePack, ov, day, key, accent, isDark) }
+                runCatching { renderAndCacheAppIcon(context, app, sizePx, true, effectivePack, ov, day, key, accent, isDark) }
             }
         }
     }
 }
 
 @Composable
-fun rememberAppIcon(app: AppEntry, sizePx: Int, fullBleed: Boolean = false): ImageBitmap? {
+fun rememberAppIcon(app: AppEntry, sizePx: Int, fullBleed: Boolean = true): ImageBitmap? {
     val context = LocalContext.current
     val waveState by WaveStateRepository.state.collectAsState()
     val configIconPack = LocalIconPack.current
@@ -279,22 +285,37 @@ private fun defaultSystemIconBitmap(context: Context, app: AppEntry, sizePx: Int
 private fun fullBleedIcon(context: Context, app: AppEntry, sizePx: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val drawable = app.info.getIcon(0)
+    val drawable = app.info.getIcon(context.resources.displayMetrics.densityDpi)
     if (drawable is AdaptiveIconDrawable) {
-        val inset = sizePx / 4
+        val inset = (sizePx * 0.22f).toInt()
         listOfNotNull(drawable.background, drawable.foreground).forEach {
-            it.setBounds(-inset, -inset, sizePx + inset, sizePx + inset)
-            it.draw(canvas)
+            val m = it.constantState?.newDrawable(context.resources)?.mutate() ?: it.mutate()
+            m.setBounds(-inset, -inset, sizePx + inset, sizePx + inset)
+            m.draw(canvas)
         }
     } else {
-        canvas.drawColor(android.graphics.Color.WHITE)
-        val pad = sizePx / 8
-        drawable.setBounds(pad, pad, sizePx - pad, sizePx - pad)
-        drawable.draw(canvas)
+        val probe = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val probeCanvas = Canvas(probe)
+        val m = drawable.constantState?.newDrawable(context.resources)?.mutate() ?: drawable.mutate()
+        m.setBounds(0, 0, sizePx, sizePx)
+        m.draw(probeCanvas)
+        val px = IntArray(sizePx * sizePx)
+        probe.getPixels(px, 0, sizePx, 0, 0, sizePx, sizePx)
+        if (VolnaGlassIconSynthesizer.hasTransparentSilhouette(px, sizePx, sizePx)) {
+            val pad = (sizePx * 0.08f).toInt()
+            m.setBounds(pad, pad, sizePx - pad, sizePx - pad)
+            m.draw(canvas)
+        } else {
+            canvas.drawBitmap(probe, 0f, 0f, null)
+        }
     }
-    return context.packageManager
-        .getUserBadgedIcon(BitmapDrawable(context.resources, bitmap), app.user)
-        .toBitmap(sizePx, sizePx)
+    return if (app.user == android.os.Process.myUserHandle()) {
+        bitmap
+    } else {
+        context.packageManager
+            .getUserBadgedIcon(BitmapDrawable(context.resources, bitmap), app.user)
+            .toBitmap(sizePx, sizePx)
+    }
 }
 
 fun writeAppListForTools(context: Context, apps: List<AppEntry>) {

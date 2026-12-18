@@ -1676,14 +1676,14 @@ fun WaveKdeConnectBottomBridgeCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size((effectiveIconDp + 4).dp)
-                    .adaptiveIconJewelFrame(RoundedCornerShape(13.dp), kdeTint),
+                    .size(effectiveIconDp.dp)
+                    .adaptiveIconJewelFrame(RoundedCornerShape((effectiveIconDp * 0.30f).coerceIn(11f, 15f).dp), kdeTint),
             ) {
                 iconBmp?.let {
                     Image(
                         bitmap = it,
                         contentDescription = displayLabel,
-                        modifier = Modifier.size((effectiveIconDp - 2).dp),
+                        modifier = Modifier.matchParentSize(),
                     )
                 }
             }
@@ -2072,7 +2072,7 @@ fun WaveAudioReflexPill(
                 Box(
                     modifier = Modifier
                         .size(30.dp)
-                        .clip(CircleShape)
+                        .adaptiveIconJewelFrame(RoundedCornerShape(9.dp), accent)
                         .clickable {
                             HapticsEngine.stage1Snap(context)
                             openApp(context, app)
@@ -2080,7 +2080,7 @@ fun WaveAudioReflexPill(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    bmp?.let { Image(it, contentDescription = app.label, modifier = Modifier.size(28.dp)) }
+                    bmp?.let { Image(it, contentDescription = app.label, modifier = Modifier.matchParentSize()) }
                 }
             }
 

@@ -96,7 +96,7 @@ fun FolderIcon(folder: Folder, config: LauncherConfig, modifier: Modifier = Modi
 @Composable
 private fun MiniIcon(app: AppEntry, sizeDp: Int) {
     val px = with(LocalDensity.current) { sizeDp.dp.roundToPx() }
-    Box(Modifier.size(sizeDp.dp)) {
+    Box(Modifier.size(sizeDp.dp).clip(RoundedCornerShape((sizeDp * 0.30f).dp))) {
         rememberAppIcon(app, px)?.let { Image(it, contentDescription = null, modifier = Modifier.size(sizeDp.dp)) }
     }
 }

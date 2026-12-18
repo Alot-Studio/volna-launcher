@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -83,31 +84,41 @@ fun Modifier.adaptiveIconJewelFrame(
 ): Modifier {
     val isDark = LocalIsDarkTheme.current
     val pedestalFill = if (isDark) {
-        Color.White.copy(alpha = 0.045f)
+        Color.White.copy(alpha = 0.06f)
     } else {
-        Color.White.copy(alpha = 0.44f)
+        Color.White.copy(alpha = 0.56f)
     }
     val rimBrush = if (isDark) {
         Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.20f),
-                accentTint.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.06f),
+                Color.White.copy(alpha = 0.30f),
+                accentTint.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.10f),
             ),
         )
     } else {
         Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.85f),
-                Color(0xFF0F172A).copy(alpha = 0.13f),
-                accentTint.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.92f),
+                accentTint.copy(alpha = 0.28f),
+                Color(0xFF0F172A).copy(alpha = 0.15f),
             ),
         )
     }
+    // Variant A (Single-Contour Flush Tile): clips icon & translucent base to ONE exact shape and draws
+    // the frosted specular hairline rim ON TOP of the icon so opaque full-bleed tiles never hide the border!
     return this
         .clip(shape)
         .background(pedestalFill, shape)
-        .border(width = 0.85.dp, brush = rimBrush, shape = shape)
+        .drawWithContent {
+            drawContent()
+            val outline = shape.createOutline(size, layoutDirection, this)
+            drawOutline(
+                outline = outline,
+                brush = rimBrush,
+                style = Stroke(width = 1.75.dp.toPx()),
+            )
+        }
 }
 
 /**
