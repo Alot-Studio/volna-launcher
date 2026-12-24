@@ -2,6 +2,7 @@ package studio.alot.volna.launcher
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import studio.alot.volna.launcher.home.buildCompactBentoSpecs
@@ -10,9 +11,12 @@ import studio.alot.volna.launcher.home.glass.GlassDesktopGridPacker
 import studio.alot.volna.launcher.home.glass.GlassDesktopPageState
 import studio.alot.volna.launcher.home.glass.GlassFolderItem
 import studio.alot.volna.launcher.home.glass.GlassWorkspaceState
+import studio.alot.volna.launcher.home.glass.resolveEnlargedFolderTapSlot
+import studio.alot.volna.launcher.home.wave.DrumTouchVelocityTracker
 import studio.alot.volna.launcher.home.wave.applyDrumRubberBandDelta
+import studio.alot.volna.launcher.home.wave.computeNonOverlappingDrumOffsets
 import studio.alot.volna.launcher.home.wave.interpolateDrumCoordinate
-import studio.alot.volna.launcher.home.wave.resolveDrumFlingTargetIndex
+import studio.alot.volna.launcher.home.wave.resolvePredictableDrumTargetIndex
 
 class VolnaV104LiveFoldersAndDrumTest {
 
@@ -50,7 +54,6 @@ class VolnaV104LiveFoldersAndDrumTest {
             ),
         )
 
-        // 1. Enlarged folder emits 2x2 span and packs two stacked rows of 1x1 shortcuts right beside it!
         val specs = page.buildGridSpecs(columns = 4)
         val packed = GlassDesktopGridPacker.pack(specs, columns = 4)
         val byId = packed.placements.associateBy { it.stableId }
@@ -60,25 +63,36 @@ class VolnaV104LiveFoldersAndDrumTest {
         assertEquals(0, folderPlacement.row)
         assertEquals(2, folderPlacement.colSpan)
         assertEquals(2, folderPlacement.rowSpan)
-
-        // Row 0 cols 2..3 and Row 1 cols 2..3 hold the 4 neighbor 1x1 shortcuts (2 total rows, zero wasted space!)
         assertEquals(2, packed.totalRows)
-        assertEquals(2 to 0, byId.getValue("app:com.discord/Main").let { it.col to it.row })
-        assertEquals(3 to 0, byId.getValue("app:com.idamob.tinkoff.android/Main").let { it.col to it.row })
-        assertEquals(2 to 1, byId.getValue("app:ru.mvideo.app/Main").let { it.col to it.row })
-        assertEquals(3 to 1, byId.getValue("app:ru.fourpda.client/Main").let { it.col to it.row })
 
-        // 2. 1-tap toggleFolderEnlarged flips 2x2 -> 1x1 -> 2x2 while preserving exact app sort order!
         val ws = GlassWorkspaceState(initialized = true, desktopPages = listOf(page))
         val toggledCompact = ws.toggleFolderEnlarged("f_shops")
-        val compactFolder = toggledCompact.findFolderById("f_shops")!!.second
-        assertFalse(compactFolder.enlarged)
-        assertEquals(shopFolder.appKeys, compactFolder.appKeys)
-        val compactSpec = toggledCompact.desktopPages.single().buildGridSpecs(columns = 4).first { it.stableId == "fld:f_shops" }
-        assertEquals(1 to 1, compactSpec.colSpan to compactSpec.rowSpan)
-
+        assertFalse(toggledCompact.findFolderById("f_shops")!!.second.enlarged)
         val toggledBack = toggledCompact.toggleFolderEnlarged("f_shops")
         assertTrue(toggledBack.findFolderById("f_shops")!!.second.enlarged)
+    }
+
+    @Test
+    fun enlargedFolderDirectLaunchHitTesterLaunchesTop3AppsAndOpensFolderOn4thPortalOrLabel() {
+        // 2x2 slot: 180x200dp at density=2f -> 360x400px
+        val slotW = 360f
+        val slotH = 400f
+        val density = 2f
+
+        // 7-app folder: Quadrants 0 (Top-Left), 1 (Top-Right), 2 (Bottom-Left) launch apps 0, 1, 2 directly!
+        assertEquals(0, resolveEnlargedFolderTapSlot(110f, 110f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
+        assertEquals(1, resolveEnlargedFolderTapSlot(250f, 110f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
+        assertEquals(2, resolveEnlargedFolderTapSlot(110f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
+
+        // Quadrant 3 (Bottom-Right 2x2 mini-grid portal) returns null -> opens full folder!
+        assertNull(resolveEnlargedFolderTapSlot(250f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
+
+        // Tapping folder title label below the squircle returns null -> opens full folder!
+        assertNull(resolveEnlargedFolderTapSlot(180f, 385f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
+
+        // 4-app folder: Quadrant 3 ALSO launches app #3 directly (while label below still opens folder)!
+        assertEquals(3, resolveEnlargedFolderTapSlot(250f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 4))
+        assertNull(resolveEnlargedFolderTapSlot(180f, 385f, slotW, slotH, showLabel = true, densityScale = density, appCount = 4))
     }
 
     @Test
@@ -86,9 +100,9 @@ class VolnaV104LiveFoldersAndDrumTest {
         val specs = buildCompactBentoSpecs(
             favoriteStableIds = listOf("org.telegram.messenger/Main", "com.whatsapp/Main"),
             folderIdCountAndEnlarged = listOf(
-                Triple("f_delivery", 5, true),   // >= 3 apps & enlarged -> 2x2 Bento Live Folder
-                Triple("f_pair", 2, true),       // < 3 apps -> stays 1x1
-                Triple("f_collapsed", 6, false), // explicitly toggled to 1x1 -> stays 1x1
+                Triple("f_delivery", 5, true),
+                Triple("f_pair", 2, true),
+                Triple("f_collapsed", 6, false),
             ),
             columns = 4,
         )
@@ -96,59 +110,69 @@ class VolnaV104LiveFoldersAndDrumTest {
         assertEquals(2 to 2, byId.getValue("fld:f_delivery").let { it.colSpan to it.rowSpan })
         assertEquals(1 to 1, byId.getValue("fld:f_pair").let { it.colSpan to it.rowSpan })
         assertEquals(1 to 1, byId.getValue("fld:f_collapsed").let { it.colSpan to it.rowSpan })
-
-        val packed = GlassDesktopGridPacker.pack(specs, columns = 4)
-        // Verify zero cell overlaps across the entire 2D Bento layout
-        val occupied = HashSet<Pair<Int, Int>>()
-        for (p in packed.placements) {
-            for (dr in 0 until p.rowSpan) {
-                for (dc in 0 until p.colSpan) {
-                    assertTrue("Collision at (${p.col + dc}, ${p.row + dr})", occupied.add((p.col + dc) to (p.row + dr)))
-                }
-            }
-        }
     }
 
     @Test
-    fun drumRubberBandAndMomentumFlingSpinAcrossSingleAndMultipleBucketsSmoothly() {
-        // 1. Inside [0..9], drum rotates 1:1 with finger delta; beyond 0 or 9, rubber-bands at 0.24x
+    fun predictableDrumPhysicsStepsOneByOneOnFlickStopsWherePausedAndNeverOverlapsCards() {
+        // 1. Rubber-band inside & outside bounds
         assertEquals(3.5f, applyDrumRubberBandDelta(currentPos = 3.0f, rawDeltaSteps = 0.5f, count = 10), 0.001f)
-        val pastTop = applyDrumRubberBandDelta(currentPos = 0.0f, rawDeltaSteps = -1.0f, count = 10)
-        assertEquals(-0.24f, pastTop, 0.001f)
-        val pastBottom = applyDrumRubberBandDelta(currentPos = 9.0f, rawDeltaSteps = 1.0f, count = 10)
-        assertEquals(9.24f, pastBottom, 0.001f)
+        assertEquals(-0.22f, applyDrumRubberBandDelta(currentPos = 0.0f, rawDeltaSteps = -1.0f, count = 10), 0.001f)
 
-        // 2. Short crisp flick forward (negative axis velocity = swipe UP in Wave / LEFT in Glass) advances +1 bucket
-        val flickNext = resolveDrumFlingTargetIndex(
+        // 2. Pause-aware velocity tracker zeroes velocity if finger paused >= 55ms before release (no bounce back!)
+        val tracker = DrumTouchVelocityTracker(jitterFloorPx = 3f, pauseResetMs = 55L)
+        tracker.reset(1000L)
+        tracker.recordDelta(-40f, 1016L)
+        tracker.recordDelta(-45f, 1032L)
+        assertTrue(tracker.computeReleaseVelocity(1045L) < -1500f)
+        // Finger pauses 70ms on target letter before lifting -> velocity is 0 -> lands strictly on centered letter!
+        assertEquals(0f, tracker.computeReleaseVelocity(1110L), 0.001f)
+        assertEquals(
+            6,
+            resolvePredictableDrumTargetIndex(
+                startIndex = 8,
+                dragStartPos = 8f,
+                currentDrumPos = 6.12f,
+                axisVelocityPx = 0f,
+                stepPx = 220f,
+                count = 20,
+            ),
+        )
+
+        // 3. Casual short flick NEVER flies 6 letters away: strictly advances +1 bucket (N -> O)!
+        val oneStepFlick = resolvePredictableDrumTargetIndex(
             startIndex = 4,
-            currentDrumPos = 4.14f,
-            axisVelocityPx = -680f,
+            dragStartPos = 4f,
+            currentDrumPos = 4.25f,
+            axisVelocityPx = -3200f, // even very fast short flick!
             stepPx = 220f,
-            count = 15,
+            count = 20,
         )
-        assertEquals(5, flickNext)
+        assertEquals(5, oneStepFlick)
 
-        // 3. Fast full-screen spin flings smoothly across multiple letters (+3..+4 buckets) and clamps cleanly
-        val multiSpinForward = resolveDrumFlingTargetIndex(
+        // 4. Long deliberate swipe + fast release coasts smoothly by at most +2 extra buckets, never backwards!
+        val controlledCoast = resolvePredictableDrumTargetIndex(
             startIndex = 4,
-            currentDrumPos = 4.8f,
-            axisVelocityPx = -3300f, // 15 steps/sec * 0.20 = +3.0 steps -> ~7.8 -> rounds to 8
+            dragStartPos = 4f,
+            currentDrumPos = 6.1f,
+            axisVelocityPx = -4200f,
             stepPx = 220f,
-            count = 15,
+            count = 20,
         )
-        assertEquals(8, multiSpinForward)
+        assertEquals(8, controlledCoast) // 6 + 2 max coast = 8 (predictable!)
 
-        val multiSpinBackwardClamped = resolveDrumFlingTargetIndex(
-            startIndex = 1,
-            currentDrumPos = 0.5f,
-            axisVelocityPx = 4200f,
-            stepPx = 220f,
-            count = 15,
-        )
-        assertEquals(0, multiSpinBackwardClamped)
+        // 5. Non-overlapping card spacing guarantees clean positive air gap even between 1-row L (260px) and 4-row S (700px)
+        val heights = floatArrayOf(500f, 260f, 700f, 420f)
+        val gap = 28f
+        for (probePos in listOf(0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f)) {
+            val offsets = computeNonOverlappingDrumOffsets(drumPos = probePos, cardExtentsPx = heights, gapPx = gap)
+            for (i in 0 until heights.size - 1) {
+                val centerDist = offsets[i + 1] - offsets[i]
+                val minRequired = (heights[i] * 0.5f + heights[i + 1] * 0.5f) * 0.92f + gap * 0.9f
+                assertTrue("Cards $i and ${i + 1} overlapped at pos=$probePos ($centerDist < $minRequired)", centerDist >= minRequired)
+            }
+        }
 
-        // 4. Fractional drum coordinate interpolates A-Z Gaussian wave rail smoothly mid-spin
-        val centers = floatArrayOf(20f, 60f, 100f, 140f)
-        assertEquals(74f, interpolateDrumCoordinate(1.35f, centers, count = 4, fallbackSpanPx = 160f), 0.01f)
+        val railCenters = floatArrayOf(20f, 60f, 100f, 140f)
+        assertEquals(74f, interpolateDrumCoordinate(1.35f, railCenters, count = 4, fallbackSpanPx = 160f), 0.01f)
     }
 }

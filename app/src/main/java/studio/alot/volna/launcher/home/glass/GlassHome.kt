@@ -3188,6 +3188,7 @@ private fun GlassWorkspaceGrid(
             val measuredBoundsById = remember { mutableStateMapOf<String, Rect>() }
             val measuredHeroSlotBounds = remember { mutableStateMapOf<String, Rect>() }
             val pressedRootByItem = remember { mutableStateMapOf<String, Offset>() }
+            val pressedQuadrantByItem = remember { mutableStateMapOf<String, Int>() }
             val measuredRemoveBadgeById = remember { mutableStateMapOf<String, Rect>() }
             val currentVisualPosById = remember { HashMap<String, Offset>() }
 
@@ -3254,14 +3255,13 @@ private fun GlassWorkspaceGrid(
             fun Modifier.unifiedTileGestures(
                 itemId: String,
                 coordsProvider: () -> LayoutCoordinates?,
-                onPressedRootChange: (Offset?) -> Unit = {},
-                onTapNormal: (Offset) -> Unit,
+                onPressedChange: (Offset?, Offset?) -> Unit = { _, _ -> },
+                onTapNormal: (Offset, Offset) -> Unit,
                 onTapWiggling: () -> Unit,
                 onTapRemoveBadge: () -> Unit,
                 onHoldWithoutDrag: () -> Unit,
             ): Modifier = this.pointerInput(itemId) {
                 val slop = viewConfiguration.touchSlop
-                val holdMs = 420L
                 val badgeCornerZonePx = 34.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = true)
@@ -3305,12 +3305,9 @@ private fun GlassWorkspaceGrid(
                             }
                         }
                     } else {
-                        // Consume `down` immediately so parent empty-desktop `detectTapGestures(onLongPress)`
-                        // NEVER arms on top of a folder or app shortcut (while Scrollable / HorizontalPager
-                        // still tracks movement normally because Scrollable uses `requireUnconsumed = false`)!
                         down.consume()
                         val initialRootPos = coordsProvider()?.takeIf { it.isAttached }?.localToRoot(startPos) ?: Offset.Zero
-                        onPressedRootChange(initialRootPos)
+                        onPressedChange(startPos, initialRootPos)
                         var releaseLocalPos = startPos
                         var movedBeforeHold = false
                         var upBeforeHold = false
@@ -3336,11 +3333,11 @@ private fun GlassWorkspaceGrid(
                                 }
                             }
                         } == null
-                        onPressedRootChange(null)
+                        onPressedChange(null, null)
 
                         if (upBeforeHold && !movedBeforeHold && !VolnaPullGestureGuard.isSuppressed()) {
                             val tapRoot = coordsProvider()?.takeIf { it.isAttached }?.localToRoot(releaseLocalPos) ?: initialRootPos
-                            onTapNormal(tapRoot)
+                            onTapNormal(releaseLocalPos, tapRoot)
                         } else if (timedOut && !movedBeforeHold && !VolnaPullGestureGuard.isSuppressed()) {
                             var startedDrag = false
                             var releasedDuringWindow = false
@@ -3583,6 +3580,96 @@ private fun GlassWorkspaceGrid(
                             if (cell != null) {
                                 val folder = cell.folder
                                 val app = if (cell.kind == GlassDesktopCell.KIND_APP) byKey[cell.appKey] else null
+                                val slotWPx = with(density) { slotW.toPx() }
+                                val slotHPx = with(density) { slotH.toPx() }
+
+                                // Always keep live callbacks updated across recompositions (e.g. toggling 1x1 <-> 2x2 or editing folder apps!)
+                                val livePressedHandler by rememberUpdatedState<(Offset?, Offset?) -> Unit> { localPt, rootPt ->
+                                    if (localPt == null || rootPt == null) {
+                                        pressedRootByItem.remove(itemId)
+                                        pressedQuadrantByItem.remove(itemId)
+                                    } else {
+                                        pressedRootByItem[itemId] = rootPt
+                                        if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder?.enlarged == true && placement.colSpan >= 2) {
+                                            val q = resolveEnlargedFolderQuadrant(
+                                                localTapX = localPt.x,
+                                                localTapY = localPt.y,
+                                                slotWidthPx = slotWPx,
+                                                slotHeightPx = slotHPx,
+                                                showLabel = config.home.showLabels,
+                                                densityScale = density.density,
+                                                isRtl = rtl,
+                                            )
+                                            if (q != null) pressedQuadrantByItem[itemId] = q else pressedQuadrantByItem.remove(itemId)
+                                        }
+                                    }
+                                }
+                                val liveTapNormalHandler by rememberUpdatedState<(Offset, Offset) -> Unit> { localPt, tapRoot ->
+                                    if (!isGhostAnchorOnly) {
+                                        if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
+                                            val fApps = folder.appKeys.mapNotNull { byKey[it] }
+                                            val isEnlarged = folder.enlarged && placement.colSpan >= 2 && placement.rowSpan >= 2
+                                            var launchedHero: AppEntry? = null
+                                            if (isEnlarged && fApps.isNotEmpty()) {
+                                                // 1. Primary deterministic local-quadrant hit test (immune to stale bounds or pager scroll lag!)
+                                                val localSlot = resolveEnlargedFolderTapSlot(
+                                                    localTapX = localPt.x,
+                                                    localTapY = localPt.y,
+                                                    slotWidthPx = slotWPx,
+                                                    slotHeightPx = slotHPx,
+                                                    showLabel = config.home.showLabels,
+                                                    densityScale = density.density,
+                                                    isRtl = rtl,
+                                                    appCount = fApps.size,
+                                                )
+                                                if (localSlot != null) {
+                                                    launchedHero = fApps.getOrNull(localSlot)
+                                                } else {
+                                                    // 2. Fallback measured root bounds check
+                                                    val directLimit = if (fApps.size <= 4) 4 else 3
+                                                    val hitPadPx = with(density) { 5.dp.toPx() }
+                                                    for (sIdx in 0 until minOf(directLimit, fApps.size)) {
+                                                        val rect = measuredHeroSlotBounds["$itemId#$sIdx"]?.inflate(hitPadPx)
+                                                        if (rect != null && rect.contains(tapRoot)) {
+                                                            launchedHero = fApps[sIdx]
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            HapticsEngine.stage1Snap(context)
+                                            if (launchedHero != null) {
+                                                openApp(context, launchedHero)
+                                            } else {
+                                                onOpenFolder(folder)
+                                            }
+                                        } else if (app != null) {
+                                            HapticsEngine.stage1Snap(context)
+                                            openApp(context, app)
+                                        }
+                                    }
+                                }
+                                val liveTapWigglingHandler by rememberUpdatedState {
+                                    if (!isGhostAnchorOnly && cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
+                                        HapticsEngine.stage1Snap(context)
+                                        onOpenFolder(folder)
+                                    }
+                                }
+                                val liveTapRemoveHandler by rememberUpdatedState {
+                                    if (!isGhostAnchorOnly) {
+                                        HapticsEngine.stage1Snap(context)
+                                        onRemoveCellFromScreen(itemId)
+                                    }
+                                }
+                                val liveHoldHandler by rememberUpdatedState {
+                                    if (!isGhostAnchorOnly) {
+                                        if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
+                                            onLongPressFolder(folder, measuredBoundsById[itemId] ?: Rect.Zero)
+                                        } else if (app != null) {
+                                            onLongPressApp(app, measuredBoundsById[itemId] ?: Rect.Zero, itemId)
+                                        }
+                                    }
+                                }
 
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -3595,60 +3682,11 @@ private fun GlassWorkspaceGrid(
                                         .unifiedTileGestures(
                                             itemId = itemId,
                                             coordsProvider = { tileCoords },
-                                            onPressedRootChange = { rootPt ->
-                                                if (rootPt == null) pressedRootByItem.remove(itemId)
-                                                else pressedRootByItem[itemId] = rootPt
-                                            },
-                                            onTapNormal = { tapRoot ->
-                                                if (!isGhostAnchorOnly) {
-                                                    if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
-                                                        val fApps = folder.appKeys.mapNotNull { byKey[it] }
-                                                        val isEnlarged = folder.enlarged && placement.colSpan >= 2 && placement.rowSpan >= 2
-                                                        var launchedHero: AppEntry? = null
-                                                        if (isEnlarged && fApps.isNotEmpty()) {
-                                                            val directLimit = if (fApps.size <= 4) 4 else 3
-                                                            val hitPadPx = with(density) { 4.dp.toPx() }
-                                                            for (sIdx in 0 until minOf(directLimit, fApps.size)) {
-                                                                val rect = measuredHeroSlotBounds["$itemId#$sIdx"]?.inflate(hitPadPx)
-                                                                if (rect != null && rect.contains(tapRoot)) {
-                                                                    launchedHero = fApps[sIdx]
-                                                                    break
-                                                                }
-                                                            }
-                                                        }
-                                                        HapticsEngine.stage1Snap(context)
-                                                        if (launchedHero != null) {
-                                                            openApp(context, launchedHero)
-                                                        } else {
-                                                            onOpenFolder(folder)
-                                                        }
-                                                    } else if (app != null) {
-                                                        HapticsEngine.stage1Snap(context)
-                                                        openApp(context, app)
-                                                    }
-                                                }
-                                            },
-                                            onTapWiggling = {
-                                                if (!isGhostAnchorOnly && cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
-                                                    HapticsEngine.stage1Snap(context)
-                                                    onOpenFolder(folder)
-                                                }
-                                            },
-                                            onTapRemoveBadge = {
-                                                if (!isGhostAnchorOnly) {
-                                                    HapticsEngine.stage1Snap(context)
-                                                    onRemoveCellFromScreen(itemId)
-                                                }
-                                            },
-                                            onHoldWithoutDrag = {
-                                                if (!isGhostAnchorOnly) {
-                                                    if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
-                                                        onLongPressFolder(folder, measuredBoundsById[itemId] ?: Rect.Zero)
-                                                    } else if (app != null) {
-                                                        onLongPressApp(app, measuredBoundsById[itemId] ?: Rect.Zero, itemId)
-                                                    }
-                                                }
-                                            },
+                                            onPressedChange = { lPt, rPt -> livePressedHandler(lPt, rPt) },
+                                            onTapNormal = { lPt, rPt -> liveTapNormalHandler(lPt, rPt) },
+                                            onTapWiggling = { liveTapWigglingHandler() },
+                                            onTapRemoveBadge = { liveTapRemoveHandler() },
+                                            onHoldWithoutDrag = { liveHoldHandler() },
                                         )
                                         .graphicsLayer {
                                             val cur = visualAnim.value
@@ -3697,6 +3735,7 @@ private fun GlassWorkspaceGrid(
                                                     slotWidthDp = slotW,
                                                     slotHeightDp = slotH,
                                                     pressedRootOffset = pressedRootByItem[itemId],
+                                                    pressedQuadrant = pressedQuadrantByItem[itemId],
                                                     gridManagedGestures = true,
                                                     onOpenFolder = { onOpenFolder(folder) },
                                                     onLongPressFolder = {

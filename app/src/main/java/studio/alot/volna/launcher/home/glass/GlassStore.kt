@@ -1027,3 +1027,69 @@ class GlassStore(context: Context, private val configFavorites: List<String>) {
         const val MAX_DOCK_SLOTS = 5
     }
 }
+
+
+/**
+ * Pure local-coordinate hit-tester for enlarged `2×2` Glass Live Folder tiles:
+ * - Maps a tap inside the `2×2` Specular-Glass squircle to quadrant `0` (Top-Left), `1` (Top-Right),
+ *   `2` (Bottom-Left), or `3` (Bottom-Right).
+ * - Returns the direct-launch app index (`0..2` when `appCount > 4`, or `0..3` when `appCount <= 4`),
+ *   or `null` when the tap hits the 4th `2×2` mini-grid portal, an empty slot, or the folder title label below.
+ */
+fun resolveEnlargedFolderQuadrant(
+    localTapX: Float,
+    localTapY: Float,
+    slotWidthPx: Float,
+    slotHeightPx: Float,
+    showLabel: Boolean,
+    densityScale: Float,
+    isRtl: Boolean = false,
+): Int? {
+    if (slotWidthPx <= 1f || slotHeightPx <= 1f) return null
+    val dp = densityScale.coerceAtLeast(0.5f)
+    val labelReservePx = (if (showLabel) 24f else 6f) * dp
+    val boxSidePx = minOf(slotWidthPx - 14f * dp, slotHeightPx - labelReservePx)
+        .coerceIn(92f * dp, 194f * dp)
+    val totalColHeightPx = boxSidePx + (if (showLabel) 20f * dp else 0f)
+    val boxLeft = (slotWidthPx - boxSidePx) * 0.5f
+    val boxTop = (slotHeightPx - totalColHeightPx) * 0.5f
+    val boxRight = boxLeft + boxSidePx
+    val boxBottom = boxTop + boxSidePx
+
+    if (localTapX < boxLeft || localTapX > boxRight || localTapY < boxTop || localTapY > boxBottom) {
+        return null
+    }
+    val relX = (localTapX - boxLeft) / boxSidePx.coerceAtLeast(1f)
+    val relY = (localTapY - boxTop) / boxSidePx.coerceAtLeast(1f)
+    val col = if (isRtl) {
+        if (relX >= 0.5f) 0 else 1
+    } else {
+        if (relX < 0.5f) 0 else 1
+    }
+    val row = if (relY < 0.5f) 0 else 1
+    return row * 2 + col
+}
+
+fun resolveEnlargedFolderTapSlot(
+    localTapX: Float,
+    localTapY: Float,
+    slotWidthPx: Float,
+    slotHeightPx: Float,
+    showLabel: Boolean,
+    densityScale: Float,
+    isRtl: Boolean = false,
+    appCount: Int,
+): Int? {
+    if (appCount <= 0) return null
+    val q = resolveEnlargedFolderQuadrant(
+        localTapX = localTapX,
+        localTapY = localTapY,
+        slotWidthPx = slotWidthPx,
+        slotHeightPx = slotHeightPx,
+        showLabel = showLabel,
+        densityScale = densityScale,
+        isRtl = isRtl,
+    ) ?: return null
+    val directLaunchLimit = if (appCount <= 4) 4 else 3
+    return if (q < directLaunchLimit && q < appCount) q else null
+}

@@ -322,10 +322,6 @@ private fun CompactBentoFolderTile(
                     fillAlpha = 0.52f,
                     cornerRadiusDp = 24.dp,
                 )
-                .clickable(onClickLabel = stringResource(R.string.open_folder, model.name)) {
-                    HapticsEngine.stage1Snap(context)
-                    open = true
-                }
                 .padding(innerPad),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -370,6 +366,10 @@ private fun CompactBentoFolderTile(
                                                 Modifier
                                                     .clip(RoundedCornerShape(corner))
                                                     .background(Color.White.copy(alpha = 0.05f))
+                                                    .clickable {
+                                                        HapticsEngine.stage1Snap(context)
+                                                        open = true
+                                                    }
                                             },
                                         ),
                                 ) {

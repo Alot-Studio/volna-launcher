@@ -128,6 +128,9 @@ import studio.alot.volna.launcher.home.wave.AlphabetBucket
 import studio.alot.volna.launcher.home.wave.applyDrumRubberBandDelta
 import studio.alot.volna.launcher.home.wave.interpolateDrumCoordinate
 import studio.alot.volna.launcher.home.wave.resolveDrumFlingTargetIndex
+import studio.alot.volna.launcher.home.wave.DrumTouchVelocityTracker
+import studio.alot.volna.launcher.home.wave.computeNonOverlappingDrumOffsets
+import studio.alot.volna.launcher.home.wave.resolvePredictableDrumTargetIndex
 import kotlin.math.cos
 import kotlin.math.sin
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
@@ -210,20 +213,20 @@ fun GlassContinuousAlphabetOverlay(
     val safeIdx = selectedIdx.coerceIn(0, buckets.lastIndex)
     val maxArchPx = with(density) { 26.dp.toPx() }
     val sigmaPx = with(density) { 46.dp.toPx() }
-    val drumStepPx = with(density) { 164.dp.toPx() }
-    val cylinderRadiusPx = with(density) { 216.dp.toPx() }
+    val drumStepPx = with(density) { 128.dp.toPx() }
+    val interCardGapPx = with(density) { 14.dp.toPx() }
+    val jitterFloorPx = with(density) { 1.4.dp.toPx() }
 
     var railRootLeftPx by remember { mutableFloatStateOf(0f) }
     var railWidthPx by remember { mutableFloatStateOf(1f) }
+    var cardSlotWidthPx by remember { mutableFloatStateOf(with(density) { 340.dp.toPx() }) }
     val letterLocalCentersX = remember(buckets.size) { FloatArray(buckets.size) { Float.NaN } }
-    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var frontCardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var waveBarBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var overlayRootTopLeft by remember { mutableStateOf(Offset.Zero) }
 
-    // Continuous 120Hz Horizontal 3D Drum state
     val drumPos = remember(buckets.size) { Animatable(safeIdx.toFloat()) }
     var localDrumDragging by remember { mutableStateOf(false) }
-    var drumStartIdx by remember { mutableIntStateOf(safeIdx) }
     var localScrubbing by remember { mutableStateOf(false) }
     var localScrubX by remember { mutableFloatStateOf(-1f) }
     var lastKnownWaveX by remember { mutableFloatStateOf(-1f) }
@@ -239,7 +242,7 @@ fun GlassContinuousAlphabetOverlay(
             } else if (abs(drumPos.value - safeIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
                 drumPos.animateTo(
                     safeIdx.toFloat(),
-                    waveSpring(dampingRatio = 0.85f, stiffness = 440f),
+                    waveSpring(dampingRatio = 0.96f, stiffness = 520f),
                 )
             }
         }
@@ -273,17 +276,11 @@ fun GlassContinuousAlphabetOverlay(
         }
     }
 
-    val activeWaveScrubbing = isScrubbing || localScrubbing || localDrumDragging || drumPos.isRunning
-    val drumInterpolatedX = interpolateDrumCoordinate(
-        drumPos = drumPos.value,
-        centers = letterLocalCentersX,
-        count = buckets.size,
-        fallbackSpanPx = railWidthPx,
-    )
+    // Activate Gaussian wave arch ONLY during direct bottom A-Z bar touch scrubbing so it never moves opposite to drum swipes!
+    val activeWaveScrubbing = isScrubbing || localScrubbing
     val effectiveLocalScrubX = when {
         localScrubbing -> localScrubX
         isScrubbing -> (scrubRootX - railRootLeftPx)
-        localDrumDragging || drumPos.isRunning -> drumInterpolatedX
         else -> -1f
     }
     if (effectiveLocalScrubX >= 0f) {
@@ -291,12 +288,12 @@ fun GlassContinuousAlphabetOverlay(
     }
     val glassWaveProgress by animateFloatAsState(
         targetValue = if (activeWaveScrubbing) 1f else 0f,
-        animationSpec = waveSpring(dampingRatio = 0.76f, stiffness = 480f),
+        animationSpec = waveSpring(dampingRatio = 0.80f, stiffness = 480f),
         label = "glassWaveProgress",
     )
     val waveTrackReserveHeightDp by animateDpAsState(
         targetValue = if (activeWaveScrubbing) 84.dp else 62.dp,
-        animationSpec = waveSpring(dampingRatio = 0.78f, stiffness = 460f),
+        animationSpec = waveSpring(dampingRatio = 0.82f, stiffness = 460f),
         label = "glassWaveTrackReserve",
     )
 
@@ -306,24 +303,26 @@ fun GlassContinuousAlphabetOverlay(
             .fillMaxSize()
             .background(veilBrush)
             .onGloballyPositioned { overlayRootTopLeft = it.boundsInRoot().topLeft }
-            // Full-Screen Horizontal 120Hz 3D Drum Gesture: works anywhere on the screen (backdrop OR over the card!)
             .pointerInput(buckets.size, isRtlAz) {
                 val slop = viewConfiguration.touchSlop
+                val velTracker = DrumTouchVelocityTracker(jitterFloorPx = jitterFloorPx, pauseResetMs = 55L)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     if (liveExternalScrubbing) return@awaitEachGesture
                     val downRoot = overlayRootTopLeft + down.position
                     val inWaveBar = waveBarBoundsInRoot.inflate(8.dp.toPx()).contains(downRoot)
                     if (inWaveBar) return@awaitEachGesture
-                    val startedOnBackdrop = !cardBoundsInRoot.inflate(4.dp.toPx()).contains(downRoot)
+                    val startedInsideFrontCard = frontCardBoundsInRoot.width > 1f &&
+                        frontCardBoundsInRoot.contains(downRoot)
 
                     val startPos = down.position
                     var lastX = startPos.x
                     var spinning = false
                     var rejectedVert = false
                     var maxDist = 0f
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var dragStartIdx = liveSafeIdx
+                    var dragStartDrumPos = drumPos.value
+                    velTracker.reset(down.uptimeMillis)
 
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -332,10 +331,11 @@ fun GlassContinuousAlphabetOverlay(
                             if (spinning) {
                                 ptr.consume()
                                 localDrumDragging = false
-                                val velX = velocityTracker.calculateVelocity().x
-                                val dirVelX = if (isRtlAz) -velX else velX
-                                val targetIdx = resolveDrumFlingTargetIndex(
-                                    startIndex = drumStartIdx,
+                                val relVelX = velTracker.computeReleaseVelocity(ptr.uptimeMillis)
+                                val dirVelX = if (isRtlAz) -relVelX else relVelX
+                                val targetIdx = resolvePredictableDrumTargetIndex(
+                                    startIndex = dragStartIdx,
+                                    dragStartPos = dragStartDrumPos,
                                     currentDrumPos = drumPos.value,
                                     axisVelocityPx = dirVelX,
                                     stepPx = drumStepPx,
@@ -348,42 +348,44 @@ fun GlassContinuousAlphabetOverlay(
                                 azScope.launch {
                                     drumPos.animateTo(
                                         targetIdx.toFloat(),
-                                        waveSpring(dampingRatio = 0.85f, stiffness = 430f),
+                                        waveSpring(dampingRatio = 0.96f, stiffness = 520f),
                                     ) {
                                         syncAzIdxFromDrum(value)
                                     }
                                 }
-                            } else if (startedOnBackdrop && maxDist < slop && !ptr.isConsumed) {
+                            } else if (!startedInsideFrontCard && maxDist < slop && !ptr.isConsumed) {
                                 ptr.consume()
                                 onDismiss()
                             }
                             break
                         }
                         if (rejectedVert || liveExternalScrubbing) break
-                        velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
                         val dist = (ptr.position - startPos).getDistance()
                         if (dist > maxDist) maxDist = dist
                         val totalDx = ptr.position.x - startPos.x
                         val totalDy = ptr.position.y - startPos.y
 
                         if (!spinning && buckets.size > 1) {
-                            if (!startedOnBackdrop && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                            if (startedInsideFrontCard && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
                                 rejectedVert = true
                                 break
                             }
-                            val horizThreshold = if (startedOnBackdrop) slop * 0.60f else slop * 0.88f
-                            val ratioReq = if (startedOnBackdrop) 0.75f else 1.12f
+                            val horizThreshold = if (startedInsideFrontCard) slop * 0.88f else slop * 0.60f
+                            val ratioReq = if (startedInsideFrontCard) 1.12f else 0.78f
                             if (abs(totalDx) > horizThreshold && abs(totalDx) >= abs(totalDy) * ratioReq) {
                                 spinning = true
                                 localDrumDragging = true
-                                drumStartIdx = liveSafeIdx
+                                dragStartIdx = liveSafeIdx
+                                dragStartDrumPos = drumPos.value
                                 lastX = ptr.position.x
+                                velTracker.reset(ptr.uptimeMillis)
                                 ptr.consume()
                             }
                         } else if (spinning) {
                             ptr.consume()
                             val dx = ptr.position.x - lastX
                             lastX = ptr.position.x
+                            velTracker.recordDelta(dx, ptr.uptimeMillis)
                             val dirDx = if (isRtlAz) -dx else dx
                             val nextPos = applyDrumRubberBandDelta(
                                 currentPos = drumPos.value,
@@ -409,9 +411,9 @@ fun GlassContinuousAlphabetOverlay(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .widthIn(max = 480.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .onSizeChanged { cardSlotWidthPx = it.width.toFloat().coerceAtLeast(200f) },
         ) {
-            // 1. 120Hz Horizontal 3D Specular Drum rendering center + live neighbor letter cards!
             val cardShape = RoundedCornerShape(28.dp)
             val glassCardRimBrush = remember(isDark, accent) {
                 Brush.verticalGradient(
@@ -424,6 +426,15 @@ fun GlassContinuousAlphabetOverlay(
             }
             val curDrumVal = drumPos.value
             val centerRound = curDrumVal.roundToInt().coerceIn(0, buckets.lastIndex)
+            val cardWidthsPx = remember(buckets.size, cardSlotWidthPx) {
+                FloatArray(buckets.size) { cardSlotWidthPx }
+            }
+            val nonOverlappingOffsetsX = computeNonOverlappingDrumOffsets(
+                drumPos = curDrumVal,
+                cardExtentsPx = cardWidthsPx,
+                gapPx = interCardGapPx,
+            )
+            val arcRefPx = (cardSlotWidthPx * 1.15f).coerceAtLeast(240f)
             val visibleIndices = remember(centerRound, buckets.size) {
                 listOf(centerRound - 1, centerRound + 1, centerRound)
                     .distinct()
@@ -432,39 +443,47 @@ fun GlassContinuousAlphabetOverlay(
 
             Box(
                 contentAlignment = Alignment.BottomCenter,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { cardBoundsInRoot = it.boundsInRoot() },
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 visibleIndices.forEach { pageIdx ->
                     key(buckets[pageIdx].letter) {
                         val bucketForPage = buckets[pageIdx]
                         val rel = pageIdx.toFloat() - curDrumVal
-                        if (abs(rel) <= 1.32f) {
-                            val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.46f)
+                        if (abs(rel) <= 1.22f) {
+                            val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.50f)
                             val signedRel = if (isRtlAz) -rel else rel
-                            val theta = (signedRel * 0.88f).coerceIn(-1.42f, 1.42f)
+                            val rawDeltaX = if (isRtlAz) -nonOverlappingOffsetsX[pageIdx] else nonOverlappingOffsetsX[pageIdx]
+                            val normArc = (rawDeltaX / arcRefPx).coerceIn(-1.35f, 1.35f)
+                            val curvedTx = (sin(normArc * 0.62f) / 0.62f) * arcRefPx
+                            val theta = (signedRel * 0.85f).coerceIn(-1.35f, 1.35f)
                             val prevB = buckets.getOrNull(pageIdx - 1)
                             val nextB = buckets.getOrNull(pageIdx + 1)
 
                             Box(
                                 modifier = Modifier
-                                    .zIndex(10f - abs(rel) * 4f)
+                                    .zIndex(if (isFrontCard) 10f else (5f - abs(rel)))
                                     .graphicsLayer {
                                         cameraDistance = 16f * this.density
-                                        translationX = sin(theta) * cylinderRadiusPx
-                                        rotationY = signedRel * 25f
-                                        val cylScale = 0.78f + 0.22f * cos(theta).coerceAtLeast(0f)
-                                        val sc = cylScale * (1f - 0.020f * glassWaveProgress)
+                                        translationX = curvedTx
+                                        rotationY = (signedRel * 20f).coerceIn(-26f, 26f)
+                                        val cylScale = (0.86f + 0.14f * cos(theta).coerceAtLeast(0f)).coerceIn(0.84f, 1f)
+                                        val sc = cylScale * (1f - 0.018f * glassWaveProgress)
                                         scaleX = sc
                                         scaleY = sc
-                                        alpha = (1f - abs(rel) * 0.62f).coerceIn(0f, 1f)
+                                        alpha = (1f - abs(rel) * 0.60f).coerceIn(0f, 1f)
                                     }
                                     .fillMaxWidth()
+                                    .then(
+                                        if (isFrontCard) {
+                                            Modifier.onGloballyPositioned { frontCardBoundsInRoot = it.boundsInRoot() }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .specularGlass(
                                         shape = cardShape,
                                         accentTint = accent,
-                                        fillAlpha = if (isDark) 0.94f else 0.96f,
+                                        fillAlpha = if (isDark) 0.95f else 0.97f,
                                         cornerRadiusDp = 28.dp,
                                         borderWidth = 0.dp,
                                     )
@@ -483,22 +502,6 @@ fun GlassContinuousAlphabetOverlay(
                                             )
                                         }
                                     }
-                                    .then(
-                                        if (!isFrontCard) {
-                                            Modifier.clickable {
-                                                HapticsEngine.alphabetTick(context, pageIdx)
-                                                onSelectIdx(pageIdx)
-                                                azScope.launch {
-                                                    drumPos.animateTo(
-                                                        pageIdx.toFloat(),
-                                                        waveSpring(dampingRatio = 0.85f, stiffness = 440f),
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
                                     .padding(horizontal = 14.dp, vertical = 14.dp),
                             ) {
                                 Column(
@@ -522,7 +525,7 @@ fun GlassContinuousAlphabetOverlay(
                                                         HapticsEngine.alphabetTick(context, target)
                                                         onSelectIdx(target)
                                                         azScope.launch {
-                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.85f, 440f))
+                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.96f, 520f))
                                                         }
                                                     }
                                                     .padding(horizontal = 8.dp),
@@ -571,7 +574,7 @@ fun GlassContinuousAlphabetOverlay(
                                                         HapticsEngine.alphabetTick(context, target)
                                                         onSelectIdx(target)
                                                         azScope.launch {
-                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.85f, 440f))
+                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.96f, 520f))
                                                         }
                                                     }
                                                     .padding(horizontal = 8.dp),
@@ -596,7 +599,7 @@ fun GlassContinuousAlphabetOverlay(
                                             Box(
                                                 contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .size(30.dp)
+                                                    .size(34.dp)
                                                     .clip(CircleShape)
                                                     .background(primaryText.copy(alpha = 0.08f))
                                                     .clickable {
@@ -665,7 +668,7 @@ fun GlassContinuousAlphabetOverlay(
                 }
             }
 
-            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar (synced with 3D Drum!)
+            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier
@@ -862,13 +865,14 @@ fun GlassGroupOverlay(
     }
     val safeFolderCount = maxOf(totalFolderCount, effectivePages.size, 1)
     val safeFolderIdx = folderIndex.coerceIn(0, safeFolderCount - 1)
-    val drumStepPx = with(density) { 174.dp.toPx() }
-    val cylinderRadiusPx = with(density) { 222.dp.toPx() }
+    val drumStepPx = with(density) { 134.dp.toPx() }
+    val interCardGapPx = with(density) { 14.dp.toPx() }
+    val jitterFloorPx = with(density) { 1.4.dp.toPx() }
+    var cardSlotWidthPx by remember { mutableFloatStateOf(with(density) { 340.dp.toPx() }) }
 
     val drumPos = remember(safeFolderCount) { Animatable(safeFolderIdx.toFloat()) }
     var drumDragging by remember { mutableStateOf(false) }
-    var drumStartIdx by remember { mutableIntStateOf(safeFolderIdx) }
-    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var frontCardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var overlayRootOrigin by remember { mutableStateOf(Offset.Zero) }
 
     val liveFldIdx by rememberUpdatedState(safeFolderIdx)
@@ -883,7 +887,7 @@ fun GlassGroupOverlay(
         } else if (!drumDragging && abs(drumPos.value - safeFolderIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
             drumPos.animateTo(
                 safeFolderIdx.toFloat(),
-                waveSpring(dampingRatio = 0.85f, stiffness = 440f),
+                waveSpring(dampingRatio = 0.96f, stiffness = 520f),
             )
         }
     }
@@ -912,18 +916,21 @@ fun GlassGroupOverlay(
             // Full-Screen Horizontal 120Hz 3D Folder Drum Gesture (backdrop OR card before 280ms icon hold!)
             .pointerInput(safeFolderCount, isRtl) {
                 val slop = viewConfiguration.touchSlop
+                val velTracker = DrumTouchVelocityTracker(jitterFloorPx = jitterFloorPx, pauseResetMs = 55L)
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     val downRoot = overlayRootOrigin + down.position
-                    val startedOnBackdrop = !cardBoundsInRoot.inflate(4.dp.toPx()).contains(downRoot)
+                    val startedInsideFrontCard = frontCardBoundsInRoot.width > 1f &&
+                        frontCardBoundsInRoot.contains(downRoot)
                     val downMs = SystemClock.uptimeMillis()
                     val startPos = down.position
                     var lastX = startPos.x
                     var spinning = false
                     var rejected = false
                     var maxDist = 0f
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    var dragStartIdx = liveFldIdx
+                    var dragStartDrumPos = drumPos.value
+                    velTracker.reset(down.uptimeMillis)
 
                     while (true) {
                         val ev = awaitPointerEvent(PointerEventPass.Initial)
@@ -932,10 +939,11 @@ fun GlassGroupOverlay(
                             if (spinning) {
                                 ptr.consume()
                                 drumDragging = false
-                                val velX = velocityTracker.calculateVelocity().x
-                                val dirVelX = if (isRtl) -velX else velX
-                                val targetIdx = resolveDrumFlingTargetIndex(
-                                    startIndex = drumStartIdx,
+                                val relVelX = velTracker.computeReleaseVelocity(ptr.uptimeMillis)
+                                val dirVelX = if (isRtl) -relVelX else relVelX
+                                val targetIdx = resolvePredictableDrumTargetIndex(
+                                    startIndex = dragStartIdx,
+                                    dragStartPos = dragStartDrumPos,
                                     currentDrumPos = drumPos.value,
                                     axisVelocityPx = dirVelX,
                                     stepPx = drumStepPx,
@@ -948,19 +956,18 @@ fun GlassGroupOverlay(
                                 fldScope.launch {
                                     drumPos.animateTo(
                                         targetIdx.toFloat(),
-                                        waveSpring(dampingRatio = 0.85f, stiffness = 430f),
+                                        waveSpring(dampingRatio = 0.96f, stiffness = 520f),
                                     ) {
                                         syncFolderFromDrum(value)
                                     }
                                 }
-                            } else if (startedOnBackdrop && maxDist < slop && !ptr.isConsumed) {
+                            } else if (!startedInsideFrontCard && maxDist < slop && !ptr.isConsumed) {
                                 ptr.consume()
                                 onDismiss()
                             }
                             break
                         }
                         if (rejected) break
-                        velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
                         val dist = (ptr.position - startPos).getDistance()
                         if (dist > maxDist) maxDist = dist
                         val totalDx = ptr.position.x - startPos.x
@@ -969,26 +976,28 @@ fun GlassGroupOverlay(
                         if (!spinning) {
                             val canSpinDrum = !liveFldWiggling && liveFldTotal > 1 && liveSwitchFld != null
                             if (!canSpinDrum) {
-                                if (!startedOnBackdrop) {
+                                if (startedInsideFrontCard) {
                                     rejected = true
                                     break
                                 }
                             } else {
-                                if (!startedOnBackdrop && SystemClock.uptimeMillis() - downMs > 280L) {
+                                if (startedInsideFrontCard && SystemClock.uptimeMillis() - downMs > 280L) {
                                     rejected = true
                                     break
                                 }
-                                if (!startedOnBackdrop && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                if (startedInsideFrontCard && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
                                     rejected = true
                                     break
                                 }
-                                val horizThreshold = if (startedOnBackdrop) slop * 0.62f else slop * 0.92f
-                                val ratioReq = if (startedOnBackdrop) 0.78f else 1.18f
+                                val horizThreshold = if (startedInsideFrontCard) slop * 0.92f else slop * 0.62f
+                                val ratioReq = if (startedInsideFrontCard) 1.18f else 0.78f
                                 if (abs(totalDx) > horizThreshold && abs(totalDx) >= abs(totalDy) * ratioReq) {
                                     spinning = true
                                     drumDragging = true
-                                    drumStartIdx = liveFldIdx
+                                    dragStartIdx = liveFldIdx
+                                    dragStartDrumPos = drumPos.value
                                     lastX = ptr.position.x
+                                    velTracker.reset(ptr.uptimeMillis)
                                     ptr.consume()
                                 }
                             }
@@ -996,6 +1005,7 @@ fun GlassGroupOverlay(
                             ptr.consume()
                             val dx = ptr.position.x - lastX
                             lastX = ptr.position.x
+                            velTracker.recordDelta(dx, ptr.uptimeMillis)
                             val dirDx = if (isRtl) -dx else dx
                             val nextPos = applyDrumRubberBandDelta(
                                 currentPos = drumPos.value,
@@ -1026,12 +1036,22 @@ fun GlassGroupOverlay(
             }
         }
 
+        val folderWidthsPx = remember(effectivePages.size, cardSlotWidthPx) {
+            FloatArray(effectivePages.size) { cardSlotWidthPx }
+        }
+        val nonOverlappingFolderX = computeNonOverlappingDrumOffsets(
+            drumPos = curDrumVal,
+            cardExtentsPx = folderWidthsPx,
+            gapPx = interCardGapPx,
+        )
+        val folderArcRefPx = (cardSlotWidthPx * 1.15f).coerceAtLeast(240f)
+
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .onGloballyPositioned { cardBoundsInRoot = it.boundsInRoot() },
+                .onSizeChanged { cardSlotWidthPx = it.width.toFloat().coerceAtLeast(200f) },
         ) {
             visibleIndices.forEach { pageIdx ->
                 val (pageFolder, pageAppsRaw) = effectivePages[pageIdx]
@@ -1042,45 +1062,44 @@ fun GlassGroupOverlay(
                 val rel = pageIdx.toFloat() - curDrumVal
 
                 key(pageFolder.id + "_$pageIdx") {
-                    if (abs(rel) <= 1.32f) {
-                        val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.46f)
+                    if (abs(rel) <= 1.22f) {
+                        val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.50f)
                         val signedRel = if (isRtl) -rel else rel
-                        val theta = (signedRel * 0.88f).coerceIn(-1.42f, 1.42f)
+                        val rawDeltaX = if (isRtl) -nonOverlappingFolderX[pageIdx] else nonOverlappingFolderX[pageIdx]
+                        val normArc = (rawDeltaX / folderArcRefPx).coerceIn(-1.35f, 1.35f)
+                        val curvedTx = (sin(normArc * 0.62f) / 0.62f) * folderArcRefPx
+                        val theta = (signedRel * 0.85f).coerceIn(-1.35f, 1.35f)
 
                         Column(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
-                                .zIndex(10f - abs(rel) * 4f)
+                                .zIndex(if (isFrontCard) 10f else (5f - abs(rel)))
                                 .graphicsLayer {
                                     cameraDistance = 16f * this.density
-                                    translationX = sin(theta) * cylinderRadiusPx
-                                    rotationY = signedRel * 24f
-                                    val cylScale = 0.78f + 0.22f * cos(theta).coerceAtLeast(0f)
+                                    translationX = curvedTx
+                                    rotationY = (signedRel * 20f).coerceIn(-26f, 26f)
+                                    val cylScale = (0.86f + 0.14f * cos(theta).coerceAtLeast(0f)).coerceIn(0.84f, 1f)
                                     scaleX = cylScale
                                     scaleY = cylScale
-                                    alpha = (1f - abs(rel) * 0.62f).coerceIn(0f, 1f)
+                                    alpha = (1f - abs(rel) * 0.60f).coerceIn(0f, 1f)
                                 }
                                 .fillMaxWidth()
+                                .then(
+                                    if (isFrontCard) {
+                                        Modifier
+                                            .onGloballyPositioned { frontCardBoundsInRoot = it.boundsInRoot() }
+                                            .pointerInput(Unit) { detectTapGestures { } }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .specularGlass(
                                     shape = cardShape,
                                     accentTint = accent,
-                                    fillAlpha = if (isDark) 0.94f else 0.97f,
+                                    fillAlpha = if (isDark) 0.95f else 0.97f,
                                     cornerRadiusDp = 28.dp,
                                 )
                                 .border(width = 1.15.dp, brush = rimBrush, shape = cardShape)
-                                .then(
-                                    if (!isFrontCard && onSwitchFolderByIndex != null) {
-                                        Modifier.clickable {
-                                            HapticsEngine.alphabetTick(context, pageIdx)
-                                            onSwitchFolderByIndex(pageIdx)
-                                            fldScope.launch {
-                                                drumPos.animateTo(pageIdx.toFloat(), waveSpring(0.85f, 440f))
-                                            }
-                                        }
-                                    } else {
-                                        Modifier.pointerInput(Unit) { detectTapGestures { } }
-                                    },
-                                )
                                 .padding(horizontal = 16.dp, vertical = 18.dp),
                         ) {
                             Row(
@@ -1100,7 +1119,7 @@ fun GlassGroupOverlay(
                                                 val t = (pageIdx - 1).coerceAtLeast(0)
                                                 HapticsEngine.alphabetTick(context, t)
                                                 onSwitchFolderByIndex?.invoke(t)
-                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.85f, 440f)) }
+                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.96f, 520f)) }
                                             },
                                     ) {
                                         Text("‹", color = MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -1127,7 +1146,7 @@ fun GlassGroupOverlay(
                                                 val t = (pageIdx + 1).coerceAtMost(safeFolderCount - 1)
                                                 HapticsEngine.alphabetTick(context, t)
                                                 onSwitchFolderByIndex?.invoke(t)
-                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.85f, 440f)) }
+                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.96f, 520f)) }
                                             },
                                     ) {
                                         Text("›", color = MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)

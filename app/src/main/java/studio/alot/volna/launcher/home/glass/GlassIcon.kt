@@ -289,6 +289,7 @@ fun GlassDesktopFolderTile(
     slotWidthDp: Dp = iconSize,
     slotHeightDp: Dp = iconSize,
     pressedRootOffset: Offset? = null,
+    pressedQuadrant: Int? = null,
     labelColor: Color = LocalContentColor.current,
     gridManagedGestures: Boolean = false,
     onOpenFolder: () -> Unit,
@@ -364,8 +365,11 @@ fun GlassDesktopFolderTile(
                         listOf(0, 1, 2, 3).chunked(2).forEach { pair ->
                             Row(horizontalArrangement = Arrangement.spacedBy(quadGap)) {
                                 pair.forEach { slotIdx ->
-                                    val isSlotPressed = !wiggling && pressedRootOffset != null &&
-                                        localSlotBounds[slotIdx]?.inflate(inflateHitPx)?.contains(pressedRootOffset) == true
+                                    val isSlotPressed = !wiggling && (
+                                        pressedQuadrant == slotIdx ||
+                                            (pressedQuadrant == null && pressedRootOffset != null &&
+                                                localSlotBounds[slotIdx]?.inflate(inflateHitPx)?.contains(pressedRootOffset) == true)
+                                        )
                                     val slotScale by animateFloatAsState(
                                         targetValue = if (isSlotPressed) 0.86f else 1f,
                                         animationSpec = waveSpring(stiffness = 720f, dampingRatio = 0.68f),
