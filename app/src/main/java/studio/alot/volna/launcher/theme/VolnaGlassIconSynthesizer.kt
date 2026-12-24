@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -124,6 +125,98 @@ object VolnaGlassIconSynthesizer {
      * Rejects broken full-bleed opaque plates (`opaqueRatio > 0.58f` or non-transparent perimeter)
      * and empty layers so apps like `Магнит` / `ЕМИАС.ИНФО` never turn into solid blue squares.
      */
+    /**
+     * Verifies that a candidate glyph mask contains a genuine, coherent symbol in the central focal zone
+     * rather than seasonal particle overlays (winter snowflakes + bottom snowbank in `Яндекс Go`) or
+     * corner promo ribbons (`NEW`, `2027`) where the real brand graphic lives in `AdaptiveIconDrawable.background`.
+     */
+    fun hasCoherentCentralSymbol(pixels: IntArray, width: Int, height: Int, alphaThreshold: Int = 56): Boolean {
+        if (width <= 8 || height <= 8 || pixels.size < width * height) return false
+        val cx0 = (width * 0.22f).toInt().coerceIn(0, width - 1)
+        val cx1 = (width * 0.78f).toInt().coerceIn(cx0 + 1, width - 1)
+        val cy0 = (height * 0.22f).toInt().coerceIn(0, height - 1)
+        val cy1 = (height * 0.78f).toInt().coerceIn(cy0 + 1, height - 1)
+        val cw = (cx1 - cx0 + 1).coerceAtLeast(1)
+        val ch = (cy1 - cy0 + 1).coerceAtLeast(1)
+        val centralArea = cw * ch
+
+        var totalVisible = 0
+        var centralVisible = 0
+        var sumY = 0.0
+        for (y in 0 until height) {
+            val row = y * width
+            val inCY = y in cy0..cy1
+            for (x in 0 until width) {
+                val a = (pixels[row + x] ushr 24) and 0xFF
+                if (a >= alphaThreshold) {
+                    totalVisible++
+                    sumY += y.toDouble()
+                    if (inCY && x in cx0..cx1) {
+                        centralVisible++
+                    }
+                }
+            }
+        }
+        if (totalVisible < 8 || centralVisible < 4) return false
+
+        // Reject edge/bottom-heavy snowdrifts or corner ribbons where > 72% of ink sits outside the central focal square!
+        val centralShare = centralVisible.toFloat() / totalVisible.toFloat()
+        if (centralShare < 0.28f) return false
+
+        // Reject extreme bottom-weighted snowbanks (`centerOfMassY > 0.76`)
+        val comY = (sumY / totalVisible.toDouble()).toFloat() / height.toFloat()
+        if (comY !in 0.22f..0.76f) return false
+
+        // 8-connected BFS inside the central focal window: scattered snowflakes have tiny components (< 0.5% of window),
+        // whereas even a 1px-thin line-art icon has a connected central stroke >= 1.6% of the central focal window!
+        val visited = BooleanArray(centralArea)
+        val queue = IntArray(centralArea)
+        var largestComponent = 0
+        for (ly in 0 until ch) {
+            val gy = cy0 + ly
+            for (lx in 0 until cw) {
+                val lIdx = ly * cw + lx
+                if (visited[lIdx]) continue
+                val gx = cx0 + lx
+                if (((pixels[gy * width + gx] ushr 24) and 0xFF) < alphaThreshold) {
+                    visited[lIdx] = true
+                    continue
+                }
+                var head = 0
+                var tail = 0
+                queue[tail++] = lIdx
+                visited[lIdx] = true
+                var compSize = 0
+                while (head < tail) {
+                    val cur = queue[head++]
+                    compSize++
+                    val curY = cur / cw
+                    val curX = cur % cw
+                    for (dy in -1..1) {
+                        val ny = curY + dy
+                        if (ny !in 0 until ch) continue
+                        for (dx in -1..1) {
+                            if (dx == 0 && dy == 0) continue
+                            val nx = curX + dx
+                            if (nx !in 0 until cw) continue
+                            val nIdx = ny * cw + nx
+                            if (!visited[nIdx]) {
+                                visited[nIdx] = true
+                                val ga = (pixels[(cy0 + ny) * width + (cx0 + nx)] ushr 24) and 0xFF
+                                if (ga >= alphaThreshold) {
+                                    queue[tail++] = nIdx
+                                }
+                            }
+                        }
+                    }
+                }
+                if (compSize > largestComponent) largestComponent = compSize
+            }
+        }
+        val minRequiredComp = max(6, (centralArea * 0.016f).toInt())
+        return largestComponent >= minRequiredComp
+    }
+
     fun isValidMonochromeMask(pixels: IntArray, width: Int, height: Int): Boolean {
         if (width <= 4 || height <= 4 || pixels.size < width * height) return false
         val marginX = max(1, (width * 0.10f).toInt())
@@ -151,12 +244,18 @@ object VolnaGlassIconSynthesizer {
         val borderTransRatio = borderTransparent.toFloat() / borderTotal.toFloat()
         val opaqueRatio = opaqueCount.toFloat() / total.toFloat()
         val visibleRatio = visibleCount.toFloat() / total.toFloat()
-        return borderTransRatio >= 0.62f && opaqueRatio <= 0.58f && visibleRatio in 0.001f..0.64f
+        if (!(borderTransRatio >= 0.62f && opaqueRatio <= 0.58f && visibleRatio in 0.001f..0.64f)) {
+            return false
+        }
+        return hasCoherentCentralSymbol(pixels, width, height, alphaThreshold = 48)
     }
 
     /**
-     * Detects whether a rendered foreground layer is an isolated silhouette/logo (transparent perimeter)
-     * rather than an opaque edge-to-edge square bitmap.
+     * Detects whether a rendered foreground layer is an isolated silhouette/logo or single-color floating badge
+     * (transparent perimeter + coherent central symbol) rather than:
+     * - an opaque edge-to-edge square bitmap,
+     * - a seasonal particle/snowdrift overlay (`Яндекс Go` winter snow foreground), or
+     * - a full-bleed multi-color split artwork card packed inside `foreground` (`Яндекс Go` Yellow/White/Black taxi card).
      */
     fun hasTransparentSilhouette(pixels: IntArray, width: Int, height: Int): Boolean {
         if (width <= 4 || height <= 4 || pixels.size < width * height) return false
@@ -185,7 +284,55 @@ object VolnaGlassIconSynthesizer {
         if (borderTotal == 0 || interiorTotal == 0) return false
         val transparentBorderRatio = borderTransparent.toFloat() / borderTotal.toFloat()
         val visibleInteriorRatio = interiorVisible.toFloat() / interiorTotal.toFloat()
-        return transparentBorderRatio >= 0.36f && visibleInteriorRatio >= 0.003f
+        if (!(transparentBorderRatio >= 0.36f && visibleInteriorRatio >= 0.003f)) return false
+        if (!hasCoherentCentralSymbol(pixels, width, height, alphaThreshold = 48)) return false
+
+        // If `foreground` is a dense near-square card/squircle (`fillDensity >= 0.82` and `span >= 54%`),
+        // only allow it as a Tier-2 duotone badge if its outer perimeter is a single cohesive badge color
+        // (`VK Видео` red play badge, `Часы` dial), NOT a multi-color split artwork square (`Яндекс Go` Yellow/White/Black)!
+        val b = measureGlyphBounds(pixels, width, height, alphaThreshold = 160)
+        if (b != null && b.width >= (width * 0.54f).toInt() && b.height >= (height * 0.54f).toInt()) {
+            val aspect = b.width.toFloat() / b.height.toFloat()
+            if (aspect in 0.84f..1.18f) {
+                var opq = 0
+                for (y in b.minY..b.maxY) {
+                    val rOff = y * width
+                    for (x in b.minX..b.maxX) {
+                        if (((pixels[rOff + x] ushr 24) and 0xFF) >= 170) opq++
+                    }
+                }
+                val fillD = opq.toFloat() / (b.width * b.height).coerceAtLeast(1).toFloat()
+                if (fillD >= 0.82f) {
+                    // Large >= 75% square card inside foreground belongs in Tier-3 flush artwork!
+                    if (b.maxSpan >= (min(width, height) * 0.75f).toInt()) return false
+                    val inX = max(2, (b.width * 0.08f).roundToInt())
+                    val inY = max(2, (b.height * 0.08f).roundToInt())
+                    val mx0 = (b.minX + b.width * 0.25f).roundToInt().coerceIn(b.minX, b.maxX)
+                    val mx1 = (b.minX + b.width * 0.75f).roundToInt().coerceIn(mx0, b.maxX)
+                    val my0 = (b.minY + b.height * 0.25f).roundToInt().coerceIn(b.minY, b.maxY)
+                    val my1 = (b.minY + b.height * 0.75f).roundToInt().coerceIn(my0, b.maxY)
+                    val ty = (b.minY + inY).coerceIn(b.minY, b.maxY)
+                    val by = (b.maxY - inY).coerceIn(ty, b.maxY)
+                    val lx = (b.minX + inX).coerceIn(b.minX, b.maxX)
+                    val rx = (b.maxX - inX).coerceIn(lx, b.maxX)
+                    val ts = (mx0..mx1).map { pixels[ty * width + it] }.filter { ((it ushr 24) and 0xFF) >= 180 }
+                    val bs = (mx0..mx1).map { pixels[by * width + it] }.filter { ((it ushr 24) and 0xFF) >= 180 }
+                    val ls = (my0..my1).map { pixels[it * width + lx] }.filter { ((it ushr 24) and 0xFF) >= 180 }
+                    val rs = (my0..my1).map { pixels[it * width + rx] }.filter { ((it ushr 24) and 0xFF) >= 180 }
+                    if (ts.size >= 2 && bs.size >= 2 && ls.size >= 2 && rs.size >= 2) {
+                        val edges = listOf(medianRgb(ts), medianRgb(bs), medianRgb(ls), medianRgb(rs))
+                        var maxPairDist = 0f
+                        for (i in edges.indices) {
+                            for (j in i + 1 until edges.size) {
+                                maxPairDist = max(maxPairDist, rgbDistance(edges[i], edges[j]))
+                            }
+                        }
+                        if (maxPairDist > 0.26f) return false
+                    }
+                }
+            }
+        }
+        return true
     }
 
     /**
@@ -291,8 +438,8 @@ object VolnaGlassIconSynthesizer {
                     out[i] = 0
                     continue
                 }
-                // Boundary pixel where a white/bright glyph edge was pre-composited over the black radial shadow
-                if (sat <= 0.22f && lum < 0.72f) {
+                // Semi-transparent boundary pixel where a white/bright glyph edge was pre-composited over the black radial shadow
+                if (a <= 242 && sat <= 0.22f && lum < 0.72f) {
                     val cleanFactor = ((lum - 0.18f) / 0.54f).coerceIn(0f, 1f)
                     val cleanA = (cleanFactor * a).roundToInt().coerceIn(0, 255)
                     out[i] = if (cleanA < 28) 0 else (cleanA shl 24) or 0x00FFFFFF
@@ -429,16 +576,28 @@ object VolnaGlassIconSynthesizer {
         val rightBg = medianRgb(rightSamples)
         val botBg = if (botSamples.size >= 3) medianRgb(botSamples) else topBg
 
-        // Case A: 3+ sides agree on a single flat plate color (handles `CapCut` white plate with blue `2027` bottom ribbon)
-        val sides = listOf(topBg, leftBg, rightBg, botBg)
-        var consensusFlatBg: FloatArray? = null
-        for (candidate in sides) {
-            val agreeing = sides.count { rgbDistance(candidate, it) <= 0.13f }
-            if (agreeing >= 3) {
-                consensusFlatBg = candidate
-                break
+        // Case A: All 4 sides agree on a single flat plate color, OR top+left+right agree and only a narrow
+        // bottom promo ribbon (`CapCut 2027` below 74% height) differs! Never dissects split geometric art (`Яндекс Go`).
+        val allFourAgree = rgbDistance(topBg, leftBg) <= 0.13f &&
+            rgbDistance(topBg, rightBg) <= 0.13f &&
+            rgbDistance(topBg, botBg) <= 0.13f
+        val topThreeAgree = rgbDistance(topBg, leftBg) <= 0.11f && rgbDistance(topBg, rightBg) <= 0.11f
+        val hasNarrowBottomRibbonOnly = if (!allFourAgree && topThreeAgree) {
+            val checkY = (bounds.minY + (bounds.height * 0.72f).toInt()).coerceIn(topY, botY)
+            var rowTot = 0
+            var rowMatch = 0
+            for (x in midX0..midX1) {
+                val p = pixels[checkY * width + x]
+                if (((p ushr 24) and 0xFF) >= 195) {
+                    rowTot++
+                    if (rgbDistancePx(p, topBg) <= 0.13f) rowMatch++
+                }
             }
+            rowTot >= 3 && (rowMatch.toFloat() / rowTot.toFloat()) >= 0.75f
+        } else {
+            false
         }
+        val consensusFlatBg: FloatArray? = if (allFourAgree || hasNarrowBottomRibbonOnly) topBg else null
 
         // Case B: Smooth 2D planar brand gradient (vertical, horizontal, or diagonal — e.g. `Rutor` orange-to-gold!)
         val spanX = (rightX - leftX).coerceAtLeast(1).toFloat()
@@ -521,23 +680,44 @@ object VolnaGlassIconSynthesizer {
             return true
         }
 
-        // Pass 1: find 98th-percentile-like peak interior symbol contrast so decorative bokeh/snowflakes (`ВсеИнструменты`, `АЗС Роснефть`) get filtered out!
+        // Pass 1: measure both strong symbol contrast (`d > 0.14`) AND subtle pearl/silver 3D studio shading (`d in 0.020..0.14`)!
         val distSamples = ArrayList<Float>(bboxArea / 4)
+        var subtleReliefSamples = 0
         for (y in bounds.minY..bounds.maxY step 2) {
             val row = y * width
             for (x in bounds.minX..bounds.maxX step 2) {
                 val px = pixels[row + x]
                 if (((px ushr 24) and 0xFF) >= 210 && isStrictlyInteriorToPlate(x, y)) {
                     val d = rgbDistancePx(px, expectedBgAt(x, y))
-                    if (d > 0.14f) distSamples.add(d)
+                    if (d > 0.14f) {
+                        distSamples.add(d)
+                    } else if (d >= 0.022f) {
+                        subtleReliefSamples++
+                    }
                 }
             }
         }
         if (distSamples.size < 4) return null
         distSamples.sort()
         val p92Dist = distSamples[((distSamples.size - 1) * 0.92f).toInt()]
-        val distGate = max(0.15f, p92Dist * 0.34f)
-        val featherSpan = max(0.14f, p92Dist * 0.22f)
+        val refPlate = consensusFlatBg ?: centerBg
+        val plateHsl = rgbToHslLocal(refPlate[0].coerceIn(0f, 1f), refPlate[1].coerceIn(0f, 1f), refPlate[2].coerceIn(0f, 1f))
+        val isAchromaticLightPlate = plateHsl[1] <= 0.16f && plateHsl[2] >= 0.78f
+        // High-Key 3D White-on-White Studio Render (`StarLine 2`: pearl-white 3D car with 2.2%..14% silver body contours
+        // surrounding dark windshield/headlight/pin): boost subtle 3D shading with a gamma relief curve so the car body stays solid!
+        val isHighKey3dObjectOnWhite = isAchromaticLightPlate &&
+            subtleReliefSamples >= max(10, (distSamples.size * 0.50f).toInt())
+
+        val distGate = when {
+            isHighKey3dObjectOnWhite -> 0.020f
+            isAchromaticLightPlate -> 0.11f
+            else -> max(0.15f, p92Dist * 0.34f)
+        }
+        val featherSpan = when {
+            isHighKey3dObjectOnWhite -> 0.24f
+            isAchromaticLightPlate -> 0.10f
+            else -> max(0.14f, p92Dist * 0.22f)
+        }
 
         val extracted = IntArray(pixels.size)
         var strongMarkPixels = 0
@@ -549,10 +729,20 @@ object VolnaGlassIconSynthesizer {
                 if (origA < 205) continue
                 val dist = rgbDistancePx(px, expectedBgAt(x, y))
                 if (dist > distGate && isStrictlyInteriorToPlate(x, y)) {
-                    val normA = (((dist - distGate) / featherSpan).coerceIn(0f, 1f) * origA).roundToInt().coerceIn(0, 255)
+                    val linearT = ((dist - distGate) / featherSpan).coerceIn(0f, 1f)
+                    val shapedT = if (isHighKey3dObjectOnWhite) linearT.pow(0.46f) else linearT
+                    val normA = (shapedT * origA).roundToInt().coerceIn(0, 255)
                     if (normA >= 28) {
-                        extracted[row + x] = (normA shl 24) or (px and 0x00FFFFFF)
-                        if (normA >= 140) strongMarkPixels++
+                        // Darken subtle silver 3D contour RGB slightly when lifted from white so harmonizeForegroundPixels
+                        // renders the sculpted car body in rich readable Cobalt rather than washing it toward white!
+                        val outRgb = if (isHighKey3dObjectOnWhite && dist < 0.22f) {
+                            val shade = (180 - (shapedT * 110f).roundToInt()).coerceIn(48, 185)
+                            (shade shl 16) or (shade shl 8) or shade
+                        } else {
+                            px and 0x00FFFFFF
+                        }
+                        extracted[row + x] = (normA shl 24) or outRgb
+                        if (normA >= 110) strongMarkPixels++
                     }
                 }
             }
@@ -560,6 +750,7 @@ object VolnaGlassIconSynthesizer {
 
         val markRatio = strongMarkPixels.toFloat() / bboxArea.toFloat()
         if (markRatio !in 0.010f..0.64f) return null
+        if (!hasCoherentCentralSymbol(extracted, width, height, alphaThreshold = 56)) return null
         return extracted
     }
 
@@ -573,14 +764,33 @@ object VolnaGlassIconSynthesizer {
      * - Dark/color-dominant dense badges (`VK Видео`, `Часы`, `CDEK`) render the badge body in rich Cobalt/Sapphire and
      *   inner cutouts (play triangle, clock hands) in crisp ice-white [FrostedIconPalette.brightDetailArgb].
      */
-    fun harmonizeForegroundPixels(pixels: IntArray, palette: FrostedIconPalette): IntArray {
+    fun harmonizeForegroundPixels(
+        pixels: IntArray,
+        palette: FrostedIconPalette,
+        gridWidth: Int = 0,
+        gridHeight: Int = 0,
+    ): IntArray {
         val out = IntArray(pixels.size)
         var minLum = 1f
         var maxLum = 0f
         var visibleCount = 0
         val lumHist = IntArray(32)
 
-        for (px in pixels) {
+        val inferredSide = sqrt(pixels.size.toDouble()).roundToInt()
+        val w = if (gridWidth > 0 && gridHeight > 0 && gridWidth * gridHeight <= pixels.size) {
+            gridWidth
+        } else if (inferredSide * inferredSide == pixels.size) {
+            inferredSide
+        } else {
+            0
+        }
+        val h = if (w > 0) (if (gridHeight > 0) gridHeight else w) else 0
+
+        var boundaryTotal = 0
+        var boundaryBright = 0
+
+        for (i in pixels.indices) {
+            val px = pixels[i]
             val a = (px ushr 24) and 0xFF
             if (a >= 64) {
                 val lum = pixelPerceptualLum(px)
@@ -589,6 +799,23 @@ object VolnaGlassIconSynthesizer {
                 val bin = (lum * 31f).roundToInt().coerceIn(0, 31)
                 lumHist[bin]++
                 visibleCount++
+
+                // Inspect outer silhouette perimeter (opaque pixels directly bordering transparent space):
+                // Distinguishes white-bodied icons with dark interior windows (`StarLine 2` white car!)
+                // from dark/colored badges with white interior cutouts (`StarLine Ключ`, `VK Видео`, `Часы`)!
+                if (a >= 110 && w >= 8 && h >= 8 && i < w * h) {
+                    val x = i % w
+                    val y = i / w
+                    val touchesAir = x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2 ||
+                        ((pixels[(y - 2) * w + x] ushr 24) and 0xFF) < 36 ||
+                        ((pixels[(y + 2) * w + x] ushr 24) and 0xFF) < 36 ||
+                        ((pixels[y * w + (x - 2)] ushr 24) and 0xFF) < 36 ||
+                        ((pixels[y * w + (x + 2)] ushr 24) and 0xFF) < 36
+                    if (touchesAir) {
+                        boundaryTotal++
+                        if (lum >= 0.62f) boundaryBright++
+                    }
+                }
             }
         }
         if (visibleCount == 0) return out
@@ -606,8 +833,6 @@ object VolnaGlassIconSynthesizer {
             return out
         }
 
-        // Compute median luminance of visible pixels to know whether the hero glyph is white-dominant (`Инструменты`, `ВсеИнструменты`)
-        // or dark/color-dominant (`Alot Pro`, `Часы`, `VK Видео`, `CDEK`)!
         var acc = 0
         val half = visibleCount / 2
         var medianBin = 0
@@ -622,40 +847,51 @@ object VolnaGlassIconSynthesizer {
         val coverage = visibleCount.toFloat() / pixels.size.coerceAtLeast(1).toFloat()
         val isDenseBadge = coverage >= 0.22f
         val isWhiteDominant = medianLum >= 0.54f
+        val brightBoundaryRatio = if (boundaryTotal >= 8) {
+            boundaryBright.toFloat() / boundaryTotal.toFloat()
+        } else if (isWhiteDominant) {
+            1f
+        } else {
+            0f
+        }
+        // True when the icon's outer silhouette touching the glass plate is white/light (`StarLine 2` car body, `Инструменты` toolbox)
+        val hasBrightOuterSilhouette = isWhiteDominant || brightBoundaryRatio >= 0.24f
 
         // Pole at t=0 (minLum) and Pole at t=1 (maxLum):
         val poleAtMin: Int
         val poleAtMax: Int
 
         if (palette.isDark) {
-            if (isDenseBadge && !isWhiteDominant) {
+            if (isDenseBadge && !hasBrightOuterSilhouette) {
                 // Dark/colored filled badge (`Часы`, `VK Видео`, `CDEK`) on dark glass -> deep sapphire badge + crisp ice-white hands/play
                 poleAtMin = palette.secondaryGlyphArgb
                 poleAtMax = palette.brightDetailArgb
-            } else if (!isWhiteDominant) {
+            } else if (!hasBrightOuterSilhouette) {
                 // Dark-dominant open logo (`Alot Pro` black text + mint pin) on dark glass -> flip so black text becomes bright primary!
                 poleAtMin = palette.primaryGlyphArgb
                 poleAtMax = darkenArgb(palette.primaryGlyphArgb, 0.30f)
             } else {
-                // White-dominant logo (`Инструменты`, `ВсеИнструменты`) on dark glass -> bright primary hero + medium sapphire detail
-                poleAtMin = darkenArgb(palette.primaryGlyphArgb, 0.32f)
+                // White-bodied logo (`StarLine 2` white car, `Инструменты`, `ВсеИнструменты`) on dark glass -> bright hero + deep sapphire windows/details
+                poleAtMin = palette.secondaryGlyphArgb
                 poleAtMax = palette.primaryGlyphArgb
             }
         } else {
-            // Light Mode (bright frosted quartz plate): EVERY open glyph pixel must stay clearly visible against white!
+            // Light Mode (bright frosted quartz plate): NEVER paint an outer silhouette boundary in ice-white!
             val richCobalt = darkenArgb(palette.primaryGlyphArgb, 0.10f)
-            val vividSky = lightenArgb(palette.primaryGlyphArgb, 0.34f)
-            if (isDenseBadge && !isWhiteDominant) {
-                // Filled dark/colored badge (`Часы` dial, `VK Видео` squircle, `CDEK` ball) -> rich cobalt badge + crisp ice-white inner cutout!
+            val vividSky = lightenArgb(palette.primaryGlyphArgb, 0.26f)
+            if (isDenseBadge && !hasBrightOuterSilhouette && brightBoundaryRatio < 0.18f) {
+                // Dark/colored outer badge (`StarLine Ключ`, `VK Видео`, `Transmission Remote`, `Часы`, `CDEK`) where
+                // bright pixels are STRICTLY enclosed interior cutouts -> rich cobalt badge + crisp ice-white cutout!
                 poleAtMin = darkenArgb(palette.primaryGlyphArgb, 0.22f)
                 poleAtMax = palette.brightDetailArgb
-            } else if (isWhiteDominant) {
-                // White-dominant hero (`Инструменты` white toolbox, `ВсеИнструменты` white `Ви`, `Ростелеком`, `Умный Дом`) ->
-                // FLIP figure-ground polarity so white hero (`t=1`) renders in rich high-contrast Cobalt Blue!
-                poleAtMin = vividSky
+            } else if (hasBrightOuterSilhouette) {
+                // White-bodied outer silhouette (`StarLine 2` white car with dark windshield, `Инструменты` white toolbox, `ВсеИнструменты`):
+                // FLIP figure-ground polarity so the white outer body (`t=1`) renders in solid high-contrast Cobalt Blue,
+                // while interior dark windows/tools (`t=0`) shine as crisp frosted cutouts!
+                poleAtMin = if (coverage >= 0.14f) palette.brightDetailArgb else vividSky
                 poleAtMax = richCobalt
             } else {
-                // Dark/color-dominant open glyph (`Alot Pro`, `Авито`, `Ассистент`) -> dark ink in rich Cobalt, bright accents in vivid Sky!
+                // Dark/color-dominant open glyph (`Alot Pro`, `Авито`, `Ассистент`) -> dark ink in rich Cobalt, bright accents in readable Sky!
                 poleAtMin = richCobalt
                 poleAtMax = vividSky
             }
@@ -755,7 +991,7 @@ object VolnaGlassIconSynthesizer {
                     if (a == 0) 0 else (a shl 24) or (pR shl 16) or (pG shl 8) or pB
                 }
             } else {
-                harmonizeForegroundPixels(deHaloed, palette)
+                harmonizeForegroundPixels(deHaloed, palette, workSize, workSize)
             }
             val glyphBmp = Bitmap.createBitmap(colored, workSize, workSize, Bitmap.Config.ARGB_8888)
             val srcRect = Rect(bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1)
@@ -828,12 +1064,8 @@ object VolnaGlassIconSynthesizer {
             return out
         }
 
-        // Free-form non-squircle legacy PNG silhouette (e.g. gear, mascot, circle): render as harmonized glyph!
-        val preMaskedBounds = if (drawable !is AdaptiveIconDrawable) {
-            detectPreMaskedSquircleTileBounds(compPx, workSize, workSize)
-        } else {
-            null
-        }
+        // Detect pre-masked squircle bounds (including AdaptiveIconDrawables with transparent <background> and squircle <foreground>)
+        val preMaskedBounds = detectPreMaskedSquircleTileBounds(compPx, workSize, workSize)
         if (drawable !is AdaptiveIconDrawable && preMaskedBounds == null && hasTransparentSilhouette(compPx, workSize, workSize)) {
             if (drawNormalizedHarmonizedGlyph(compPx, isMonochromeMask = false)) {
                 return out

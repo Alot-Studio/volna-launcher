@@ -65,6 +65,22 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.launch
+import studio.alot.volna.launcher.theme.ObsidianSurface
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import studio.alot.volna.launcher.home.wave.waveSpring
@@ -123,6 +139,37 @@ import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
 import studio.alot.volna.launcher.theme.specularGlass
 import kotlin.math.abs
 import kotlin.math.exp
+
+/**
+ * Pure helper computing target horizontal folder/letter index when swiping horizontally on an open Glass folder:
+ * - In LTR: swiping LEFT (`dragXPx < 0`) advances to `currentIndex + 1` (e.g. `O -> P`),
+ *   swiping RIGHT (`dragXPx > 0`) returns to `currentIndex - 1` (e.g. `P -> O`).
+ * - Automatically mirrors direction when `isRtl == true`.
+ */
+internal fun resolveAdjacentHorizontalBucket(
+    currentIndex: Int,
+    bucketCount: Int,
+    dragXPx: Float,
+    velocityXPx: Float,
+    commitDistancePx: Float,
+    flickVelocityPx: Float,
+    minFlickPullPx: Float,
+    isRtl: Boolean = false,
+): Int {
+    if (bucketCount <= 1 || currentIndex !in 0 until bucketCount) return currentIndex
+    val dirDrag = if (isRtl) -dragXPx else dragXPx
+    val dirVel = if (isRtl) -velocityXPx else velocityXPx
+
+    val wantsNext = dirDrag <= -commitDistancePx ||
+        (dirDrag <= -minFlickPullPx && dirVel <= -flickVelocityPx)
+    if (wantsNext && currentIndex < bucketCount - 1) return currentIndex + 1
+
+    val wantsPrev = dirDrag >= commitDistancePx ||
+        (dirDrag >= minFlickPullPx && dirVel >= flickVelocityPx)
+    if (wantsPrev && currentIndex > 0) return currentIndex - 1
+
+    return currentIndex
+}
 
 /**
  * 120Hz Continuous 1-Swipe Horizontal Gaussian Alphabet Wave Overlay (`[А–Я]`):
@@ -235,8 +282,24 @@ fun GlassContinuousAlphabetOverlay(
                     ),
                 )
             }
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            val azScope = rememberCoroutineScope()
+            val isRtlAz = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val horizPullAnim = remember { Animatable(0f) }
+            val commitHorizPx = with(density) { 50.dp.toPx() }
+            val minFlickHorizPx = with(density) { 20.dp.toPx() }
+            val flickVelHorizPx = with(density) { 580.dp.toPx() }
+            val liveSafeIdx by rememberUpdatedState(safeIdx)
+            val liveOnSelectIdx by rememberUpdatedState(onSelectIdx)
+            val liveWaveScrubbing by rememberUpdatedState(activeWaveScrubbing)
+            var lastKnownIdx by remember { mutableIntStateOf(safeIdx) }
+            var azSlideDir by remember { mutableIntStateOf(1) }
+            if (safeIdx != lastKnownIdx) {
+                azSlideDir = if (safeIdx > lastKnownIdx) 1 else -1
+                lastKnownIdx = safeIdx
+            }
+            var horizArmedDir by remember { mutableIntStateOf(0) } // +1 = next letter, -1 = prev letter
+
+            Box(
                 modifier = Modifier
                     .graphicsLayer {
                         val sc = 1f - 0.022f * glassWaveProgress
@@ -267,100 +330,328 @@ fun GlassContinuousAlphabetOverlay(
                         }
                     }
                     .animateContentSize(animationSpec = waveSpring(dampingRatio = 0.82f, stiffness = 520f))
+                    .pointerInput(buckets.size, isRtlAz) {
+                        if (buckets.size <= 1) return@pointerInput
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (liveWaveScrubbing) return@awaitEachGesture
+                            val startPos = down.position
+                            var lastX = startPos.x
+                            var lockedHoriz = false
+                            var rejectedVert = false
+                            var rawDragX = 0f
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ptr.pressed) {
+                                    if (lockedHoriz) {
+                                        ptr.consume()
+                                        val velX = velocityTracker.calculateVelocity().x
+                                        val curIdx = liveSafeIdx
+                                        val targetIdx = resolveAdjacentHorizontalBucket(
+                                            currentIndex = curIdx,
+                                            bucketCount = buckets.size,
+                                            dragXPx = rawDragX,
+                                            velocityXPx = velX,
+                                            commitDistancePx = commitHorizPx,
+                                            flickVelocityPx = flickVelHorizPx,
+                                            minFlickPullPx = minFlickHorizPx,
+                                            isRtl = isRtlAz,
+                                        )
+                                        horizArmedDir = 0
+                                        azScope.launch { horizPullAnim.animateTo(0f, waveSpring(0.84f, 520f)) }
+                                        if (targetIdx != curIdx) {
+                                            azSlideDir = if (targetIdx > curIdx) 1 else -1
+                                            HapticsEngine.alphabetTick(context, targetIdx)
+                                            liveOnSelectIdx(targetIdx)
+                                        }
+                                    }
+                                    break
+                                }
+                                if (rejectedVert || liveWaveScrubbing) break
+                                velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
+                                val totalDx = ptr.position.x - startPos.x
+                                val totalDy = ptr.position.y - startPos.y
+                                if (!lockedHoriz) {
+                                    if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                        rejectedVert = true
+                                        break
+                                    }
+                                    if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.18f) {
+                                        lockedHoriz = true
+                                        lastX = ptr.position.x
+                                        rawDragX = 0f
+                                        horizArmedDir = 0
+                                    }
+                                }
+                                if (lockedHoriz) {
+                                    ptr.consume()
+                                    val dx = ptr.position.x - lastX
+                                    lastX = ptr.position.x
+                                    val curIdx = liveSafeIdx
+                                    val dirNext = if (isRtlAz) dx > 0f else dx < 0f
+                                    val atBoundary = (dirNext && curIdx >= buckets.lastIndex) || (!dirNext && curIdx <= 0)
+                                    rawDragX += if (atBoundary) dx * 0.25f else dx
+                                    val dirDrag = if (isRtlAz) -rawDragX else rawDragX
+                                    val newArmed = when {
+                                        dirDrag <= -commitHorizPx && curIdx < buckets.lastIndex -> 1
+                                        dirDrag >= commitHorizPx && curIdx > 0 -> -1
+                                        else -> 0
+                                    }
+                                    if (newArmed != horizArmedDir) {
+                                        if (newArmed != 0) HapticsEngine.swipeTensionTick(context)
+                                        horizArmedDir = newArmed
+                                    }
+                                    azScope.launch {
+                                        horizPullAnim.snapTo(
+                                            (rawDragX * 0.36f).coerceIn(-commitHorizPx * 0.9f, commitHorizPx * 0.9f),
+                                        )
+                                    }
+                                }
+                            }
+                            if (lockedHoriz && horizPullAnim.value != 0f) {
+                                horizArmedDir = 0
+                                azScope.launch { horizPullAnim.animateTo(0f, waveSpring(0.84f, 520f)) }
+                            }
+                        }
+                    }
                     .pointerInput(Unit) { detectTapGestures { } }
                     .padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(accent.copy(alpha = 0.22f)),
-                    ) {
-                        Text(
-                            text = activeBucket.letter,
-                            color = accent,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Text(
-                        text = "${activeBucket.apps.size}",
-                        color = MutedFrostText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(primaryText.copy(alpha = 0.08f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.glass_az_swipe_hint),
-                        color = MutedFrostText,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(primaryText.copy(alpha = 0.08f))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                onDismiss()
+                AnimatedContent(
+                    targetState = safeIdx,
+                    transitionSpec = {
+                        val forward = targetState >= initialState
+                        val sign = if (isRtlAz) -1 else 1
+                        val enterOffset = { fullW: Int ->
+                            ((fullW * 0.38f).toInt()) * (if (forward) 1 else -1) * sign
+                        }
+                        val exitOffset = { fullW: Int ->
+                            -((fullW * 0.38f).toInt()) * (if (forward) 1 else -1) * sign
+                        }
+                        (
+                            slideInHorizontally(
+                                animationSpec = waveSpring(dampingRatio = 0.86f, stiffness = 460f),
+                                initialOffsetX = enterOffset,
+                            ) + fadeIn(tween(165)) + scaleIn(waveSpring(), initialScale = 0.96f)
+                        ).togetherWith(
+                            slideOutHorizontally(
+                                animationSpec = waveSpring(dampingRatio = 0.90f, stiffness = 500f),
+                                targetOffsetX = exitOffset,
+                            ) + fadeOut(tween(120)) + scaleOut(waveSpring(), targetScale = 0.96f),
+                        ).using(
+                            SizeTransform(clip = true) { _, _ ->
+                                waveSpring(dampingRatio = 0.86f, stiffness = 460f)
                             },
+                        )
+                    },
+                    label = "glassAzHorizontalPage",
+                ) { pageIdx ->
+                    val bucketForPage = buckets[pageIdx.coerceIn(0, buckets.lastIndex)]
+                    val prevB = buckets.getOrNull(pageIdx - 1)
+                    val nextB = buckets.getOrNull(pageIdx + 1)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { translationX = horizPullAnim.value },
                     ) {
-                        CloseGlyph(size = 10.dp, color = MutedFrostText)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        ) {
+                            if (prevB != null) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(primaryText.copy(alpha = 0.06f))
+                                        .clickable {
+                                            val target = (pageIdx - 1).coerceAtLeast(0)
+                                            HapticsEngine.alphabetTick(context, target)
+                                            onSelectIdx(target)
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                ) {
+                                    Text(
+                                        text = "‹ ${prevB.letter}",
+                                        color = MutedFrostText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(accent.copy(alpha = 0.22f)),
+                            ) {
+                                Text(
+                                    text = bucketForPage.letter,
+                                    color = accent,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = "${bucketForPage.apps.size}",
+                                color = MutedFrostText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(primaryText.copy(alpha = 0.08f))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                            if (nextB != null) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(primaryText.copy(alpha = 0.06f))
+                                        .clickable {
+                                            val target = (pageIdx + 1).coerceAtMost(buckets.lastIndex)
+                                            HapticsEngine.alphabetTick(context, target)
+                                            onSelectIdx(target)
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                ) {
+                                    Text(
+                                        text = "${nextB.letter} ›",
+                                        color = MutedFrostText,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.glass_az_swipe_hint),
+                                color = MutedFrostText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryText.copy(alpha = 0.08f))
+                                    .clickable {
+                                        HapticsEngine.stage1Snap(context)
+                                        onDismiss()
+                                    },
+                            ) {
+                                CloseGlyph(size = 10.dp, color = MutedFrostText)
+                            }
+                        }
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            contentPadding = PaddingValues(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 148.dp, max = 342.dp),
+                        ) {
+                            items(bucketForPage.apps, key = { it.first.key }) { (app, _) ->
+                                val isHovered = hoveredAppKey == app.key
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (isHovered) accent.copy(alpha = 0.24f) else Color.Transparent)
+                                        .then(
+                                            if (isHovered) Modifier.border(1.2.dp, accent, RoundedCornerShape(16.dp))
+                                            else Modifier,
+                                        )
+                                        .graphicsLayer {
+                                            val s = if (isHovered) 1.10f else 1f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .padding(vertical = 4.dp)
+                                        .onGloballyPositioned { coords ->
+                                            onAppBoundsMeasured(app.key, coords.boundsInRoot())
+                                        },
+                                ) {
+                                    GlassIcon(
+                                        app = app,
+                                        callbacks = callbacks.copyForLibrary(),
+                                        iconSize = 46.dp,
+                                        maxLabelWidth = 68.dp,
+                                        labelColor = primaryText,
+                                        onOpened = onDismiss,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    contentPadding = PaddingValues(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 148.dp, max = 342.dp),
-                ) {
-                    items(activeBucket.apps, key = { it.first.key }) { (app, _) ->
-                        val isHovered = hoveredAppKey == app.key
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (isHovered) accent.copy(alpha = 0.24f) else Color.Transparent)
-                                .then(
-                                    if (isHovered) Modifier.border(1.2.dp, accent, RoundedCornerShape(16.dp))
-                                    else Modifier,
-                                )
-                                .graphicsLayer {
-                                    val s = if (isHovered) 1.10f else 1f
-                                    scaleX = s
-                                    scaleY = s
-                                }
-                                .padding(vertical = 4.dp)
-                                .onGloballyPositioned { coords ->
-                                    onAppBoundsMeasured(app.key, coords.boundsInRoot())
-                                },
-                        ) {
-                            GlassIcon(
-                                app = app,
-                                callbacks = callbacks.copyForLibrary(),
-                                iconSize = 46.dp,
-                                maxLabelWidth = 68.dp,
-                                labelColor = primaryText,
-                                onOpened = onDismiss,
-                            )
-                        }
+                // Live Side Peek Capsule during horizontal drag across the open letter folder!
+                val pullVal = horizPullAnim.value
+                val dirPull = if (isRtlAz) -pullVal else pullVal
+                val prevNeighbor = buckets.getOrNull(safeIdx - 1)
+                val nextNeighbor = buckets.getOrNull(safeIdx + 1)
+                if (dirPull < -6f && nextNeighbor != null) {
+                    val prog = ((-dirPull) / (commitHorizPx * 0.36f)).coerceIn(0f, 1f)
+                    val armed = horizArmedDir == 1
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .graphicsLayer {
+                                alpha = prog
+                                val s = 0.88f + 0.12f * prog
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(RoundedCornerShape(50))
+                            .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
+                            .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                    ) {
+                        Text(
+                            text = "${nextNeighbor.letter} · ${nextNeighbor.apps.size} →",
+                            color = if (armed) Color.White else accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                } else if (dirPull > 6f && prevNeighbor != null) {
+                    val prog = (dirPull / (commitHorizPx * 0.36f)).coerceIn(0f, 1f)
+                    val armed = horizArmedDir == -1
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .graphicsLayer {
+                                alpha = prog
+                                val s = 0.88f + 0.12f * prog
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(RoundedCornerShape(50))
+                            .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
+                            .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                    ) {
+                        Text(
+                            text = "← ${prevNeighbor.letter} · ${prevNeighbor.apps.size}",
+                            color = if (armed) Color.White else accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -511,6 +802,11 @@ fun GlassGroupOverlay(
     callbacks: IconCallbacks,
     accent: Color,
     wiggling: Boolean = false,
+    folderIndex: Int = 0,
+    totalFolderCount: Int = 1,
+    prevFolderTitle: String? = null,
+    nextFolderTitle: String? = null,
+    onSwitchFolderByIndex: ((Int) -> Unit)? = null,
     onEnterWiggle: () -> Unit = {},
     onExitWiggle: () -> Unit = {},
     onReorderApps: (List<String>) -> Unit = {},
@@ -552,11 +848,23 @@ fun GlassGroupOverlay(
             .padding(start = 16.dp, end = 16.dp, top = safeTopPad, bottom = safeBotPad),
     ) {
         val gridMaxH = (maxHeight - 92.dp).coerceIn(120.dp, 440.dp)
+        val fldScope = rememberCoroutineScope()
+        val fldHorizPull = remember { Animatable(0f) }
+        val fldCommitPx = with(density) { 54.dp.toPx() }
+        val fldMinFlickPx = with(density) { 22.dp.toPx() }
+        val fldFlickVelPx = with(density) { 600.dp.toPx() }
+        val liveFldIdx by rememberUpdatedState(folderIndex)
+        val liveFldTotal by rememberUpdatedState(totalFolderCount)
+        val liveFldWiggling by rememberUpdatedState(wiggling)
+        val liveSwitchFld by rememberUpdatedState(onSwitchFolderByIndex)
+        var fldArmedDir by remember { mutableIntStateOf(0) }
+
         Column(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
+                .graphicsLayer { translationX = fldHorizPull.value }
                 .specularGlass(
                     shape = cardShape,
                     accentTint = accent,
@@ -564,6 +872,101 @@ fun GlassGroupOverlay(
                     cornerRadiusDp = 28.dp,
                 )
                 .border(width = 1.15.dp, brush = rimBrush, shape = cardShape)
+                .pointerInput(totalFolderCount, isRtl) {
+                    if (totalFolderCount <= 1 || onSwitchFolderByIndex == null) return@pointerInput
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (liveFldWiggling) return@awaitEachGesture
+                        val downMs = SystemClock.uptimeMillis()
+                        val startPos = down.position
+                        var lastX = startPos.x
+                        var lockedHoriz = false
+                        var rejected = false
+                        var rawDragX = 0f
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ptr.pressed) {
+                                if (lockedHoriz) {
+                                    ptr.consume()
+                                    val velX = velocityTracker.calculateVelocity().x
+                                    val curIdx = liveFldIdx
+                                    val targetIdx = resolveAdjacentHorizontalBucket(
+                                        currentIndex = curIdx,
+                                        bucketCount = liveFldTotal,
+                                        dragXPx = rawDragX,
+                                        velocityXPx = velX,
+                                        commitDistancePx = fldCommitPx,
+                                        flickVelocityPx = fldFlickVelPx,
+                                        minFlickPullPx = fldMinFlickPx,
+                                        isRtl = isRtl,
+                                    )
+                                    fldArmedDir = 0
+                                    fldScope.launch { fldHorizPull.animateTo(0f, waveSpring(0.84f, 520f)) }
+                                    if (targetIdx != curIdx) {
+                                        HapticsEngine.alphabetTick(context, targetIdx)
+                                        liveSwitchFld?.invoke(targetIdx)
+                                    }
+                                }
+                                break
+                            }
+                            if (rejected || liveFldWiggling) break
+                            velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
+                            val totalDx = ptr.position.x - startPos.x
+                            val totalDy = ptr.position.y - startPos.y
+                            if (!lockedHoriz) {
+                                // Only lock horizontal folder swipe if finger moved horizontally BEFORE the 315ms icon hold!
+                                if (SystemClock.uptimeMillis() - downMs > 280L) {
+                                    rejected = true
+                                    break
+                                }
+                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                    rejected = true
+                                    break
+                                }
+                                if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                    lockedHoriz = true
+                                    lastX = ptr.position.x
+                                    rawDragX = 0f
+                                    fldArmedDir = 0
+                                }
+                            }
+                            if (lockedHoriz) {
+                                ptr.consume()
+                                val dx = ptr.position.x - lastX
+                                lastX = ptr.position.x
+                                val curIdx = liveFldIdx
+                                val tot = liveFldTotal
+                                val dirNext = if (isRtl) dx > 0f else dx < 0f
+                                val atEdge = (dirNext && curIdx >= tot - 1) || (!dirNext && curIdx <= 0)
+                                rawDragX += if (atEdge) dx * 0.22f else dx
+                                val dirDrag = if (isRtl) -rawDragX else rawDragX
+                                val nextArm = when {
+                                    dirDrag <= -fldCommitPx && curIdx < tot - 1 -> 1
+                                    dirDrag >= fldCommitPx && curIdx > 0 -> -1
+                                    else -> 0
+                                }
+                                if (nextArm != fldArmedDir) {
+                                    if (nextArm != 0) HapticsEngine.swipeTensionTick(context)
+                                    fldArmedDir = nextArm
+                                }
+                                fldScope.launch {
+                                    fldHorizPull.snapTo(
+                                        (rawDragX * 0.34f).coerceIn(-fldCommitPx * 0.85f, fldCommitPx * 0.85f),
+                                    )
+                                }
+                            }
+                        }
+                        if (lockedHoriz && fldHorizPull.value != 0f) {
+                            fldArmedDir = 0
+                            fldScope.launch { fldHorizPull.animateTo(0f, waveSpring(0.84f, 520f)) }
+                        }
+                    }
+                }
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 16.dp, vertical = 18.dp),
         ) {
@@ -572,15 +975,53 @@ fun GlassGroupOverlay(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             ) {
-                Text(
-                    text = title,
-                    color = primaryText,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                if (prevFolderTitle != null && onSwitchFolderByIndex != null && !wiggling) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(primaryText.copy(alpha = 0.06f))
+                            .clickable {
+                                val t = (folderIndex - 1).coerceAtLeast(0)
+                                HapticsEngine.alphabetTick(context, t)
+                                onSwitchFolderByIndex(t)
+                            },
+                    ) {
+                        Text("‹", color = if (fldArmedDir == -1) accent else MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                AnimatedContent(
+                    targetState = title,
+                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                    label = "glassFolderTitleAnim",
                     modifier = Modifier.weight(1f),
-                )
+                ) { currentTitle ->
+                    Text(
+                        text = currentTitle,
+                        color = primaryText,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (nextFolderTitle != null && onSwitchFolderByIndex != null && !wiggling) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(primaryText.copy(alpha = 0.06f))
+                            .clickable {
+                                val t = (folderIndex + 1).coerceAtMost(totalFolderCount - 1)
+                                HapticsEngine.alphabetTick(context, t)
+                                onSwitchFolderByIndex(t)
+                            },
+                    ) {
+                        Text("›", color = if (fldArmedDir == 1) accent else MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Text(
                     text = "${apps.size}",
                     color = MutedFrostText,
@@ -666,9 +1107,27 @@ fun GlassGroupOverlay(
                 }
             }
 
-            // 120Hz Interactive Reorderable 4-Column Folder Grid:
-            // Supports immediate drag-and-drop sorting in screen edit mode (`wiggling == true`),
-            // long-press-to-drag directly inside the open folder, and 1-tap `×` shortcut removal!
+            // 120Hz Interactive Reorderable 4-Column Folder Grid with directional horizontal folder transition!
+            Box(modifier = Modifier.fillMaxWidth()) {
+            AnimatedContent(
+                targetState = folderIndex,
+                transitionSpec = {
+                    val forward = targetState >= initialState
+                    val sign = if (isRtl) -1 else 1
+                    val enterOff = { fullW: Int -> ((fullW * 0.36f).toInt()) * (if (forward) 1 else -1) * sign }
+                    val exitOff = { fullW: Int -> -((fullW * 0.36f).toInt()) * (if (forward) 1 else -1) * sign }
+                    (
+                        slideInHorizontally(waveSpring(0.86f, 460f), initialOffsetX = enterOff) +
+                            fadeIn(tween(160)) + scaleIn(waveSpring(), initialScale = 0.96f)
+                    ).togetherWith(
+                        slideOutHorizontally(waveSpring(0.90f, 500f), targetOffsetX = exitOff) +
+                            fadeOut(tween(115)) + scaleOut(waveSpring(), targetScale = 0.96f),
+                    ).using(
+                        SizeTransform(clip = true) { _, _ -> waveSpring(0.86f, 460f) },
+                    )
+                },
+                label = "glassFolderBodyHorizAnim",
+            ) { _ ->
             val cols = 4
             val cellHeight = 84.dp
             val topPadDp = 6.dp
@@ -1076,6 +1535,62 @@ fun GlassGroupOverlay(
                         )
                     }
                 }
+            }
+            }
+
+            val fPull = fldHorizPull.value
+            val dirFPull = if (isRtl) -fPull else fPull
+            if (dirFPull < -6f && nextFolderTitle != null) {
+                val prog = ((-dirFPull) / (fldCommitPx * 0.34f)).coerceIn(0f, 1f)
+                val armed = fldArmedDir == 1
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .graphicsLayer {
+                            alpha = prog
+                            val s = 0.88f + 0.12f * prog
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
+                        .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                ) {
+                    Text(
+                        text = "$nextFolderTitle →",
+                        color = if (armed) Color.White else accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            } else if (dirFPull > 6f && prevFolderTitle != null) {
+                val prog = (dirFPull / (fldCommitPx * 0.34f)).coerceIn(0f, 1f)
+                val armed = fldArmedDir == -1
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .graphicsLayer {
+                            alpha = prog
+                            val s = 0.88f + 0.12f * prog
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
+                        .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
+                ) {
+                    Text(
+                        text = "← $prevFolderTitle",
+                        color = if (armed) Color.White else accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
             }
         }
     }

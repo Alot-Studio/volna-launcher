@@ -159,6 +159,7 @@ fun VolnaActionWingFavoritesSection(
                         onLongPressApp = onLongPressApp,
                         onOpenPopupWidget = onOpenPopupWidget,
                         onTriggerQuickNote = { onOpenSearch(". ") },
+                        isEphemeralNotificationRow = true,
                     )
                 }
             }

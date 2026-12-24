@@ -639,6 +639,25 @@ data class GlassWorkspaceState(
         return ensured.copy(desktopPages = nextPages) to (targetWsIdx + 1)
     }
 
+    fun allOrderedFolders(): List<Pair<Int, GlassFolderItem>> {
+        val out = ArrayList<Pair<Int, GlassFolderItem>>(8)
+        effectiveHubCells().forEach { c ->
+            val f = c.folder
+            if (c.kind == GlassDesktopCell.KIND_FOLDER && f != null) {
+                out.add(0 to f)
+            }
+        }
+        desktopPages.forEachIndexed { idx, page ->
+            page.cells.forEach { c ->
+                val f = c.folder
+                if (c.kind == GlassDesktopCell.KIND_FOLDER && f != null) {
+                    out.add((idx + 1) to f)
+                }
+            }
+        }
+        return out
+    }
+
     fun findFolderById(folderId: String): Pair<Int, GlassFolderItem>? {
         effectiveHubCells().forEach { c ->
             val f = c.folder

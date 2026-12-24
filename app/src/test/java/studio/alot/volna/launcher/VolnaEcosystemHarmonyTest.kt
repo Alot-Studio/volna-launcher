@@ -275,4 +275,99 @@ class VolnaEcosystemHarmonyTest {
         val c1 = Color(washed[1])
         assertTrue("Warm pixels must change smoothly without branch-cut jump", abs(c0.red - c1.red) < 0.25f && c1.red >= c1.green * 0.85f)
     }
+
+    @Test
+    fun starLine2WhiteCarAndYandexGoWinterSnowAreHarmonizedCleanly() {
+        val size = 64
+        val lightPal = VolnaGlassIconSynthesizer.computeFrostedIconPalette(Color(0xFF4B6BFB), isDark = false)
+        val lightPlate = Color(lightPal.topPlateArgb)
+
+        // 1. `StarLine 2`: White outer car body silhouette (`0xFFFFFFFF`, ~46% of glyph) enclosing dark windshield & wheels
+        // (`0xFF142238`, ~54% of glyph -> medianLum < 0.54f AND coverage >= 0.22f!).
+        // Previously, `!isWhiteDominant && isDenseBadge` painted the white outer car body in ice-white (`brightDetailArgb`),
+        // making the entire car body vanish into the Light frosted glass plate!
+        // With Outer-Perimeter Topology (`brightBoundaryRatio >= 0.24f`), the white outer car body MUST flip to rich Cobalt Blue!
+        val starLine2Car = IntArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            when {
+                x !in 12..51 || y !in 16..47 -> 0 // transparent outside car silhouette
+                x in 18..45 && y in 22..41 -> 0xFF142238.toInt() // dark windshield/cabin interior (54% of car area)
+                else -> 0xFFFFFFFF.toInt() // white outer car hood, roof, doors, fenders (100% of outer silhouette perimeter!)
+            }
+        }
+        val harmonizedCar = VolnaGlassIconSynthesizer.harmonizeForegroundPixels(starLine2Car, lightPal, size, size)
+        val carBodyOuterColor = Color(harmonizedCar[18 * size + 20]) // outer white roof/hood pixel
+        val carWindowInnerColor = Color(harmonizedCar[30 * size + 30]) // inner dark windshield pixel
+        assertTrue(
+            "StarLine 2 white outer car body MUST have high WCAG contrast (>= 4.0) on Light frosted plate, got ${wcagContrastRatio(carBodyOuterColor, lightPlate)}",
+            wcagContrastRatio(carBodyOuterColor, lightPlate) >= 4.0f,
+        )
+        assertTrue(
+            "StarLine 2 inner windshield cutout must contrast clearly against Cobalt car body, got ${wcagContrastRatio(carBodyOuterColor, carWindowInnerColor)}",
+            wcagContrastRatio(carBodyOuterColor, carWindowInnerColor) >= 2.8f,
+        )
+
+        // 1b. `StarLine 2` Pearl-White 3D Car on Pure `#FFFFFF` Studio Plate (`1000025788.png`):
+        // Subtle 4%..9% silver car body contours (`0xFFF0F4F8`) surrounding a dark windshield (`0xFF0F294A`) + pin
+        // MUST preserve the pearl-white car body contours (`alpha >= 95`) instead of leaving only a disembodied windshield!
+        val starLine2WhiteOnWhite = IntArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            when {
+                x !in 4..59 || y !in 4..59 -> 0
+                x in 18..28 && y in 24..33 -> 0xFF0F294A.toInt() // dark car windshield
+                x in 44..47 && y in 29..36 -> 0xFF0284C7.toInt() // right-side telemetry pin
+                x in 13..42 && y in 22..40 -> 0xFFEEF2F7.toInt() // subtle 5% pearl-silver 3D car body on #FFFFFF studio floor!
+                else -> 0xFFFFFFFF.toInt() // pure #FFFFFF white background plate
+            }
+        }
+        val extracted3dCar = VolnaGlassIconSynthesizer.extractGlyphFromUniformPlate(
+            starLine2WhiteOnWhite,
+            size,
+            size,
+            allowColoredSubPlate = true,
+        )
+        assertNotNull("Expected 3D car extraction from white studio plate", extracted3dCar)
+        assertEquals("White outer background must dissolve", 0, extracted3dCar!![8 * size + 8] ushr 24)
+        assertTrue(
+            "Subtle 5% pearl-white 3D car body MUST remain visible (alpha >= 95), got ${extracted3dCar[36 * size + 30] ushr 24}",
+            (extracted3dCar[36 * size + 30] ushr 24) >= 95,
+        )
+
+        // 2. `Яндекс Go` Winter Snowflakes + Bottom Snowdrift foreground overlay (`1000025786.png`):
+        // Scattered 2x2 snow specks in upper 75% + bottom snowbank (`y in 51..57`) with NO coherent central logo
+        // MUST be rejected by BOTH Tier 1 (`isValidMonochromeMask`) and Tier 2 (`hasTransparentSilhouette`)!
+        val yandexGoWinterSnowFg = IntArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            val isBottomSnowdrift = x in 10..53 && y in 51..57 && (y >= 53 + ((x - 32) * (x - 32)) / 90)
+            val isSnowSpeck = ((x * 37 + y * 19) % 97 == 0) && x in 12..52 && y in 10..48
+            if (isBottomSnowdrift || isSnowSpeck) 0xFFFFFFFF.toInt() else 0
+        }
+        assertFalse(
+            "Winter snowflakes + bottom snowbank MUST NOT be accepted as a Tier-1 monochrome logo!",
+            VolnaGlassIconSynthesizer.isValidMonochromeMask(yandexGoWinterSnowFg, size, size),
+        )
+        assertFalse(
+            "Winter snowflakes + bottom snowbank MUST NOT be accepted as a Tier-2 isolated silhouette!",
+            VolnaGlassIconSynthesizer.hasTransparentSilhouette(yandexGoWinterSnowFg, size, size),
+        )
+
+        // 3. `Яндекс Go` full composite (split Yellow top-left + White top-right + Black bottom wedge)
+        // MUST NOT be dissected by `extractGlyphFromUniformPlate` — it routes intact to Tier-3 full-bleed glass wash!
+        val yandexGoComposite = IntArray(size * size) { idx ->
+            val x = idx % size
+            val y = idx / size
+            when {
+                y >= 42 && x >= (64 - y) -> 0xFF141414.toInt() // black bottom-right taxi wedge
+                x >= 34 && y < 42 -> 0xFFFFFFFF.toInt() // white upper-right quadrant
+                else -> 0xFFFFCC00.toInt() // yellow taxi livery field
+            }
+        }
+        assertNull(
+            "Split geometric Yandex Go livery must NOT be dissected as a flat background plate!",
+            VolnaGlassIconSynthesizer.extractGlyphFromUniformPlate(yandexGoComposite, size, size, allowColoredSubPlate = true),
+        )
+    }
 }

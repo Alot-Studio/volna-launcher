@@ -143,7 +143,7 @@ private fun buildIconCacheKey(
     } else {
         ""
     }
-    return "v4:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+    return "v5:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
 }
 
 /**

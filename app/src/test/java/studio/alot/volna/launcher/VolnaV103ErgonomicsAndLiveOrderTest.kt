@@ -8,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import studio.alot.volna.launcher.core.LiveNotificationTelemetry
 import studio.alot.volna.launcher.core.RideDeliveryKind
+import studio.alot.volna.launcher.home.glass.resolveAdjacentHorizontalBucket
 import studio.alot.volna.launcher.home.wave.moveItemInOrderedList
 import studio.alot.volna.launcher.home.wave.resolveAdjacentLetterFromOverscroll
 import studio.alot.volna.launcher.home.wave.sanitizeAndOrderSelectedPackages
@@ -191,5 +192,68 @@ class VolnaV103ErgonomicsAndLiveOrderTest {
                 subText = "",
             ),
         )
+    }
+
+    @Test
+    fun glassHorizontalFolderSwipeSwitchesLettersAndDesktopFoldersSmoothly() {
+        // LTR: Swiping LEFT (negative dragXPx <= -50f) advances O (14) -> P (15)
+        assertEquals(
+            15,
+            resolveAdjacentHorizontalBucket(
+                currentIndex = 14,
+                bucketCount = 26,
+                dragXPx = -56f,
+                velocityXPx = -140f,
+                commitDistancePx = 50f,
+                flickVelocityPx = 580f,
+                minFlickPullPx = 20f,
+                isRtl = false,
+            ),
+        )
+        // LTR: Fast flick LEFT (-24f + velocity -720f) also advances O (14) -> P (15)
+        assertEquals(
+            15,
+            resolveAdjacentHorizontalBucket(
+                currentIndex = 14,
+                bucketCount = 26,
+                dragXPx = -24f,
+                velocityXPx = -720f,
+                commitDistancePx = 50f,
+                flickVelocityPx = 580f,
+                minFlickPullPx = 20f,
+                isRtl = false,
+            ),
+        )
+        // LTR: Swiping RIGHT (+56f) returns P (15) -> O (14)
+        assertEquals(
+            14,
+            resolveAdjacentHorizontalBucket(
+                currentIndex = 15,
+                bucketCount = 26,
+                dragXPx = 56f,
+                velocityXPx = 120f,
+                commitDistancePx = 50f,
+                flickVelocityPx = 580f,
+                minFlickPullPx = 20f,
+                isRtl = false,
+            ),
+        )
+        // RTL (Arabic): Swiping RIGHT (+56f) advances to next bucket (14 -> 15)
+        assertEquals(
+            15,
+            resolveAdjacentHorizontalBucket(
+                currentIndex = 14,
+                bucketCount = 26,
+                dragXPx = 56f,
+                velocityXPx = 120f,
+                commitDistancePx = 50f,
+                flickVelocityPx = 580f,
+                minFlickPullPx = 20f,
+                isRtl = true,
+            ),
+        )
+        // Boundary clamps at 0 and lastIndex
+        assertEquals(0, resolveAdjacentHorizontalBucket(0, 5, 80f, 900f, 50f, 580f, 20f, isRtl = false))
+        assertEquals(4, resolveAdjacentHorizontalBucket(4, 5, -80f, -900f, 50f, 580f, 20f, isRtl = false))
     }
 }

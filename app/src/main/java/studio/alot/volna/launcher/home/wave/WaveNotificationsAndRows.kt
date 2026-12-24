@@ -26,6 +26,15 @@ import studio.alot.volna.launcher.theme.VolnaGlassDialog
 import studio.alot.volna.launcher.theme.VolnaSelectBadge
 import studio.alot.volna.launcher.theme.volnaTintedGlassSurface
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -221,6 +230,7 @@ fun WaveFavoriteAppRow(
     onLongPressApp: (AppEntry) -> Unit,
     onOpenPopupWidget: (String, PopupWidgetBinding) -> Unit,
     onTriggerQuickNote: () -> Unit,
+    isEphemeralNotificationRow: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -234,10 +244,23 @@ fun WaveFavoriteAppRow(
     }
 
     val swipeOffset = remember(app.key) { Animatable(0f) }
+    val rowExitAlpha = remember(app.key) { Animatable(1f) }
+    var rowWidthPx by remember { mutableFloatStateOf(960f) }
+    var rowCollapsingAway by remember(app.key) { mutableStateOf(false) }
+    var snoozingTeaserOut by remember(app.key) { mutableStateOf(false) }
     val rightCommitPx = with(density) { 58.dp.toPx() }
     val leftSnoozeCommitPx = with(density) { 62.dp.toPx() }
     var swipeTensionFired by remember { mutableStateOf(false) }
     var swipeCommitFired by remember { mutableStateOf(false) }
+
+    val seenStackKeys = remember(app.packageName) { HashSet<String>() }
+    var stackSeeded by remember(app.packageName) { mutableStateOf(false) }
+    LaunchedEffect(expandedNotifs) {
+        if (!expandedNotifs) {
+            seenStackKeys.clear()
+            stackSeeded = false
+        }
+    }
 
     // Mindful Friction 1.5s hold progress (0f..1f)
     var holdProgress by remember { mutableFloatStateOf(0f) }
@@ -295,10 +318,29 @@ fun WaveFavoriteAppRow(
     }
     val liveExecuteLeftSnoozeAll by rememberUpdatedState {
         val keys = notifications.map { it.key }
-        if (keys.isNotEmpty()) {
+        if (keys.isNotEmpty() && !rowCollapsingAway && !snoozingTeaserOut) {
             expandedNotifs = false
-            LauncherNotificationHub.snoozeMany(keys, LauncherNotificationHub.SNOOZE_1_HOUR_MS)
-            Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
+            if (isEphemeralNotificationRow) {
+                scope.launch {
+                    launch { swipeOffset.animateTo(-rowWidthPx * 1.03f, tween(160, easing = FastOutLinearInEasing)) }
+                    rowExitAlpha.animateTo(0f, tween(155))
+                    rowCollapsingAway = true
+                    kotlinx.coroutines.delay(175L)
+                    LauncherNotificationHub.snoozeMany(keys, LauncherNotificationHub.SNOOZE_1_HOUR_MS)
+                    Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                snoozingTeaserOut = true
+                scope.launch {
+                    swipeOffset.animateTo(0f, waveSpring())
+                }
+                scope.launch {
+                    kotlinx.coroutines.delay(185L)
+                    LauncherNotificationHub.snoozeMany(keys, LauncherNotificationHub.SNOOZE_1_HOUR_MS)
+                    snoozingTeaserOut = false
+                    Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -309,8 +351,19 @@ fun WaveFavoriteAppRow(
     val iconPx = with(density) { tileSizeDp.dp.roundToPx() }
     val iconBitmap = rememberAppIcon(app, iconPx)
 
-    Column(
+    AnimatedVisibility(
+        visible = !rowCollapsingAway,
+        exit = shrinkVertically(
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(115)),
         modifier = modifier.fillMaxWidth(),
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { if (it.width > 0) rowWidthPx = it.width.toFloat() }
+            .graphicsLayer { alpha = rowExitAlpha.value },
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             // Visual cue revealed behind row during Left-Swipe (Snooze All Notifications) or Right-Swipe
@@ -357,11 +410,13 @@ fun WaveFavoriteAppRow(
                                     val finalOffset = swipeOffset.value
                                     val triggeredRight = liveCanSwipeRight && finalOffset >= rightCommitPx
                                     val triggeredLeft = liveCanSwipeLeft && finalOffset <= -leftSnoozeCommitPx
-                                    scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                     if (triggeredRight) {
+                                        scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                         liveExecuteRightSwipe()
                                     } else if (triggeredLeft) {
                                         liveExecuteLeftSnoozeAll()
+                                    } else {
+                                        scope.launch { swipeOffset.animateTo(0f, waveSpring()) }
                                     }
                                 },
                                 onDragCancel = {
@@ -525,21 +580,44 @@ fun WaveFavoriteAppRow(
                 }
 
                 val topNotif = notifications.firstOrNull()
-                if (topNotif != null && !expandedNotifs) {
-                    val teaser = buildString {
-                        if (topNotif.title.isNotEmpty()) {
-                            append(topNotif.title)
-                            if (topNotif.text.isNotEmpty()) append(": ")
+                AnimatedVisibility(
+                    visible = topNotif != null && !expandedNotifs && !snoozingTeaserOut,
+                    enter = fadeIn(tween(150)) + expandVertically(waveSpring()),
+                    exit = slideOutHorizontally(tween(165)) { -it / 3 } + fadeOut(tween(145)) + shrinkVertically(tween(170)),
+                ) {
+                    val teaserPair = remember(topNotif?.key, topNotif?.title, topNotif?.text) {
+                        val t = topNotif
+                        if (t == null) {
+                            "" to ""
+                        } else {
+                            val built = buildString {
+                                if (t.title.isNotEmpty()) {
+                                    append(t.title)
+                                    if (t.text.isNotEmpty()) append(": ")
+                                }
+                                append(t.text)
+                            }
+                            t.key to built
                         }
-                        append(topNotif.text)
                     }
-                    Text(
-                        text = teaser,
-                        color = MutedFrostText,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    AnimatedContent(
+                        targetState = teaserPair,
+                        transitionSpec = {
+                            (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(150)) { -it / 4 } + fadeOut(tween(130)))
+                        },
+                        label = "collapsedTeaserAnim",
+                    ) { (_, teaserText) ->
+                        if (teaserText.isNotEmpty()) {
+                            Text(
+                                text = teaserText,
+                                color = MutedFrostText,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -552,7 +630,11 @@ fun WaveFavoriteAppRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (notifications.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = notifications.isNotEmpty() && !snoozingTeaserOut,
+                    enter = scaleIn(waveSpring()) + fadeIn(tween(140)),
+                    exit = scaleOut(tween(150)) + fadeOut(tween(140)),
+                ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -565,16 +647,19 @@ fun WaveFavoriteAppRow(
                             .testTag("notif-count-${app.packageName}"),
                     ) {
                         VolnaFrostedCountBadge(
-                            count = notifications.size,
+                            count = notifications.size.coerceAtLeast(1),
                             expanded = expandedNotifs,
                             accent = accent,
                             primaryText = primaryText,
                         )
                     }
-                } else if (popupBinding != null) {
-                    WidgetMiniGlyph(size = 12.dp, color = MutedFrostText.copy(alpha = 0.7f))
-                } else if (secondaryAction != null) {
-                    ChevronRightGlyph(size = 12.dp, color = MutedFrostText.copy(alpha = 0.7f))
+                }
+                if (notifications.isEmpty()) {
+                    if (popupBinding != null) {
+                        WidgetMiniGlyph(size = 12.dp, color = MutedFrostText.copy(alpha = 0.7f))
+                    } else if (secondaryAction != null) {
+                        ChevronRightGlyph(size = 12.dp, color = MutedFrostText.copy(alpha = 0.7f))
+                    }
                 }
 
                 if (isMindful) {
@@ -601,22 +686,53 @@ fun WaveFavoriteAppRow(
             enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
             exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
         ) {
+            val visibleSlice = remember(notifications) { notifications.take(4) }
+            SideEffectRecordStackKeys(
+                items = visibleSlice,
+                seenKeys = seenStackKeys,
+                isSeeded = stackSeeded,
+                onMarkSeeded = { stackSeeded = true },
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    )
                     .padding(start = 24.dp, end = 4.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                notifications.take(4).forEach { notif ->
+                visibleSlice.forEach { notif ->
                     key(notif.key) {
+                        val isReplacementCard = stackSeeded && notif.key !in seenStackKeys
                         TwoStageSwipeNotificationCard(
                             item = notif,
                             accent = accent,
+                            animateReplacementEntrance = isReplacementCard,
                             onCollapseStack = { expandedNotifs = false },
                         )
                     }
                 }
             }
+        }
+    }
+    }
+}
+
+@Composable
+internal fun SideEffectRecordStackKeys(
+    items: List<InlineNotificationItem>,
+    seenKeys: MutableSet<String>,
+    isSeeded: Boolean,
+    onMarkSeeded: () -> Unit,
+) {
+    LaunchedEffect(items) {
+        items.forEach { seenKeys.add(it.key) }
+        if (!isSeeded && items.isNotEmpty()) {
+            onMarkSeeded()
         }
     }
 }
@@ -633,6 +749,7 @@ internal fun TwoStageSwipeNotificationCard(
     item: InlineNotificationItem,
     accent: Color,
     insideHorizontalPager: Boolean = false,
+    animateReplacementEntrance: Boolean = false,
     onSwipeLockChanged: ((Boolean) -> Unit)? = null,
     onCollapseStack: (() -> Unit)? = null,
 ) {
@@ -642,6 +759,23 @@ internal fun TwoStageSwipeNotificationCard(
     val scope = rememberCoroutineScope()
 
     val offsetX = remember(item.key) { Animatable(0f) }
+    val exitAlpha = remember(item.key) { Animatable(1f) }
+    val exitScale = remember(item.key) { Animatable(1f) }
+    val enterProgress = remember(item.key) { Animatable(if (animateReplacementEntrance) 0f else 1f) }
+    val enterRisePx = with(density) { 12.dp.toPx() }
+    var cardWidthPx by remember { mutableFloatStateOf(960f) }
+    // 0 = active, 1 = flying horizontally off-screen, 2 = collapsing vertical slot height
+    var exitPhase by remember(item.key) { mutableIntStateOf(0) }
+
+    LaunchedEffect(item.key) {
+        if (enterProgress.value < 0.99f) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = waveSpring(dampingRatio = 0.88f, stiffness = 420f),
+            )
+        }
+    }
+
     val stage1Px = with(density) { 68.dp.toPx() }
     val stage2Px = with(density) { 140.dp.toPx() }
     val rightCollapsePx = with(density) { 60.dp.toPx() }
@@ -657,6 +791,46 @@ internal fun TwoStageSwipeNotificationCard(
     var replyDraft by remember { mutableStateOf("") }
     var autoSnoozeJob by remember { mutableStateOf<Job?>(null) }
 
+    fun animateExitAndCommit(isSnooze: Boolean, snoozeDurationMs: Long = 0L) {
+        if (exitPhase != 0) return
+        exitPhase = 1
+        autoSnoozeJob?.cancel()
+        val targetKey = liveItem.key
+        scope.launch {
+            val flyTargetX = if (isSnooze) -cardWidthPx * 0.48f else -cardWidthPx * 1.06f
+            val flyJob = launch {
+                offsetX.animateTo(
+                    targetValue = flyTargetX,
+                    animationSpec = tween(durationMillis = 165, easing = FastOutLinearInEasing),
+                )
+            }
+            val fadeJob = launch {
+                exitAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 155, easing = FastOutLinearInEasing),
+                )
+            }
+            val scaleJob = launch {
+                exitScale.animateTo(
+                    targetValue = 0.94f,
+                    animationSpec = tween(durationMillis = 160),
+                )
+            }
+            flyJob.join()
+            fadeJob.join()
+            scaleJob.join()
+            // Collapse vertical slot height smoothly so the next card glides up instead of teleporting!
+            exitPhase = 2
+            kotlinx.coroutines.delay(175L)
+            if (isSnooze) {
+                LauncherNotificationHub.snooze(targetKey, snoozeDurationMs)
+                Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
+            } else {
+                LauncherNotificationHub.dismiss(targetKey)
+            }
+        }
+    }
+
     DisposableEffect(item.key) {
         onDispose { onSwipeLockChanged?.invoke(false) }
     }
@@ -666,6 +840,7 @@ internal fun TwoStageSwipeNotificationCard(
     }
 
     fun applyHorizontalStep(dragDeltaX: Float): Boolean {
+        if (exitPhase != 0) return false
         val maxRight = if (liveOnCollapse != null) rightCollapsePx * 1.35f else 0f
         val next = (offsetX.value + dragDeltaX).coerceIn(-stage2Px * 1.35f, maxRight)
         if (next > 0f && liveOnCollapse != null) {
@@ -712,7 +887,7 @@ internal fun TwoStageSwipeNotificationCard(
             }
             2 -> {
                 swipeStage = 0
-                LauncherNotificationHub.dismiss(liveItem.key)
+                animateExitAndCommit(isSnooze = false)
             }
             1 -> {
                 swipeStage = 0
@@ -726,67 +901,82 @@ internal fun TwoStageSwipeNotificationCard(
         }
     }
 
-    if (pendingSnoozePicker) {
-        // Quick Snooze Duration Bar (15 мин / 1 ч / Вечером + Отмена ×)
-        LaunchedEffect(item.key) {
-            autoSnoozeJob = launch {
-                delay(4000L)
-                LauncherNotificationHub.snooze(item.key, LauncherNotificationHub.SNOOZE_1_HOUR_MS)
-                Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .specularGlass(RoundedCornerShape(16.dp), accentTint = Color(0xFFFFB74D), fillAlpha = 0.74f, cornerRadiusDp = 16.dp)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-        ) {
-            ClockSnoozeGlyph(size = 15.dp, color = Color(0xFFFFCC80))
-            listOf(
-                stringResource(R.string.snooze_15m) to LauncherNotificationHub.SNOOZE_15_MIN_MS,
-                stringResource(R.string.snooze_1h) to LauncherNotificationHub.SNOOZE_1_HOUR_MS,
-                stringResource(R.string.snooze_evening) to LauncherNotificationHub.durationUntilEveningMs(),
-            ).forEach { (label, durationMs) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFFFFB74D).copy(alpha = 0.22f))
-                        .clickable {
-                            autoSnoozeJob?.cancel()
-                            HapticsEngine.stage1Snap(context)
-                            LauncherNotificationHub.snooze(item.key, durationMs)
-                            Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                ) {
-                    Text(label, color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+    AnimatedVisibility(
+        visible = exitPhase < 2,
+        exit = shrinkVertically(
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            shrinkTowards = Alignment.Top,
+        ) + fadeOut(tween(115)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (pendingSnoozePicker) {
+            // Quick Snooze Duration Bar (15 мин / 1 ч / Вечером + Отмена ×)
+            LaunchedEffect(item.key) {
+                autoSnoozeJob = launch {
+                    delay(4000L)
+                    animateExitAndCommit(isSnooze = true, snoozeDurationMs = LauncherNotificationHub.SNOOZE_1_HOUR_MS)
                 }
             }
-            Spacer(Modifier.weight(1f))
-            Box(
-                contentAlignment = Alignment.Center,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(primaryText.copy(alpha = 0.08f))
-                    .clickable {
-                        autoSnoozeJob?.cancel()
-                        HapticsEngine.stage1Snap(context)
-                        pendingSnoozePicker = false
-                    },
+                    .fillMaxWidth()
+                    .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() }
+                    .graphicsLayer {
+                        translationX = offsetX.value
+                        alpha = exitAlpha.value
+                        scaleX = exitScale.value
+                        scaleY = exitScale.value
+                    }
+                    .specularGlass(RoundedCornerShape(16.dp), accentTint = Color(0xFFFFB74D), fillAlpha = 0.74f, cornerRadiusDp = 16.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
-                VolnaCloseCrossGlyph(size = 9.dp, color = MutedFrostText)
+                ClockSnoozeGlyph(size = 15.dp, color = Color(0xFFFFCC80))
+                listOf(
+                    stringResource(R.string.snooze_15m) to LauncherNotificationHub.SNOOZE_15_MIN_MS,
+                    stringResource(R.string.snooze_1h) to LauncherNotificationHub.SNOOZE_1_HOUR_MS,
+                    stringResource(R.string.snooze_evening) to LauncherNotificationHub.durationUntilEveningMs(),
+                ).forEach { (label, durationMs) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFFB74D).copy(alpha = 0.22f))
+                            .clickable(enabled = exitPhase == 0) {
+                                autoSnoozeJob?.cancel()
+                                HapticsEngine.stage1Snap(context)
+                                animateExitAndCommit(isSnooze = true, snoozeDurationMs = durationMs)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(label, color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(primaryText.copy(alpha = 0.08f))
+                        .clickable(enabled = exitPhase == 0) {
+                            autoSnoozeJob?.cancel()
+                            HapticsEngine.stage1Snap(context)
+                            pendingSnoozePicker = false
+                        },
+                ) {
+                    VolnaCloseCrossGlyph(size = 9.dp, color = MutedFrostText)
+                }
             }
-        }
-        return
-    }
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        // Background Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
-        if (offsetX.value < -8f) {
-            val isDismissFullStage = swipeStage >= 2
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() },
+            ) {
+                // Background Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
+                if (offsetX.value < -8f) {
+                    val isDismissFullStage = swipeStage >= 2 || exitPhase != 0
             val isSnoozeHalfStage = swipeStage == 1
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -796,7 +986,17 @@ internal fun TwoStageSwipeNotificationCard(
                     .padding(end = 14.dp),
             ) {
                 if (isDismissFullStage) {
-                    CheckVectorGlyph(size = 19.dp, color = accent)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .graphicsLayer { alpha = (exitAlpha.value * 1.35f).coerceIn(0f, 1f) }
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.18f))
+                            .border(0.8.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        CheckVectorGlyph(size = 16.dp, color = accent)
+                    }
                 } else {
                     val snoozeTint = if (isSnoozeHalfStage) Color(0xFFFFB74D) else MutedFrostText
                     ClockSnoozeGlyph(size = 17.dp, color = snoozeTint)
@@ -894,10 +1094,13 @@ internal fun TwoStageSwipeNotificationCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
+                    val ep = enterProgress.value
                     translationX = offsetX.value
-                    val lift = if (holdUnlocked) 1.014f else 1f
+                    translationY = (1f - ep) * enterRisePx
+                    val lift = (if (holdUnlocked) 1.014f else 1f) * exitScale.value * (0.97f + 0.03f * ep)
                     scaleX = lift
                     scaleY = lift
+                    alpha = (exitAlpha.value * ep).coerceIn(0f, 1f)
                 }
                 .then(swipeGestureModifier)
                 .specularGlass(RoundedCornerShape(16.dp), accentTint = accent, fillAlpha = 0.68f, cornerRadiusDp = 16.dp)
@@ -975,9 +1178,9 @@ internal fun TwoStageSwipeNotificationCard(
                         .size(22.dp)
                         .clip(CircleShape)
                         .background(primaryText.copy(alpha = 0.065f))
-                        .clickable {
+                        .clickable(enabled = exitPhase == 0) {
                             HapticsEngine.stage1Snap(context)
-                            LauncherNotificationHub.dismiss(item.key)
+                            animateExitAndCommit(isSnooze = false)
                         },
                 ) {
                     VolnaCloseCrossGlyph(size = 8.5.dp, color = MutedFrostText)
@@ -1138,6 +1341,8 @@ internal fun TwoStageSwipeNotificationCard(
                         },
                     )
                 }
+            }
+        }
             }
         }
     }

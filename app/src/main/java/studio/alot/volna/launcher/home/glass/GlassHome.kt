@@ -1633,6 +1633,10 @@ fun GlassHome(
                 }
                 val livePage = liveLookup?.first ?: modal.pagerPage
                 val liveFolder = liveLookup?.second ?: modal.folder
+                val orderedFolders = remember(workspace) { workspace.allOrderedFolders() }
+                val curFldIdx = remember(orderedFolders, liveFolder.id) {
+                    orderedFolders.indexOfFirst { it.second.id == liveFolder.id }.coerceAtLeast(0)
+                }
                 val resolvedApps = remember(liveFolder.appKeys, byKey) {
                     liveFolder.appKeys.mapNotNull { byKey[it] }
                 }
@@ -1642,6 +1646,19 @@ fun GlassHome(
                     callbacks = dockCallbacks,
                     accent = accent,
                     wiggling = wiggling,
+                    folderIndex = curFldIdx,
+                    totalFolderCount = orderedFolders.size.coerceAtLeast(1),
+                    prevFolderTitle = orderedFolders.getOrNull(curFldIdx - 1)?.second?.title,
+                    nextFolderTitle = orderedFolders.getOrNull(curFldIdx + 1)?.second?.title,
+                    onSwitchFolderByIndex = if (orderedFolders.size > 1) {
+                        { targetIdx ->
+                            orderedFolders.getOrNull(targetIdx)?.let { (pg, nextFld) ->
+                                openFolder = OpenFolderModal(pg, nextFld)
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     onEnterWiggle = { wiggling = true },
                     onExitWiggle = { wiggling = false },
                     onReorderApps = { nextAppKeys ->
@@ -2850,6 +2867,9 @@ private fun GlassSmartHubNotificationsPanel(
             }
         }
 
+        val seenHubNotifKeys = remember(effectivePreviewPkg) { HashSet<String>() }
+        var hubNotifsSeeded by remember(effectivePreviewPkg) { mutableStateOf(false) }
+
         val activeItems = remember(isExpanded, effectivePreviewPkg, activeByPkg) {
             val targetList = effectivePreviewPkg?.let { activeByPkg[it] }.orEmpty()
             if (isExpanded) {
@@ -2858,6 +2878,12 @@ private fun GlassSmartHubNotificationsPanel(
                 listOfNotNull(targetList.firstOrNull())
             }
         }
+        studio.alot.volna.launcher.home.wave.SideEffectRecordStackKeys(
+            items = activeItems,
+            seenKeys = seenHubNotifKeys,
+            isSeeded = hubNotifsSeeded,
+            onMarkSeeded = { hubNotifsSeeded = true },
+        )
 
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2872,10 +2898,12 @@ private fun GlassSmartHubNotificationsPanel(
         ) {
             activeItems.forEach { notifItem ->
                 key(notifItem.key) {
+                    val isReplacement = hubNotifsSeeded && notifItem.key !in seenHubNotifKeys
                     TwoStageSwipeNotificationCard(
                         item = notifItem,
                         accent = accent,
                         insideHorizontalPager = true,
+                        animateReplacementEntrance = isReplacement,
                         onSwipeLockChanged = onSwipeLockChanged,
                     )
                 }
