@@ -18,6 +18,15 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import studio.alot.volna.launcher.core.AppCatalogMemoryCache
+import studio.alot.volna.launcher.theme.VolnaCompactActionPill
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -184,6 +193,339 @@ private fun parseSwatchHex(value: String): Color =
  * Compact Specular Glass Quick Menu shown on long-press of empty home screen space:
  * makes adding & editing Home widgets and opening Launcher Settings 1-tap obvious!
  */
+/**
+ * Prunes uninstalled/stale package names while preserving exact user-defined sequence and deduplicating.
+ * Fixes the non-sequential badge numbering bug (`1, 3, 6, 7` / inflated `Selected: N`) when seed or
+ * previously uninstalled packages lingered in the saved selection list.
+ */
+internal fun sanitizeAndOrderSelectedPackages(
+    selected: List<String>,
+    availablePackages: Set<String>,
+): List<String> {
+    if (selected.isEmpty() || availablePackages.isEmpty()) return emptyList()
+    val seen = HashSet<String>(selected.size)
+    val out = ArrayList<String>(selected.size)
+    for (pkg in selected) {
+        if (pkg in availablePackages && seen.add(pkg)) {
+            out.add(pkg)
+        }
+    }
+    return out
+}
+
+/**
+ * Pure immutable reorder helper shifting item at [fromIndex] to [toIndex].
+ */
+internal fun moveItemInOrderedList(
+    items: List<String>,
+    fromIndex: Int,
+    toIndex: Int,
+): List<String> {
+    if (items.size <= 1) return items
+    if (fromIndex !in items.indices || toIndex !in items.indices || fromIndex == toIndex) return items
+    val mutable = items.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun VolnaFavoritesOrderDialog(
+    allApps: List<AppEntry>,
+    waveState: WaveLauncherState,
+    configFavorites: List<String>,
+    accent: Color,
+    onSaveConfigFavorites: ((List<String>) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val primaryText = adaptivePrimaryTextColor()
+    val activeProf = remember(waveState) { waveState.resolveActiveProfile(java.time.LocalDateTime.now()) }
+    val hasProfileOverride = activeProf != null && activeProf.id != "all" && activeProf.favoritesOverride.isNotEmpty()
+    val initialFavs = remember(waveState.favorites, waveState.favoritesCustomized, configFavorites, activeProf) {
+        resolveEffectiveWaveFavoritePackages(
+            waveState = waveState,
+            configFavorites = configFavorites,
+            activeProfileFavoritesOverride = activeProf?.favoritesOverride,
+        )
+    }
+    val pickerTitle = if (hasProfileOverride && activeProf != null) {
+        "${activeProf.name} · ${stringResource(R.string.favorite_apps)}"
+    } else {
+        stringResource(R.string.quick_menu_manage_favorites)
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true },
+            color = ObsidianSurface,
+        ) {
+            UnifiedFavoritesPicker(
+                apps = allApps,
+                customNames = waveState.customNames,
+                initial = initialFavs,
+                title = pickerTitle,
+                primaryText = primaryText,
+                accent = accent,
+                showOrderNumbers = true,
+                onDone = { chosen ->
+                    HapticsEngine.stage1Snap(context)
+                    val clean = chosen.distinct()
+                    if (hasProfileOverride && activeProf != null) {
+                        WaveStateRepository.update(context) { st ->
+                            st.copy(
+                                profiles = st.profiles.map { prof ->
+                                    if (prof.id == activeProf.id) prof.copy(favoritesOverride = clean) else prof
+                                },
+                            )
+                        }
+                    } else {
+                        WaveStateRepository.update(context) { st ->
+                            st.copy(favorites = clean, favoritesCustomized = true)
+                        }
+                        onSaveConfigFavorites?.invoke(clean)
+                    }
+                    onDismiss()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun VolnaInlineOrderStrip(
+    titleText: String,
+    orderedApps: List<AppEntry>,
+    targetPackage: String,
+    accent: Color,
+    primaryText: Color,
+    trailingHeaderActionLabel: String? = null,
+    onTrailingHeaderAction: (() -> Unit)? = null,
+    onReorder: (List<String>) -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val pkgs = remember(orderedApps) { orderedApps.map { it.packageName } }
+    val currentIdx = pkgs.indexOf(targetPackage)
+    if (currentIdx < 0 || orderedApps.size <= 1) return
+
+    val currentPkgsState by rememberUpdatedState(pkgs)
+    val currentOnReorder by rememberUpdatedState(onReorder)
+    val slotStepPx = with(density) { 40.dp.toPx() }
+    val iconPx = remember(density) { with(density) { 28.dp.roundToPx() } }
+    var dragAccumPx by remember(targetPackage) { mutableFloatStateOf(0f) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .volnaTintedGlassSurface(
+                shape = RoundedCornerShape(15.dp),
+                cornerRadiusDp = 15.dp,
+                tint = accent,
+                prominent = false,
+            )
+            .padding(horizontal = 11.dp, vertical = 9.dp)
+            .testTag("inline-order-strip"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = titleText,
+                color = primaryText.copy(alpha = 0.90f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (trailingHeaderActionLabel != null && onTrailingHeaderAction != null) {
+                VolnaCompactActionPill(
+                    label = trailingHeaderActionLabel,
+                    tint = accent,
+                    prominent = false,
+                    onClick = onTrailingHeaderAction,
+                )
+            }
+            // Move Earlier (← / ↑)
+            val canPrev = currentIdx > 0
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(primaryText.copy(alpha = if (canPrev) 0.09f else 0.03f))
+                    .border(
+                        width = 0.75.dp,
+                        color = if (canPrev) accent.copy(alpha = 0.34f) else primaryText.copy(alpha = 0.06f),
+                        shape = RoundedCornerShape(9.dp),
+                    )
+                    .clickable(enabled = canPrev) {
+                        HapticsEngine.stage1Snap(context)
+                        onReorder(moveItemInOrderedList(pkgs, currentIdx, currentIdx - 1))
+                    }
+                    .testTag("order-move-prev-btn"),
+            ) {
+                OrderArrowMicroGlyph(direction = -1, horizontal = true, color = if (canPrev) accent else MutedFrostText.copy(alpha = 0.45f))
+            }
+            // Move Later (→ / ↓)
+            val canNext = currentIdx < pkgs.lastIndex
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(primaryText.copy(alpha = if (canNext) 0.09f else 0.03f))
+                    .border(
+                        width = 0.75.dp,
+                        color = if (canNext) accent.copy(alpha = 0.34f) else primaryText.copy(alpha = 0.06f),
+                        shape = RoundedCornerShape(9.dp),
+                    )
+                    .clickable(enabled = canNext) {
+                        HapticsEngine.stage1Snap(context)
+                        onReorder(moveItemInOrderedList(pkgs, currentIdx, currentIdx + 1))
+                    }
+                    .testTag("order-move-next-btn"),
+            ) {
+                OrderArrowMicroGlyph(direction = 1, horizontal = true, color = if (canNext) accent else MutedFrostText.copy(alpha = 0.45f))
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .pointerInput(targetPackage, slotStepPx) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragAccumPx = 0f },
+                        onDragEnd = { dragAccumPx = 0f },
+                        onDragCancel = { dragAccumPx = 0f },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        dragAccumPx += dragAmount
+                        while (kotlin.math.abs(dragAccumPx) >= slotStepPx) {
+                            val step = if (dragAccumPx > 0f) 1 else -1
+                            val liveList = currentPkgsState
+                            val idxNow = liveList.indexOf(targetPackage)
+                            val targetIdx = (idxNow + step).coerceIn(0, liveList.lastIndex)
+                            if (idxNow >= 0 && targetIdx != idxNow) {
+                                HapticsEngine.alphabetTick(context, targetIdx)
+                                currentOnReorder(moveItemInOrderedList(liveList, idxNow, targetIdx))
+                                dragAccumPx -= step * slotStepPx
+                            } else {
+                                dragAccumPx = 0f
+                                break
+                            }
+                        }
+                    }
+                },
+        ) {
+            orderedApps.forEachIndexed { idx, slotApp ->
+                val isTarget = slotApp.packageName == targetPackage
+                val slotBmp = studio.alot.volna.launcher.core.rememberAppIcon(slotApp, iconPx)
+                val slotShape = RoundedCornerShape(10.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(slotShape)
+                        .background(if (isTarget) accent.copy(alpha = 0.20f) else primaryText.copy(alpha = 0.05f))
+                        .border(
+                            width = if (isTarget) 1.35.dp else 0.7.dp,
+                            color = if (isTarget) accent else primaryText.copy(alpha = 0.11f),
+                            shape = slotShape,
+                        )
+                        .clickable {
+                            if (!isTarget) {
+                                HapticsEngine.stage1Snap(context)
+                                onReorder(moveItemInOrderedList(pkgs, currentIdx, idx))
+                            }
+                        }
+                        .testTag("order-slot-${slotApp.packageName}"),
+                ) {
+                    if (slotBmp != null) {
+                        Image(
+                            bitmap = slotBmp,
+                            contentDescription = slotApp.label,
+                            modifier = Modifier
+                                .size(if (isTarget) 24.dp else 22.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OrderArrowMicroGlyph(
+    direction: Int,
+    horizontal: Boolean,
+    size: androidx.compose.ui.unit.Dp = 12.dp,
+    color: Color,
+) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = s * 0.15f
+        val path = Path().apply {
+            if (horizontal) {
+                if (direction < 0) {
+                    moveTo(s * 0.64f, s * 0.22f)
+                    lineTo(s * 0.34f, s * 0.50f)
+                    lineTo(s * 0.64f, s * 0.78f)
+                } else {
+                    moveTo(s * 0.36f, s * 0.22f)
+                    lineTo(s * 0.66f, s * 0.50f)
+                    lineTo(s * 0.36f, s * 0.78f)
+                }
+            } else {
+                if (direction < 0) {
+                    moveTo(s * 0.22f, s * 0.64f)
+                    lineTo(s * 0.50f, s * 0.34f)
+                    lineTo(s * 0.78f, s * 0.64f)
+                } else {
+                    moveTo(s * 0.22f, s * 0.36f)
+                    lineTo(s * 0.50f, s * 0.66f)
+                    lineTo(s * 0.78f, s * 0.36f)
+                }
+            }
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+private fun DragHandleThreeBarsGlyph(
+    size: androidx.compose.ui.unit.Dp = 15.dp,
+    color: Color,
+) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val sw = (h * 0.115f).coerceAtLeast(1.5f)
+        for (yFrac in listOf(0.26f, 0.50f, 0.74f)) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.16f, h * yFrac),
+                end = Offset(w * 0.84f, h * yFrac),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun WaveHomeQuickMenuDialog(
@@ -191,6 +533,7 @@ fun WaveHomeQuickMenuDialog(
     accent: Color,
     onAddWidget: () -> Unit,
     onManageWidgets: (() -> Unit)? = null,
+    onManageFavorites: (() -> Unit)? = null,
     onAddFolder: (() -> Unit)? = null,
     onAddShortcut: (() -> Unit)? = null,
     onEditWorkspace: (() -> Unit)? = null,
@@ -299,6 +642,16 @@ fun WaveHomeQuickMenuDialog(
                     prominent = false,
                     icon = { WidgetMiniGlyph(size = 15.dp, color = accent) },
                     onClick = onManageWidgets,
+                )
+            }
+
+            if (onManageFavorites != null) {
+                QuickMenuGlassRow(
+                    label = stringResource(R.string.quick_menu_manage_favorites),
+                    prominent = false,
+                    testTag = "quick-manage-favorites-btn",
+                    icon = { ContextStarGlyph(filled = true, color = accent) },
+                    onClick = onManageFavorites,
                 )
             }
 
@@ -438,10 +791,12 @@ fun WaveAppContextSheet(
     app: AppEntry,
     waveState: WaveLauncherState,
     configFavorites: List<String> = emptyList(),
+    allApps: List<AppEntry> = AppCatalogMemoryCache.latest,
     allowUninstall: Boolean,
     accent: Color,
     removeShortcutLabel: String? = null,
     onRemoveShortcut: (() -> Unit)? = null,
+    onOpenFavoritesManager: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenPopupAfterBind: (String, PopupWidgetBinding) -> Unit,
 ) {
@@ -663,6 +1018,55 @@ fun WaveAppContextSheet(
                     HapticsEngine.stage1Snap(context)
                     styleExpanded = !styleExpanded
                     if (styleExpanded) pickingFolder = false
+                }
+            }
+
+            val orderedInstalledFavorites = remember(effectiveFavPkgs, allApps) {
+                val byPkg = allApps.associateBy { it.packageName }
+                effectiveFavPkgs.mapNotNull { byPkg[it] }.distinctBy { it.packageName }
+            }
+            if (isFavorite && orderedInstalledFavorites.size > 1) {
+                val curPos = orderedInstalledFavorites.indexOfFirst { it.packageName == app.packageName }
+                if (curPos >= 0) {
+                    VolnaInlineOrderStrip(
+                        titleText = stringResource(
+                            R.string.fav_order_strip_title_fmt,
+                            curPos + 1,
+                            orderedInstalledFavorites.size,
+                        ),
+                        orderedApps = orderedInstalledFavorites,
+                        targetPackage = app.packageName,
+                        accent = accent,
+                        primaryText = primaryText,
+                        trailingHeaderActionLabel = if (onOpenFavoritesManager != null) {
+                            stringResource(R.string.fav_order_open_all_btn)
+                        } else {
+                            null
+                        },
+                        onTrailingHeaderAction = if (onOpenFavoritesManager != null) {
+                            {
+                                onDismiss()
+                                onOpenFavoritesManager()
+                            }
+                        } else {
+                            null
+                        },
+                        onReorder = { nextOrderedInstalled ->
+                            val installedSet = orderedInstalledFavorites.mapTo(HashSet()) { it.packageName }
+                            val cleanNext = sanitizeAndOrderSelectedPackages(nextOrderedInstalled, installedSet)
+                            WaveStateRepository.update(context) { st ->
+                                if (hasProfileFavOverride && activeProf != null) {
+                                    st.copy(
+                                        profiles = st.profiles.map { prof ->
+                                            if (prof.id == activeProf.id) prof.copy(favoritesOverride = cleanNext) else prof
+                                        },
+                                    )
+                                } else {
+                                    st.copy(favorites = cleanNext, favoritesCustomized = true)
+                                }
+                            }
+                        },
+                    )
                 }
             }
 
@@ -4124,15 +4528,27 @@ private fun UnifiedFavoritesPicker(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val fontFamily = studio.alot.volna.launcher.theme.LocalLauncherFontFamily.current
     val iconPx = remember(density) { with(density) { 28.dp.roundToPx() } }
+    val rowSwapStepPx = remember(density) { with(density) { 48.dp.toPx() } }
 
-    var chosen by remember { mutableStateOf(initial) }
+    val availablePackages = remember(apps) {
+        apps.mapTo(HashSet(apps.size)) { it.packageName }
+    }
+    var chosen by remember(availablePackages) {
+        mutableStateOf(sanitizeAndOrderSelectedPackages(initial, availablePackages))
+    }
+    val latestChosenState by rememberUpdatedState(chosen)
+    var draggingPkg by remember { mutableStateOf<String?>(null) }
+    var dragResidualPx by remember { mutableFloatStateOf(0f) }
     var searchQuery by remember { mutableStateOf("") }
-    BackHandler { onDone(chosen) }
+    BackHandler { onDone(sanitizeAndOrderSelectedPackages(chosen, availablePackages)) }
 
-    val baseOrdered = remember(apps, customNames, initial) {
+    val baseOrdered = remember(apps, customNames, initial, chosen, showOrderNumbers) {
         val byPackage = apps.distinctBy { it.packageName }
-        byPackage.filter { it.packageName in initial }.sortedBy { initial.indexOf(it.packageName) } +
-            byPackage.filter { it.packageName !in initial }.sortedBy { (customNames[it.packageName] ?: it.label).lowercase() }
+        val pinOrder = if (showOrderNumbers) chosen else sanitizeAndOrderSelectedPackages(initial, availablePackages)
+        val pinIndex = HashMap<String, Int>(pinOrder.size)
+        pinOrder.forEachIndexed { idx, pkg -> pinIndex[pkg] = idx }
+        byPackage.filter { it.packageName in pinIndex }.sortedBy { pinIndex[it.packageName] ?: Int.MAX_VALUE } +
+            byPackage.filter { it.packageName !in pinIndex }.sortedBy { (customNames[it.packageName] ?: it.label).lowercase() }
     }
     val preIndexed = remember(baseOrdered, customNames) {
         studio.alot.volna.launcher.core.RuEnSearchMatcher.preIndex(
@@ -4165,12 +4581,21 @@ private fun UnifiedFavoritesPicker(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                    if (showOrderNumbers && chosen.size > 1 && searchQuery.isBlank()) {
+                        Text(
+                            text = stringResource(R.string.picker_reorder_hint),
+                            color = MutedFrostText,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             VolnaDialogPrimaryButton(
                 text = stringResource(R.string.done),
                 accent = accent,
-                onClick = { onDone(chosen) },
+                onClick = { onDone(sanitizeAndOrderSelectedPackages(chosen, availablePackages)) },
             )
         }
 
@@ -4255,19 +4680,42 @@ private fun UnifiedFavoritesPicker(
                     val label = customNames[app.packageName]?.takeIf { it.isNotBlank() } ?: app.label
                     val bmp = studio.alot.volna.launcher.core.rememberAppIcon(app, iconPx)
                     val isSelected = position >= 0
+                    val isDraggingThis = draggingPkg == app.packageName
+                    val canReorderRow = showOrderNumbers && isSelected && chosen.size > 1 && searchQuery.isBlank()
                     Row(
                         Modifier
                             .fillMaxWidth()
+                            .zIndex(if (isDraggingThis) 4f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingThis) {
+                                    translationY = dragResidualPx.coerceIn(-rowSwapStepPx * 0.85f, rowSwapStepPx * 0.85f)
+                                    scaleX = 1.018f
+                                    scaleY = 1.018f
+                                }
+                            }
                             .padding(horizontal = 12.dp, vertical = 2.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (isSelected) accent.copy(alpha = 0.13f) else Color.Transparent)
+                            .background(
+                                when {
+                                    isDraggingThis -> accent.copy(alpha = 0.22f)
+                                    isSelected -> accent.copy(alpha = 0.12f)
+                                    else -> Color.Transparent
+                                },
+                            )
                             .then(
-                                if (isSelected) Modifier.border(0.75.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
-                                else Modifier,
+                                if (isSelected) {
+                                    Modifier.border(
+                                        width = if (isDraggingThis) 1.2.dp else 0.75.dp,
+                                        color = if (isDraggingThis) accent else accent.copy(alpha = 0.30f),
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                } else {
+                                    Modifier
+                                },
                             )
                             .clickable {
                                 HapticsEngine.stage1Snap(context)
-                                chosen = if (isSelected) chosen - app.packageName else chosen + app.packageName
+                                chosen = if (isSelected) chosen - app.packageName else (chosen + app.packageName).distinct()
                             }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -4295,6 +4743,94 @@ private fun UnifiedFavoritesPicker(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (canReorderRow) {
+                            Spacer(Modifier.width(6.dp))
+                            val canUp = position > 0
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(27.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(primaryText.copy(alpha = if (canUp) 0.08f else 0.03f))
+                                    .clickable(enabled = canUp) {
+                                        HapticsEngine.stage1Snap(context)
+                                        chosen = moveItemInOrderedList(chosen, position, position - 1)
+                                    }
+                                    .testTag("picker-move-up-${app.packageName}"),
+                            ) {
+                                OrderArrowMicroGlyph(
+                                    direction = -1,
+                                    horizontal = false,
+                                    size = 11.dp,
+                                    color = if (canUp) accent else MutedFrostText.copy(alpha = 0.35f),
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            val canDown = position < chosen.lastIndex
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(27.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(primaryText.copy(alpha = if (canDown) 0.08f else 0.03f))
+                                    .clickable(enabled = canDown) {
+                                        HapticsEngine.stage1Snap(context)
+                                        chosen = moveItemInOrderedList(chosen, position, position + 1)
+                                    }
+                                    .testTag("picker-move-down-${app.packageName}"),
+                            ) {
+                                OrderArrowMicroGlyph(
+                                    direction = 1,
+                                    horizontal = false,
+                                    size = 11.dp,
+                                    color = if (canDown) accent else MutedFrostText.copy(alpha = 0.35f),
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(29.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .pointerInput(app.packageName, rowSwapStepPx) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                draggingPkg = app.packageName
+                                                dragResidualPx = 0f
+                                                HapticsEngine.swipeTensionTick(context)
+                                            },
+                                            onDragEnd = {
+                                                draggingPkg = null
+                                                dragResidualPx = 0f
+                                            },
+                                            onDragCancel = {
+                                                draggingPkg = null
+                                                dragResidualPx = 0f
+                                            },
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            dragResidualPx += dragAmount
+                                            while (kotlin.math.abs(dragResidualPx) >= rowSwapStepPx) {
+                                                val step = if (dragResidualPx > 0f) 1 else -1
+                                                val curList = latestChosenState
+                                                val curIdx = curList.indexOf(app.packageName)
+                                                val nextIdx = (curIdx + step).coerceIn(0, curList.lastIndex)
+                                                if (curIdx >= 0 && nextIdx != curIdx) {
+                                                    HapticsEngine.alphabetTick(context, nextIdx)
+                                                    chosen = moveItemInOrderedList(curList, curIdx, nextIdx)
+                                                    dragResidualPx -= step * rowSwapStepPx
+                                                } else {
+                                                    dragResidualPx = dragResidualPx.coerceIn(-rowSwapStepPx * 0.45f, rowSwapStepPx * 0.45f)
+                                                    break
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .testTag("picker-drag-handle-${app.packageName}"),
+                            ) {
+                                DragHandleThreeBarsGlyph(size = 14.dp, color = accent.copy(alpha = 0.85f))
+                            }
+                        }
                     }
                 }
             }

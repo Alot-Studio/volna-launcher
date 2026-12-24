@@ -85,6 +85,7 @@ import studio.alot.volna.launcher.home.wave.SparkleAiGlyph
 import studio.alot.volna.launcher.home.wave.waveSpring
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
+import studio.alot.volna.launcher.theme.VolnaCompactActionPill
 import studio.alot.volna.launcher.theme.ObsidianSurface
 import studio.alot.volna.launcher.theme.adaptiveLabelShadow
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
@@ -1168,46 +1169,32 @@ fun VolnaClipboardPluginActionsRow(
     if (actions.isEmpty()) return
 
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.5.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp),
+            .padding(top = 3.dp),
     ) {
         actions.forEach { act ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.18f))
-                    .clickable {
-                        HapticsEngine.stage1Snap(context)
-                        VolnaPluginHost.dispatchClipboardAction(context, act, insight)
+            VolnaCompactActionPill(
+                label = act.spec.label,
+                tint = accent,
+                onClick = { VolnaPluginHost.dispatchClipboardAction(context, act, insight) },
+                modifier = Modifier.testTag("plugin-clipboard-chip-${act.spec.actionId}"),
+                leadingGlyph = {
+                    if (act.spec.iconPath != null) {
+                        PluginVectorGlyph(pathData = act.spec.iconPath, size = 12.5.dp, tint = accent)
+                    } else if (act.pluginIcon != null) {
+                        Image(
+                            bitmap = act.pluginIcon,
+                            contentDescription = act.pluginTitle,
+                            modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                    } else {
+                        SparkleAiGlyph(size = 12.5.dp, color = accent)
                     }
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                    .testTag("plugin-clipboard-chip-${act.spec.actionId}"),
-            ) {
-                if (act.spec.iconPath != null) {
-                    PluginVectorGlyph(pathData = act.spec.iconPath, size = 13.dp, tint = accent)
-                } else if (act.pluginIcon != null) {
-                    Image(
-                        bitmap = act.pluginIcon,
-                        contentDescription = act.pluginTitle,
-                        modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
-                    )
-                } else {
-                    SparkleAiGlyph(size = 13.dp, color = accent)
-                }
-                Text(
-                    text = act.spec.label,
-                    color = primaryText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+                },
+            )
         }
     }
 }

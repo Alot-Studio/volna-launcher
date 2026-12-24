@@ -78,6 +78,9 @@ import kotlinx.coroutines.launch
 import studio.alot.volna.launcher.R
 import studio.alot.volna.launcher.core.ActiveDownloadItem
 import studio.alot.volna.launcher.core.ActiveNavigationState
+import studio.alot.volna.launcher.core.ActiveRideOrDeliveryState
+import studio.alot.volna.launcher.core.RideDeliveryKind
+import studio.alot.volna.launcher.theme.VolnaCompactActionPill
 import studio.alot.volna.launcher.core.AppCatalogMemoryCache
 import studio.alot.volna.launcher.core.AppEntry
 import studio.alot.volna.launcher.core.BluetoothAudioStateBridge
@@ -128,6 +131,7 @@ fun WaveLiveActivitiesHub(
     val liveEnabled = waveState.ergonomics.showLiveActivities
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
+    val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
     val collapsedSessions by LauncherNotificationHub.collapsedLiveSessions.collectAsState()
     val btDevice by BluetoothAudioStateBridge.connectedDevice.collectAsState()
     val calendarGranted by VolnaCalendarAgendaBridge.permissionGranted.collectAsState()
@@ -135,17 +139,19 @@ fun WaveLiveActivitiesHub(
 
     val activeNav = if (liveEnabled) rawNav else null
     val activeDownloads = if (liveEnabled) rawDownloads else emptyList()
+    val activeDeliveries = if (liveEnabled) rawDeliveries else emptyList()
     val activeCalendarEvents = if (waveState.showHomeCalendarAgenda && calendarGranted) rawCalendarEvents else emptyList()
     val btMusicWidgetPinned = remember(waveState, btDevice, allApps) {
         isPinnedBluetoothMusicWidgetActive(waveState, btDevice, allApps)
     }
 
     val navCollapsed = activeNav != null && LiveNotificationTelemetry.SESSION_NAVIGATION in collapsedSessions
+    val rideCollapsed = activeDeliveries.isNotEmpty() && LiveNotificationTelemetry.SESSION_RIDE_DELIVERY in collapsedSessions
     val dlCollapsed = activeDownloads.isNotEmpty() && LiveNotificationTelemetry.SESSION_DOWNLOADS in collapsedSessions
     val musicCollapsed = !btMusicWidgetPinned && nowPlaying != null && LiveNotificationTelemetry.SESSION_MUSIC in collapsedSessions
     val calendarCollapsed = activeCalendarEvents.isNotEmpty() && LiveNotificationTelemetry.SESSION_CALENDAR in collapsedSessions
 
-    val hasAnyOrbitChip = navCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
+    val hasAnyOrbitChip = navCollapsed || rideCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
 
     Column(
         modifier = modifier
@@ -169,6 +175,7 @@ fun WaveLiveActivitiesHub(
         ) {
             WaveCollapsedLiveOrbitRow(
                 collapsedNav = if (navCollapsed) activeNav else null,
+                collapsedDeliveries = if (rideCollapsed) activeDeliveries else emptyList(),
                 collapsedDownloads = if (dlCollapsed) activeDownloads else emptyList(),
                 collapsedMusic = if (musicCollapsed) nowPlaying else null,
                 collapsedCalendarLead = if (calendarCollapsed) activeCalendarEvents.firstOrNull() else null,
@@ -194,6 +201,42 @@ fun WaveLiveActivitiesHub(
                             LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_NAVIGATION, true)
                         },
                     )
+                }
+            }
+        }
+
+        // 2b. Expanded Live Taxi, Carsharing & Courier Delivery Card
+        AnimatedVisibility(
+            visible = activeDeliveries.isNotEmpty() && !rideCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            if (activeDeliveries.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    activeDeliveries.take(2).forEach { order ->
+                        key(order.key) {
+                            SwipeCollapsibleLiveContainer(
+                                sessionKey = "${LiveNotificationTelemetry.SESSION_RIDE_DELIVERY}:${order.key}",
+                                insideHorizontalPager = insideHorizontalPager,
+                                onMinimize = {
+                                    LauncherNotificationHub.setLiveSessionCollapsed(
+                                        LiveNotificationTelemetry.SESSION_RIDE_DELIVERY,
+                                        true,
+                                    )
+                                },
+                            ) {
+                                WaveLiveRideDeliveryCard(
+                                    order = order,
+                                    onMinimize = {
+                                        LauncherNotificationHub.setLiveSessionCollapsed(
+                                            LiveNotificationTelemetry.SESSION_RIDE_DELIVERY,
+                                            true,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -338,6 +381,7 @@ private fun SwipeCollapsibleLiveContainer(
 @Composable
 private fun WaveCollapsedLiveOrbitRow(
     collapsedNav: ActiveNavigationState?,
+    collapsedDeliveries: List<ActiveRideOrDeliveryState> = emptyList(),
     collapsedDownloads: List<ActiveDownloadItem>,
     collapsedMusic: NowPlayingState?,
     collapsedCalendarLead: VolnaCalendarEvent? = null,
@@ -436,6 +480,60 @@ private fun WaveCollapsedLiveOrbitRow(
                     maxLines = 1,
                 )
                 ExpandChevronMicroGlyph(color = collapsedNav.brandTint)
+            }
+        }
+
+        // 1b. Minimized Taxi & Delivery Orbit Chip
+        if (collapsedDeliveries.isNotEmpty()) {
+            val leadOrder = collapsedDeliveries.first()
+            val orderTint = remember(leadOrder.brandTint, isDark) {
+                resolveAdaptiveAccent(leadOrder.brandTint, isDarkSurface = isDark)
+            }
+            val chipSummary = buildString {
+                append(leadOrder.etaBadge ?: leadOrder.vehicleOrPlateBadge ?: leadOrder.primaryStatus.take(18))
+                if (collapsedDeliveries.size > 1) {
+                    append(" (+${collapsedDeliveries.size - 1})")
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = leadOrder.brandTint,
+                        fillAlpha = if (isDark) 0.72f else 0.86f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.9.dp, orderTint.copy(alpha = 0.46f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_RIDE_DELIVERY, false)
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = leadOrder.contentIntent,
+                                notificationKey = leadOrder.key,
+                                autoCancel = leadOrder.autoCancel,
+                                fallbackPackage = leadOrder.packageName,
+                            )
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("orbit-chip-ride-delivery"),
+            ) {
+                RideOrDeliveryVectorGlyph(kind = leadOrder.kind, size = 14.dp, color = orderTint)
+                Text(
+                    text = chipSummary,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                ExpandChevronMicroGlyph(color = orderTint)
             }
         }
 
@@ -1817,3 +1915,295 @@ private fun CalendarWebinarJoinPill(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveLiveRideDeliveryCard(
+    order: ActiveRideOrDeliveryState,
+    onMinimize: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val brandColor = remember(order.brandTint, isDark) {
+        resolveAdaptiveAccent(order.brandTint, isDarkSurface = isDark)
+    }
+    val shape = RoundedCornerShape(22.dp)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = shape,
+                accentTint = brandColor,
+                fillAlpha = if (isDark) 0.70f else 0.86f,
+                cornerRadiusDp = 22.dp,
+            )
+            .border(0.9.dp, brandColor.copy(alpha = 0.36f), shape)
+            .clickable {
+                HapticsEngine.stage1Snap(context)
+                LauncherNotificationHub.fireNotificationClick(
+                    context = context,
+                    intent = order.contentIntent,
+                    notificationKey = order.key,
+                    autoCancel = order.autoCancel,
+                    fallbackPackage = order.packageName,
+                )
+            }
+            .padding(13.dp)
+            .testTag("live-ride-delivery-card"),
+    ) {
+        // 1. Header Row: App Icon + App Name + Kind/Plate/PIN Pill + ETA Badge + Minimize
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (order.appIcon != null) {
+                Image(
+                    bitmap = order.appIcon,
+                    contentDescription = order.appName,
+                    modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.5.dp)),
+                )
+            } else {
+                RideOrDeliveryVectorGlyph(kind = order.kind, size = 14.dp, color = brandColor)
+            }
+            Text(
+                text = order.appName,
+                color = brandColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (!order.pickupCodeBadge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(brandColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+                        .border(0.75.dp, brandColor.copy(alpha = 0.44f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.live_pickup_code_fmt, order.pickupCodeBadge),
+                        color = primaryText,
+                        fontSize = 10.8.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            if (!order.etaBadge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(brandColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+                        .border(0.75.dp, brandColor.copy(alpha = 0.40f), RoundedCornerShape(50))
+                        .padding(horizontal = 8.5.dp, vertical = 2.5.dp),
+                ) {
+                    Text(
+                        text = order.etaBadge,
+                        color = brandColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (onMinimize != null) {
+                MinimizeCardMicroButton(
+                    tint = brandColor,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onMinimize()
+                    },
+                )
+            }
+        }
+
+        // 2. Main Status Body: Vector/Large Pedestal + Primary Status + Secondary Detail + License Plate Pill
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(brandColor.copy(alpha = if (isDark) 0.17f else 0.12f))
+                    .border(0.85.dp, brandColor.copy(alpha = 0.34f), RoundedCornerShape(13.dp)),
+            ) {
+                if (order.largeBitmap != null) {
+                    Image(
+                        bitmap = order.largeBitmap,
+                        contentDescription = order.primaryStatus,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)),
+                    )
+                } else {
+                    RideOrDeliveryVectorGlyph(
+                        kind = order.kind,
+                        size = 22.dp,
+                        color = brandColor,
+                    )
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = order.primaryStatus,
+                    color = primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!order.vehicleOrPlateBadge.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(primaryText.copy(alpha = if (isDark) 0.09f else 0.06f))
+                            .border(0.75.dp, primaryText.copy(alpha = 0.16f), RoundedCornerShape(7.dp))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = order.vehicleOrPlateBadge,
+                            color = primaryText.copy(alpha = 0.92f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (!order.secondaryDetail.isNullOrBlank()) {
+                    Text(
+                        text = order.secondaryDetail,
+                        color = MutedFrostText,
+                        fontSize = 12.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // 3. Clean Matte Progress Bar when stage/progress is available
+        order.progressFraction?.let { rawFrac ->
+            val animFrac by animateFloatAsState(
+                targetValue = rawFrac.coerceIn(0.06f, 1f),
+                animationSpec = waveSpring(),
+                label = "orderProgressFrac",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(primaryText.copy(alpha = if (isDark) 0.11f else 0.09f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animFrac)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(50))
+                        .background(brandColor),
+                )
+            }
+        }
+
+        // 4. Compact Action Pills (Call driver / Chat / Cancel / Open door)
+        if (order.actions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                order.actions.forEach { act ->
+                    val actTint = if (act.isDestructive) Color(0xFFEF4444) else brandColor
+                    VolnaCompactActionPill(
+                        label = act.title,
+                        tint = actTint,
+                        prominent = true,
+                        onClick = {
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = act.actionIntent ?: order.contentIntent,
+                                fallbackPackage = order.packageName,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RideOrDeliveryVectorGlyph(
+    kind: RideDeliveryKind,
+    size: Dp = 18.dp,
+    color: Color,
+) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = (s * 0.105f).coerceAtLeast(1.4f)
+        if (kind == RideDeliveryKind.RIDE) {
+            // Sleek frontal car silhouette + headlights
+            val bodyPath = Path().apply {
+                moveTo(s * 0.16f, s * 0.56f)
+                lineTo(s * 0.26f, s * 0.30f)
+                lineTo(s * 0.74f, s * 0.30f)
+                lineTo(s * 0.84f, s * 0.56f)
+                lineTo(s * 0.84f, s * 0.76f)
+                lineTo(s * 0.16f, s * 0.76f)
+                close()
+            }
+            drawPath(
+                path = bodyPath,
+                color = color,
+                style = Stroke(width = sw, join = StrokeJoin.Round),
+            )
+            drawCircle(color = color, radius = sw * 0.75f, center = Offset(s * 0.30f, s * 0.64f))
+            drawCircle(color = color, radius = sw * 0.75f, center = Offset(s * 0.70f, s * 0.64f))
+            drawLine(
+                color = color,
+                start = Offset(s * 0.40f, s * 0.20f),
+                end = Offset(s * 0.60f, s * 0.20f),
+                strokeWidth = sw,
+                cap = StrokeCap.Round,
+            )
+        } else {
+            // Clean courier parcel / shopping bag with handle
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(s * 0.20f, s * 0.34f),
+                size = Size(s * 0.60f, s * 0.50f),
+                cornerRadius = CornerRadius(s * 0.12f),
+                style = Stroke(width = sw),
+            )
+            drawArc(
+                color = color,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(s * 0.35f, s * 0.16f),
+                size = Size(s * 0.30f, s * 0.34f),
+                style = Stroke(width = sw, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+

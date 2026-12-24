@@ -226,6 +226,7 @@ fun WaveHome(
     showWallpaperRestoreBanner: Boolean = false,
     onRestoreSystemWallpaper: () -> Unit = {},
     onDismissWallpaperRestoreBanner: () -> Unit = {},
+    onManageFavorites: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val accent = MaterialTheme.colorScheme.primary
@@ -1095,6 +1096,14 @@ fun WaveHome(
             onManageWidgets = {
                 quickMenuOpen = false
                 onEditingDeckChange(true)
+            },
+            onManageFavorites = if (onManageFavorites != null) {
+                {
+                    quickMenuOpen = false
+                    onManageFavorites()
+                }
+            } else {
+                null
             },
             onOpenSettings = {
                 quickMenuOpen = false

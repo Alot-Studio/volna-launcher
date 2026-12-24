@@ -419,6 +419,7 @@ fun HomeScreen(
     var customizing by remember { mutableStateOf(false) }
     var settingsCategory by remember { mutableIntStateOf(0) }
     var contextApp by remember { mutableStateOf<AppEntry?>(null) }
+    var managingFavoritesQuick by remember { mutableStateOf(false) }
     var contextRemoveLabel by remember { mutableStateOf<String?>(null) }
     var contextRemoveAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activePopupWidget by remember { mutableStateOf<Pair<String, PopupWidgetBinding>?>(null) }
@@ -576,6 +577,7 @@ fun HomeScreen(
     LaunchedEffect(homePresses) {
         if (homePresses > 0) {
             contextApp = null
+            managingFavoritesQuick = false
             customizing = false
             activePopupWidget = null
             editingDeck = false
@@ -591,6 +593,7 @@ fun HomeScreen(
         customizing ||
         showOnboarding ||
         contextApp != null ||
+        managingFavoritesQuick ||
         activePopupWidget != null ||
         globalRestrictedGuide != null
 
@@ -599,6 +602,7 @@ fun HomeScreen(
             globalRestrictedGuide != null -> SystemGestureExecutor.dismissRestrictedSettingsGuide()
             activePopupWidget != null -> activePopupWidget = null
             contextApp != null -> contextApp = null
+            managingFavoritesQuick -> managingFavoritesQuick = false
             customizing -> customizing = false
             drawerOpen -> onDrawerOpenChange(false)
         }
@@ -921,6 +925,7 @@ fun HomeScreen(
                         showWallpaperRestoreBanner = showSystemWallpaperRestoreBanner,
                         onRestoreSystemWallpaper = restoreSystemWallpaper,
                         onDismissWallpaperRestoreBanner = dismissSystemWallpaperRestoreBanner,
+                        onManageFavorites = { managingFavoritesQuick = true },
                     )
                 }
 
@@ -989,6 +994,7 @@ fun HomeScreen(
                         showWallpaperRestoreBanner = showSystemWallpaperRestoreBanner,
                         onRestoreSystemWallpaper = restoreSystemWallpaper,
                         onDismissWallpaperRestoreBanner = dismissSystemWallpaperRestoreBanner,
+                        onManageFavorites = { managingFavoritesQuick = true },
                     )
                 }
             }
@@ -1049,10 +1055,17 @@ fun HomeScreen(
                     app = targetApp,
                     waveState = waveState,
                     configFavorites = config.home.favorites,
+                    allApps = apps,
                     allowUninstall = config.home.allowUninstall,
                     accent = accent,
                     removeShortcutLabel = contextRemoveLabel,
                     onRemoveShortcut = contextRemoveAction,
+                    onOpenFavoritesManager = {
+                        contextApp = null
+                        contextRemoveLabel = null
+                        contextRemoveAction = null
+                        managingFavoritesQuick = true
+                    },
                     onDismiss = {
                         contextApp = null
                         contextRemoveLabel = null
@@ -1061,6 +1074,20 @@ fun HomeScreen(
                     onOpenPopupAfterBind = { title, binding ->
                         activePopupWidget = title to binding
                     },
+                )
+            }
+
+            if (managingFavoritesQuick) {
+                studio.alot.volna.launcher.home.wave.VolnaFavoritesOrderDialog(
+                    allApps = apps,
+                    waveState = waveState,
+                    configFavorites = config.home.favorites,
+                    accent = accent,
+                    onSaveConfigFavorites = { updatedFavs ->
+                        val nextCfg = baseConfig.copy(home = baseConfig.home.copy(favorites = updatedFavs))
+                        controls.onSaveSettings(PhoneSettings.changes(baseConfig, nextCfg), controls.pickedProfile)
+                    },
+                    onDismiss = { managingFavoritesQuick = false },
                 )
             }
 
@@ -1292,6 +1319,7 @@ private fun CompactFlagshipHome(
     showWallpaperRestoreBanner: Boolean = false,
     onRestoreSystemWallpaper: () -> Unit = {},
     onDismissWallpaperRestoreBanner: () -> Unit = {},
+    onManageFavorites: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val posture = LocalVolnaPosture.current
@@ -1698,6 +1726,14 @@ private fun CompactFlagshipHome(
             onManageWidgets = {
                 quickMenuOpen = false
                 onEditingDeckChange(true)
+            },
+            onManageFavorites = if (onManageFavorites != null) {
+                {
+                    quickMenuOpen = false
+                    onManageFavorites()
+                }
+            } else {
+                null
             },
             onOpenSettings = {
                 quickMenuOpen = false

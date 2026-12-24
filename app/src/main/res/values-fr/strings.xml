@@ -824,4 +824,12 @@
     <string name="fold_tabletop_voice_btn">Recherche et voix</string>
     <string name="widget_layout_bento">Grille 2D</string>
     <string name="widget_resize_hint">Tirez les bords ou les coins pour redimensionner</string>
+    <string name="quick_menu_manage_favorites">Favoris et ordre</string>
+    <string name="fav_order_strip_title_fmt">Ordre des favoris · #%1$d sur %2$d</string>
+    <string name="fav_order_open_all_btn">Liste</string>
+    <string name="dock_order_strip_title_fmt">Ordre du dock · #%1$d sur %2$d</string>
+    <string name="picker_reorder_hint">Glissez ≡ ou touchez ↑ ↓ pour réordonner</string>
+    <string name="live_ride_label">Course</string>
+    <string name="live_delivery_label">Livraison</string>
+    <string name="live_pickup_code_fmt">Code %1$s</string>
 </resources>

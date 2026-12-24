@@ -103,6 +103,44 @@ data class ParsedDownloadFields(
     val isIndeterminate: Boolean,
 )
 
+enum class RideDeliveryKind {
+    RIDE,
+    DELIVERY,
+}
+
+@Immutable
+data class ActiveRideOrDeliveryState(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val kind: RideDeliveryKind,
+    val brandTint: Color,
+    val primaryStatus: String,
+    val secondaryDetail: String?,
+    val etaBadge: String?,
+    val vehicleOrPlateBadge: String?,
+    val pickupCodeBadge: String?,
+    val progressFraction: Float?,
+    val postTimeMs: Long,
+    val appIcon: ImageBitmap?,
+    val largeBitmap: ImageBitmap?,
+    val contentIntent: PendingIntent?,
+    val autoCancel: Boolean = false,
+    val actions: List<LiveQuickAction> = emptyList(),
+)
+
+data class ParsedRideOrDeliveryFields(
+    val defaultAppName: String,
+    val kind: RideDeliveryKind,
+    val brandTintArgb: Long,
+    val primaryStatus: String,
+    val secondaryDetail: String?,
+    val etaBadge: String?,
+    val vehicleOrPlateBadge: String?,
+    val pickupCodeBadge: String?,
+    val progressFraction: Float?,
+)
+
 @Immutable
 data class ConnectedDeviceBridgeState(
     val key: String,
@@ -132,6 +170,7 @@ data class ParsedDeviceBridgeFields(
 object LiveNotificationTelemetry {
 
     const val SESSION_NAVIGATION = "nav"
+    const val SESSION_RIDE_DELIVERY = "ride_delivery"
     const val SESSION_DOWNLOADS = "downloads"
     const val SESSION_MUSIC = "music"
     const val SESSION_CALENDAR = "calendar"
@@ -355,6 +394,286 @@ object LiveNotificationTelemetry {
                 "route", "turn", "head", "continue", "toward", "exit",
             ).any { combined.contains(it) }
         return brand.defaultLabel.isNotEmpty() && hasRouteCue
+    }
+
+
+    private data class RideDeliveryBrandSpec(
+        val defaultLabel: String,
+        val kind: RideDeliveryKind,
+        val argb: Long,
+        val dedicatedLiveOrderApp: Boolean = true,
+    )
+
+    private val KNOWN_RIDE_AND_DELIVERY_APPS: Map<String, RideDeliveryBrandSpec> = mapOf(
+        // Taxi & Carsharing
+        "ru.yandex.taxi" to RideDeliveryBrandSpec("Яндекс Go", RideDeliveryKind.RIDE, 0xFFFFCC00L),
+        "com.ubercab" to RideDeliveryBrandSpec("Uber", RideDeliveryKind.RIDE, 0xFF38BDF8L),
+        "ru.yandex.uber" to RideDeliveryBrandSpec("Uber Russia", RideDeliveryKind.RIDE, 0xFF38BDF8L),
+        "sinet.startup.inDriver" to RideDeliveryBrandSpec("inDrive", RideDeliveryKind.RIDE, 0xFF84CC16L),
+        "com.drivee.app" to RideDeliveryBrandSpec("Drivee", RideDeliveryKind.RIDE, 0xFF84CC16L),
+        "com.taxsee.taxsee" to RideDeliveryBrandSpec("Максим", RideDeliveryKind.RIDE, 0xFFFF9800L),
+        "com.citymobil" to RideDeliveryBrandSpec("Ситимобил", RideDeliveryKind.RIDE, 0xFF8B5CF6L),
+        "ee.mtakso.client" to RideDeliveryBrandSpec("Bolt", RideDeliveryKind.RIDE, 0xFF10B981L),
+        "com.YouDrive.mobile" to RideDeliveryBrandSpec("Ситидрайв", RideDeliveryKind.RIDE, 0xFF8B5CF6L),
+        "ru.belkacar.belkacar" to RideDeliveryBrandSpec("BelkaCar", RideDeliveryKind.RIDE, 0xFF0EA5E9L),
+        "com.car5.android" to RideDeliveryBrandSpec("Делимобиль", RideDeliveryKind.RIDE, 0xFFF97316L),
+        "com.delimobil.app" to RideDeliveryBrandSpec("Делимобиль", RideDeliveryKind.RIDE, 0xFFF97316L),
+        "com.moscar.delimobil" to RideDeliveryBrandSpec("Делимобиль", RideDeliveryKind.RIDE, 0xFFF97316L),
+        "com.yandex.rent" to RideDeliveryBrandSpec("Яндекс Драйв", RideDeliveryKind.RIDE, 0xFFFFCC00L),
+        // Food, Grocery & Express Courier Delivery
+        "ru.foodfox.client" to RideDeliveryBrandSpec("Яндекс Еда", RideDeliveryKind.DELIVERY, 0xFFFACC15L),
+        "com.yandex.lavka" to RideDeliveryBrandSpec("Яндекс Лавка", RideDeliveryKind.DELIVERY, 0xFF38BDF8L),
+        "com.deliveryclub" to RideDeliveryBrandSpec("Маркет Деливери", RideDeliveryKind.DELIVERY, 0xFF22C55EL),
+        "ru.samokat.main" to RideDeliveryBrandSpec("Самокат", RideDeliveryKind.DELIVERY, 0xFFFF4D6DL),
+        "ru.instamart" to RideDeliveryBrandSpec("Купер", RideDeliveryKind.DELIVERY, 0xFF22C55EL),
+        "ru.vkusvill" to RideDeliveryBrandSpec("ВкусВилл", RideDeliveryKind.DELIVERY, 0xFF16A34AL),
+        "ru.dodopizza.app" to RideDeliveryBrandSpec("Додо Пицца", RideDeliveryKind.DELIVERY, 0xFFF97316L),
+        "ru.pyaterochka.app" to RideDeliveryBrandSpec("Пятёрочка Доставка", RideDeliveryKind.DELIVERY, 0xFFEF4444L),
+        "ru.perekrestok.app" to RideDeliveryBrandSpec("Перекрёсток", RideDeliveryKind.DELIVERY, 0xFF22C55EL),
+        "com.magnit.client" to RideDeliveryBrandSpec("Магнит", RideDeliveryKind.DELIVERY, 0xFFEF4444L),
+        "ru.lenta.app" to RideDeliveryBrandSpec("Лента", RideDeliveryKind.DELIVERY, 0xFF3B82F6L),
+        "ru.chibbis.app" to RideDeliveryBrandSpec("Чиббис", RideDeliveryKind.DELIVERY, 0xFFF97316L),
+        "com.wolt.android" to RideDeliveryBrandSpec("Wolt", RideDeliveryKind.DELIVERY, 0xFF0EA5E9L),
+        "com.glovo" to RideDeliveryBrandSpec("Glovo", RideDeliveryKind.DELIVERY, 0xFFFACC15L),
+        "ru.dostavista.client" to RideDeliveryBrandSpec("Dostavista", RideDeliveryKind.DELIVERY, 0xFF8B5CF6L),
+        // Marketplaces & Parcel Couriers (require explicit active courier/pickup cue)
+        "ru.ozon.app.android" to RideDeliveryBrandSpec("Ozon", RideDeliveryKind.DELIVERY, 0xFF005BFFL, dedicatedLiveOrderApp = false),
+        "com.wildberries.ru" to RideDeliveryBrandSpec("Wildberries", RideDeliveryKind.DELIVERY, 0xFFA855F7L, dedicatedLiveOrderApp = false),
+        "ru.beru.android" to RideDeliveryBrandSpec("Яндекс Маркет", RideDeliveryKind.DELIVERY, 0xFFFACC15L, dedicatedLiveOrderApp = false),
+        "com.logistic.sdek" to RideDeliveryBrandSpec("СДЭК", RideDeliveryKind.DELIVERY, 0xFF16A34AL, dedicatedLiveOrderApp = false),
+        "ru.russianpost.client" to RideDeliveryBrandSpec("Почта России", RideDeliveryKind.DELIVERY, 0xFF2563EBL, dedicatedLiveOrderApp = false),
+    )
+
+    // Matches RU / CIS vehicle license plates such as "А 123 ВС 799", "К458МТ77", "Е 012 КХ 198"
+    private val RU_LICENSE_PLATE_REGEX = Regex(
+        """\b([АВЕКМНОРСТУХABEKMHOPCTYX]\s*\d{3}\s*[АВЕКМНОРСТУХABEKMHOPCTYX]{2}(?:\s*\d{2,3})?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val VEHICLE_MAKE_REGEX = Regex(
+        """\b((?:Kia|Hyundai|Volkswagen|VW|Skoda|Toyota|Geely|Chery|Haval|Changan|Omoda|Exeed|Jac|Belgee|Moskvich|Москвич|Lada|Лада|Веста|Гранта|Renault|Nissan|Mazda|Ford|BMW|Mercedes|Audi|Tesla|BYD|Zeekr|LiXiang)(?:\s+[A-Za-zА-Яа-я0-9\-]+)?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val PICKUP_PIN_CODE_REGEX = Regex(
+        """(?:код(?:\s+получения|\s+для\s+курьера|\s+заказа)?|пин(?:-код)?|pin|pickup\s*code|code)[\s:№#\-]*([0-9]{3,6})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val RIDE_DELIVERY_ETA_REGEX = Regex(
+        """(?:(?:через|~|≈|около|прибудет\s+через|приедет\s+через|будет\s+через|осталось|in)\s*\d{1,3}\s*(?:мин[а-я.]*|ч[а-я.]*|min|m|hr)|\b\d{1,2}:\d{2}(?:\s*[–\-]\s*\d{1,2}:\d{2})?\b|\b\d{1,2}\s*[–\-]\s*\d{1,2}\s*(?:мин|min)\b|\b\d{1,3}\s*(?:мин|min)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val RIDE_STATUS_KEYWORDS = listOf(
+        "водитель", "такси", "машина", "подача", "вас ожидает", "ожидает вас", "подъезжает",
+        "едет к вам", "в пути", "поездка", "поиск машин", "ищем машин", "назначен",
+        "бесплатное ожидание", "платное ожидание", "аренда", "бронирование",
+        "driver", "your ride", "cab ", "taxi", "arriving", "waiting for you", "dropoff", "pickup",
+    )
+
+    private val DELIVERY_STATUS_KEYWORDS = listOf(
+        "курьер", "собираем", "сборка", "готовим", "готовится", "заказ собран", "передан курьеру",
+        "у курьера", "доставим", "доставка", "у двери", "заказ приехал", "заказ доставлен",
+        "заказ оформлен", "заказ принят", "печём", "упаковываем", "везут", "везёт", "пункт выдачи",
+        "courier", "preparing your order", "out for delivery", "on the way", "order is ready", "delivering",
+    )
+
+    private fun resolveRideDeliveryBrand(packageName: String): RideDeliveryBrandSpec? {
+        KNOWN_RIDE_AND_DELIVERY_APPS[packageName]?.let { return it }
+        return when {
+            packageName.startsWith("ru.yandex.taxi") -> RideDeliveryBrandSpec("Яндекс Go", RideDeliveryKind.RIDE, 0xFFFFCC00L)
+            packageName.startsWith("com.ubercab") -> RideDeliveryBrandSpec("Uber", RideDeliveryKind.RIDE, 0xFF38BDF8L)
+            packageName.startsWith("ru.samokat.") -> RideDeliveryBrandSpec("Самокат", RideDeliveryKind.DELIVERY, 0xFFFF4D6DL)
+            packageName.startsWith("ru.foodfox.") -> RideDeliveryBrandSpec("Яндекс Еда", RideDeliveryKind.DELIVERY, 0xFFFACC15L)
+            packageName.startsWith("com.yandex.lavka") -> RideDeliveryBrandSpec("Яндекс Лавка", RideDeliveryKind.DELIVERY, 0xFF38BDF8L)
+            packageName.startsWith("com.deliveryclub") -> RideDeliveryBrandSpec("Маркет Деливери", RideDeliveryKind.DELIVERY, 0xFF22C55EL)
+            packageName.startsWith("ru.instamart") -> RideDeliveryBrandSpec("Купер", RideDeliveryKind.DELIVERY, 0xFF22C55EL)
+            packageName.startsWith("ru.dodopizza") -> RideDeliveryBrandSpec("Додо Пицца", RideDeliveryKind.DELIVERY, 0xFFF97316L)
+            else -> null
+        }
+    }
+
+    fun isPotentialRideOrDeliveryPackage(packageName: String): Boolean =
+        resolveRideDeliveryBrand(packageName) != null
+
+    /**
+     * Classifies live Taxi, Carsharing, Food & Express Courier Delivery notifications while strictly
+     * filtering out marketing/discount push spam.
+     */
+    fun isRideOrDeliveryNotification(
+        packageName: String,
+        category: String?,
+        channelName: String = "",
+        isOngoing: Boolean,
+        title: String,
+        text: String,
+        subText: String,
+        shortCriticalText: String = "",
+        progress: Int = 0,
+        progressMax: Int = 0,
+        progressIndeterminate: Boolean = false,
+        extraTexts: List<String> = emptyList(),
+    ): Boolean {
+        if (category == Notification.CATEGORY_PROMO || category == Notification.CATEGORY_RECOMMENDATION || category == Notification.CATEGORY_SOCIAL) return false
+        if (isDownloadNotification(packageName, category, isOngoing, title, text, subText, progress, progressMax, progressIndeterminate)) {
+            return false
+        }
+        if (isNavigationNotification(packageName, category, isOngoing, title, text, subText, progress, progressMax, progressIndeterminate, extraTexts)) {
+            return false
+        }
+
+        val fragments = buildList {
+            if (title.isNotBlank()) add(title)
+            if (text.isNotBlank()) add(text)
+            if (subText.isNotBlank()) add(subText)
+            if (shortCriticalText.isNotBlank()) add(shortCriticalText)
+            extraTexts.forEach { if (it.isNotBlank()) add(it) }
+        }
+        if (fragments.isEmpty()) return false
+
+        val combined = fragments.joinToString(" ").lowercase(Locale.ROOT)
+        // Reject promotional / discount notifications even from known taxi or food apps!
+        val chLower = channelName.lowercase(Locale.ROOT)
+        if (!isOngoing && listOf("акци", "скидк", "промо", "распродаж", "рекоменд", "маркетинг", "новост", "promo", "offer", "discount", "deal").any { chLower.contains(it) }) {
+            return false
+        }
+        if (listOf("скидк", "промокод", "кешбэк", "кэшбэк", "распродаж", "выгод", "акци").any { combined.contains(it) } &&
+            !RU_LICENSE_PLATE_REGEX.containsMatchIn(combined)
+        ) {
+            return false
+        }
+
+        val spec = resolveRideDeliveryBrand(packageName)
+        val hasPlate = RU_LICENSE_PLATE_REGEX.containsMatchIn(combined)
+        val hasRideCue = hasPlate || RIDE_STATUS_KEYWORDS.any { combined.contains(it) }
+        val hasDeliveryCue = DELIVERY_STATUS_KEYWORDS.any { combined.contains(it) }
+        val hasProgressOrCritical = progressMax > 0 || progressIndeterminate || shortCriticalText.isNotBlank()
+
+        if (spec != null) {
+            // Note: Yandex Go combines Taxi + Lavka/Eda/Delivery inside ru.yandex.taxi!
+            if (spec.dedicatedLiveOrderApp) {
+                return hasRideCue || hasDeliveryCue || (isOngoing && (hasProgressOrCritical || RIDE_DELIVERY_ETA_REGEX.containsMatchIn(combined)))
+            }
+            // Marketplace / parcel app (Ozon, WB, Yandex Market, CDEK): require active courier/delivery or pickup PIN cue
+            return (isOngoing || hasProgressOrCritical || PICKUP_PIN_CODE_REGEX.containsMatchIn(combined)) &&
+                (hasDeliveryCue || hasRideCue)
+        }
+
+        // Unknown regional taxi or courier app (e.g. local delivery / Android 16 live order update):
+        // promote when ongoing (or Android 16 shortCriticalText / progress) AND unmistakably a ride or courier status!
+        if (isOngoing || hasProgressOrCritical) {
+            val strongUnknownCue = hasPlate ||
+                combined.contains("курьер") ||
+                combined.contains("водитель") ||
+                combined.contains("доставим") ||
+                combined.contains("заказ собран") ||
+                combined.contains("передан курьеру") ||
+                combined.contains("your driver") ||
+                combined.contains("out for delivery")
+            return strongUnknownCue
+        }
+        return false
+    }
+
+    fun parseRideOrDeliveryFields(
+        packageName: String,
+        fallbackAppName: String,
+        title: String,
+        text: String,
+        subText: String,
+        shortCriticalText: String = "",
+        progress: Int = 0,
+        progressMax: Int = 0,
+        extraTexts: List<String> = emptyList(),
+        actionTitles: List<String> = emptyList(),
+    ): ParsedRideOrDeliveryFields {
+        val spec = resolveRideDeliveryBrand(packageName)
+        val actionLowerSet = actionTitles.map { normalizeSpace(it).lowercase(Locale.ROOT) }.toSet()
+        val appName = fallbackAppName.ifBlank { spec?.defaultLabel ?: "Заказ" }
+        val appLower = appName.lowercase(Locale.ROOT)
+
+        val ordered = ArrayList<String>(8)
+        fun push(raw: String) {
+            val clean = normalizeSpace(raw)
+            if (clean.isEmpty()) return
+            val low = clean.lowercase(Locale.ROOT)
+            if (low == appLower || low in actionLowerSet) return
+            if (ordered.none { it.equals(clean, ignoreCase = true) }) {
+                ordered.add(clean)
+            }
+        }
+        push(title)
+        push(text)
+        extraTexts.forEach(::push)
+        push(subText)
+
+        val corpus = ordered.joinToString(" · ")
+        val lowerCorpus = corpus.lowercase(Locale.ROOT)
+
+        // Yandex Go can carry food/grocery delivery inside ru.yandex.taxi — infer RIDE vs DELIVERY dynamically!
+        val hasPlate = RU_LICENSE_PLATE_REGEX.containsMatchIn(corpus)
+        val inferredKind = when {
+            hasPlate || listOf("водитель", "машина", "такси", "подача", "ожидание", "driver", "taxi").any { lowerCorpus.contains(it) } ->
+                RideDeliveryKind.RIDE
+            DELIVERY_STATUS_KEYWORDS.any { lowerCorpus.contains(it) } ->
+                RideDeliveryKind.DELIVERY
+            else -> spec?.kind ?: RideDeliveryKind.DELIVERY
+        }
+
+        val tintArgb = spec?.argb ?: if (inferredKind == RideDeliveryKind.RIDE) 0xFFFACC15L else 0xFF22C55EL
+
+        val rawPlate = RU_LICENSE_PLATE_REGEX.find(corpus)?.groupValues?.get(1)
+            ?.uppercase(Locale.ROOT)
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+        val rawCarMake = VEHICLE_MAKE_REGEX.find(corpus)?.groupValues?.get(1)?.trim()
+        val vehicleBadge = when {
+            rawCarMake != null && rawPlate != null -> "$rawCarMake · $rawPlate"
+            rawPlate != null -> rawPlate
+            rawCarMake != null && inferredKind == RideDeliveryKind.RIDE -> rawCarMake
+            else -> null
+        }
+
+        val pickupCode = PICKUP_PIN_CODE_REGEX.find(corpus)?.groupValues?.get(1)?.trim()
+
+        val etaBadge = shortCriticalText.trim().takeIf { it.isNotEmpty() && it.length <= 18 }
+            ?: RIDE_DELIVERY_ETA_REGEX.find(corpus)?.value?.trim()
+
+        val primaryStatus = ordered.firstOrNull()?.takeIf { it.isNotEmpty() }
+            ?: if (inferredKind == RideDeliveryKind.RIDE) "Поездка активна" else "Заказ в работе"
+
+        val secondaryDetail = ordered.drop(1)
+            .firstOrNull { cand ->
+                !cand.equals(primaryStatus, ignoreCase = true) &&
+                    !cand.equals(etaBadge, ignoreCase = true) &&
+                    !cand.equals(rawPlate, ignoreCase = true)
+            }
+
+        val explicitProgress = if (progressMax > 0 && progress in 0..progressMax) {
+            (progress.toFloat() / progressMax.toFloat()).coerceIn(0.05f, 1f)
+        } else {
+            null
+        }
+        val stageProgress = explicitProgress ?: when {
+            listOf("ожидает", "на месте", "у двери", "приехал", "доставлен", "подъезжает", "arrived", "waiting").any { lowerCorpus.contains(it) } -> 0.92f
+            listOf("курьер в пути", "у курьера", "передан курьеру", "везут", "везёт", "в пути", "едет к вам", "out for delivery", "on the way").any { lowerCorpus.contains(it) } -> 0.72f
+            listOf("собираем", "сборка", "готовим", "готовится", "печём", "назначен", "preparing").any { lowerCorpus.contains(it) } -> 0.46f
+            listOf("поиск", "ищем", "оформлен", "принят", "placed").any { lowerCorpus.contains(it) } -> 0.20f
+            else -> null
+        }
+
+        return ParsedRideOrDeliveryFields(
+            defaultAppName = appName,
+            kind = inferredKind,
+            brandTintArgb = tintArgb,
+            primaryStatus = primaryStatus,
+            secondaryDetail = secondaryDetail,
+            etaBadge = etaBadge,
+            vehicleOrPlateBadge = vehicleBadge,
+            pickupCodeBadge = pickupCode,
+            progressFraction = stageProgress,
+        )
     }
 
     fun detectManeuver(rawText: String): ManeuverDirection {

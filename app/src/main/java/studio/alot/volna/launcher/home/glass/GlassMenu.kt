@@ -48,6 +48,7 @@ import studio.alot.volna.launcher.core.uninstallApp
 import studio.alot.volna.launcher.home.wave.ChevronRightGlyph
 import studio.alot.volna.launcher.home.wave.OpenExternalLinkGlyph
 import studio.alot.volna.launcher.home.wave.SlidersVectorGlyph
+import studio.alot.volna.launcher.home.wave.VolnaInlineOrderStrip
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.VolnaCloseCrossGlyph
@@ -150,6 +151,8 @@ fun GlassMenu(
     app: AppEntry,
     @Suppress("UNUSED_PARAMETER") anchor: Rect,
     inDock: Boolean,
+    dockApps: List<AppEntry> = emptyList(),
+    onReorderDock: ((List<String>) -> Unit)? = null,
     allowUninstall: Boolean,
     @Suppress("UNUSED_PARAMETER") showAnchorPreview: Boolean = true,
     onDismiss: () -> Unit,
@@ -276,6 +279,20 @@ fun GlassMenu(
                     },
             ) {
                 VolnaCloseCrossGlyph(size = 10.dp, color = MutedFrostText)
+            }
+        }
+
+        if (inDock && dockApps.size > 1 && onReorderDock != null) {
+            val dockIdx = dockApps.indexOfFirst { it.packageName == app.packageName }
+            if (dockIdx >= 0) {
+                VolnaInlineOrderStrip(
+                    titleText = stringResource(R.string.dock_order_strip_title_fmt, dockIdx + 1, dockApps.size),
+                    orderedApps = dockApps,
+                    targetPackage = app.packageName,
+                    accent = accent,
+                    primaryText = primaryText,
+                    onReorder = onReorderDock,
+                )
             }
         }
 

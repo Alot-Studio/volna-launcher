@@ -156,6 +156,9 @@ object LauncherNotificationHub {
     private val _activeDownloads = MutableStateFlow<List<ActiveDownloadItem>>(emptyList())
     val activeDownloads: StateFlow<List<ActiveDownloadItem>> = _activeDownloads
 
+    private val _activeDeliveries = MutableStateFlow<List<ActiveRideOrDeliveryState>>(emptyList())
+    val activeDeliveries: StateFlow<List<ActiveRideOrDeliveryState>> = _activeDeliveries
+
     private val _connectedDeviceBridge = MutableStateFlow<ConnectedDeviceBridgeState?>(null)
     val connectedDeviceBridge: StateFlow<ConnectedDeviceBridgeState?> = _connectedDeviceBridge
 
@@ -574,6 +577,7 @@ object LauncherNotificationHub {
         grouped: Map<String, List<InlineNotificationItem>>,
         navigation: ActiveNavigationState?,
         downloads: List<ActiveDownloadItem>,
+        deliveries: List<ActiveRideOrDeliveryState> = emptyList(),
         deviceBridge: ConnectedDeviceBridgeState? = null,
     ) {
         latestLiveItemsByKey.clear()
@@ -585,6 +589,7 @@ object LauncherNotificationHub {
         }
         _activeNavigation.value = navigation
         _activeDownloads.value = downloads
+        _activeDeliveries.value = deliveries
         _connectedDeviceBridge.value = deviceBridge
 
         // Auto-clear collapsed flag when a session finishes or switches navigator app so the next route opens fresh!
@@ -595,6 +600,9 @@ object LauncherNotificationHub {
         lastNavPkg = navigation?.packageName
         if (downloads.isEmpty()) {
             nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_DOWNLOADS
+        }
+        if (deliveries.isEmpty()) {
+            nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_RIDE_DELIVERY
         }
         if (nextCollapsed != _collapsedLiveSessions.value) {
             _collapsedLiveSessions.value = nextCollapsed
@@ -620,6 +628,7 @@ object LauncherNotificationHub {
             _nowPlaying.value = null
             _activeNavigation.value = null
             _activeDownloads.value = emptyList()
+            _activeDeliveries.value = emptyList()
             _collapsedLiveSessions.value = emptySet()
             activeMediaController = null
         }
@@ -909,6 +918,7 @@ class LauncherNotificationService : NotificationListenerService() {
 
         val items = ArrayList<InlineNotificationItem>(active.size)
         val liveDownloads = ArrayList<ActiveDownloadItem>(4)
+        val liveDeliveries = ArrayList<ActiveRideOrDeliveryState>(3)
         var bestNavigation: ActiveNavigationState? = null
         var bestDeviceBridge: ConnectedDeviceBridgeState? = null
         var mediaIntentUpdated = false
@@ -1080,6 +1090,83 @@ class LauncherNotificationService : NotificationListenerService() {
                 continue
             }
 
+            // 2b. Live Taxi, Carsharing & Courier Delivery Tracking (Yandex Go/Eda/Lavka, Samokat, Cooper, Uber, Ozon/WB couriers, Android 16 live orders)
+            val shortCritical = if (Build.VERSION.SDK_INT >= 36) {
+                runCatching { notif.shortCriticalText?.trim() }.getOrNull().orEmpty()
+            } else {
+                ""
+            }
+            val potentialOrderPkg = LiveNotificationTelemetry.isPotentialRideOrDeliveryPackage(sbn.packageName)
+            val orderRvTexts = if (potentialOrderPkg && (isOngoingLike || rawTitle.isEmpty() || plainBody.isEmpty())) {
+                inspectNavigatorRemoteViews(notif).texts
+            } else {
+                emptyList()
+            }
+            val extraOrderStrings = buildList {
+                textLinesArr.forEach(::add)
+                if (summaryText.isNotEmpty()) add(summaryText)
+                if (infoText.isNotEmpty()) add(infoText)
+                addAll(orderRvTexts)
+            }
+            val rankForOrder = Ranking()
+            val hasRankForOrder = ranking != null && ranking.getRanking(sbn.key, rankForOrder)
+            val orderChannelName = if (hasRankForOrder) rankForOrder.channel?.name?.toString()?.trim().orEmpty() else ""
+
+            if (LiveNotificationTelemetry.isRideOrDeliveryNotification(
+                    packageName = sbn.packageName,
+                    category = notif.category,
+                    channelName = orderChannelName,
+                    isOngoing = isOngoingLike,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    shortCriticalText = shortCritical,
+                    progress = progressCur,
+                    progressMax = progressMax,
+                    progressIndeterminate = progressIndet,
+                    extraTexts = extraOrderStrings,
+                )
+            ) {
+                val appLabel = resolveCachedAppLabel(sbn.packageName)
+                val parsedOrder = LiveNotificationTelemetry.parseRideOrDeliveryFields(
+                    packageName = sbn.packageName,
+                    fallbackAppName = appLabel,
+                    title = rawTitle,
+                    text = plainBody,
+                    subText = subText,
+                    shortCriticalText = shortCritical,
+                    progress = progressCur,
+                    progressMax = progressMax,
+                    extraTexts = extraOrderStrings,
+                    actionTitles = quickActions.map { it.title },
+                )
+                val orderLargeBmp = runCatching {
+                    notif.getLargeIcon()?.loadDrawable(this)?.toBitmap(84, 84)?.asImageBitmap()
+                }.getOrNull()
+                liveDeliveries.add(
+                    ActiveRideOrDeliveryState(
+                        key = sbn.key,
+                        packageName = sbn.packageName,
+                        appName = parsedOrder.defaultAppName,
+                        kind = parsedOrder.kind,
+                        brandTint = Color(parsedOrder.brandTintArgb),
+                        primaryStatus = parsedOrder.primaryStatus,
+                        secondaryDetail = parsedOrder.secondaryDetail,
+                        etaBadge = parsedOrder.etaBadge,
+                        vehicleOrPlateBadge = parsedOrder.vehicleOrPlateBadge,
+                        pickupCodeBadge = parsedOrder.pickupCodeBadge,
+                        progressFraction = parsedOrder.progressFraction,
+                        postTimeMs = sbn.postTime,
+                        appIcon = resolveCachedAppIcon(sbn.packageName),
+                        largeBitmap = orderLargeBmp,
+                        contentIntent = notif.contentIntent ?: sbn.groupKey?.let { groupSummaryIntents[it] },
+                        autoCancel = isAutoCancel,
+                        actions = quickActions,
+                    ),
+                )
+                continue
+            }
+
             val actions = notif.actions?.mapNotNull { act ->
                 val actTitle = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                 InlineNotificationAction(
@@ -1225,10 +1312,14 @@ class LauncherNotificationService : NotificationListenerService() {
             .sortedWith(compareByDescending<InlineNotificationItem> { it.postTimeMs }.thenBy { it.key })
             .groupBy { it.packageName }
         val sortedDownloads = liveDownloads.sortedByDescending { it.postTimeMs }
+        val sortedDeliveries = liveDeliveries
+            .sortedByDescending { it.postTimeMs }
+            .distinctBy { it.packageName }
         LauncherNotificationHub.updateNotifications(
             grouped = grouped,
             navigation = bestNavigation,
             downloads = sortedDownloads,
+            deliveries = sortedDeliveries,
             deviceBridge = bestDeviceBridge,
         )
         if (mediaIntentUpdated && trackedController != null) {

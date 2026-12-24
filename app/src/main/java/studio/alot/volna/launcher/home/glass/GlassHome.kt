@@ -34,6 +34,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -120,6 +121,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import studio.alot.volna.launcher.R
 import studio.alot.volna.launcher.core.ActiveDownloadItem
 import studio.alot.volna.launcher.core.ActiveNavigationState
+import studio.alot.volna.launcher.core.ActiveRideOrDeliveryState
 import studio.alot.volna.launcher.core.AppEntry
 import studio.alot.volna.launcher.core.ClipboardAnalyzer
 import studio.alot.volna.launcher.core.ClipboardInsight
@@ -413,12 +415,14 @@ fun GlassHome(
     val nowPlaying by LauncherNotificationHub.nowPlaying.collectAsState()
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
+    val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
     val notificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
     val connectedBridge by LauncherNotificationHub.connectedDeviceBridge.collectAsState()
     val clipboardInsight by ClipboardAnalyzer.activeInsight.collectAsState()
 
     val activeNav = if (waveState.ergonomics.showLiveActivities) rawNav else null
     val activeDownloads = if (waveState.ergonomics.showLiveActivities) rawDownloads else emptyList()
+    val activeDeliveries = if (waveState.ergonomics.showLiveActivities) rawDeliveries else emptyList()
 
     val overlayOpen = menu != null ||
         folderMenu != null ||
@@ -1197,6 +1201,7 @@ fun GlassHome(
                             if (!isFoldBookSpread || logicalPage > 1) {
                                 GlassFloatingLiveOrbitBanner(
                                     activeNav = activeNav,
+                                    activeDeliveries = activeDeliveries,
                                     activeDownloads = activeDownloads,
                                     nowPlaying = nowPlaying,
                                     clipboardInsight = clipboardInsight,
@@ -1544,7 +1549,14 @@ fun GlassHome(
                             accent = accent,
                             onOpenSearch = onOpenSearch,
                             onOpenSettings = { onOpenSettings(0) },
-                            onLongPressApp = onLongPressApp,
+                            onLongPressApp = { dockApp ->
+                                menu = MenuTarget(
+                                    app = dockApp,
+                                    anchor = Rect.Zero,
+                                    sourcePagerPage = null,
+                                    sourceCellId = null,
+                                )
+                            },
                             allApps = apps,
                             modifier = Modifier.padding(bottom = DockBottomGap),
                         )
@@ -1553,6 +1565,10 @@ fun GlassHome(
                             apps = dockApps,
                             configuredIconSize = config.home.iconSize,
                             callbacks = dockCallbacks,
+                            onReorderDock = { nextPkgs ->
+                                dock = nextPkgs.distinct().take(MAX_DOCK)
+                                store.saveDock(dock)
+                            },
                         )
                     }
                 }
@@ -1741,6 +1757,11 @@ fun GlassHome(
                 app = target.app,
                 anchor = target.anchor,
                 inDock = target.app.packageName in dockPkgSet,
+                dockApps = dockApps,
+                onReorderDock = { nextPkgs ->
+                    dock = nextPkgs.distinct().take(MAX_DOCK)
+                    store.saveDock(dock)
+                },
                 allowUninstall = config.home.allowUninstall,
                 showAnchorPreview = openFolder == null,
                 onDismiss = { menu = null },
@@ -2866,6 +2887,7 @@ private fun GlassSmartHubNotificationsPanel(
 @Composable
 private fun GlassFloatingLiveOrbitBanner(
     activeNav: ActiveNavigationState?,
+    activeDeliveries: List<ActiveRideOrDeliveryState> = emptyList(),
     activeDownloads: List<ActiveDownloadItem>,
     nowPlaying: NowPlayingState?,
     clipboardInsight: ClipboardInsight?,
@@ -2874,7 +2896,7 @@ private fun GlassFloatingLiveOrbitBanner(
 ) {
     val context = LocalContext.current
     val primaryText = adaptivePrimaryTextColor()
-    val hasAny = activeNav != null || activeDownloads.isNotEmpty() || nowPlaying != null || clipboardInsight != null
+    val hasAny = activeNav != null || activeDeliveries.isNotEmpty() || activeDownloads.isNotEmpty() || nowPlaying != null || clipboardInsight != null
 
     AnimatedVisibility(
         visible = hasAny,
@@ -2889,7 +2911,7 @@ private fun GlassFloatingLiveOrbitBanner(
                 .fillMaxWidth()
                 .specularGlass(
                     shape = RoundedCornerShape(50),
-                    accentTint = activeNav?.brandTint ?: nowPlaying?.accentTint ?: accent,
+                    accentTint = activeNav?.brandTint ?: activeDeliveries.firstOrNull()?.brandTint ?: nowPlaying?.accentTint ?: accent,
                     fillAlpha = 0.68f,
                     cornerRadiusDp = 50.dp,
                 )
@@ -2903,7 +2925,17 @@ private fun GlassFloatingLiveOrbitBanner(
                             autoCancel = activeNav.autoCancel,
                             fallbackPackage = activeNav.packageName,
                         )
-                        activeDownloads.isNotEmpty() -> {
+                        activeDeliveries.isNotEmpty() -> {
+                            val order = activeDeliveries.first()
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = order.contentIntent,
+                                notificationKey = order.key,
+                                autoCancel = order.autoCancel,
+                                fallbackPackage = order.packageName,
+                            )
+                        }
+                activeDownloads.isNotEmpty() -> {
                             val dl = activeDownloads.first()
                             LauncherNotificationHub.fireNotificationClick(
                                 context = context,
@@ -2935,6 +2967,26 @@ private fun GlassFloatingLiveOrbitBanner(
                     ).joinToString(" · ")
                     Text(
                         text = navText,
+                        color = primaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                activeDeliveries.isNotEmpty() -> {
+                    val order = activeDeliveries.first()
+                    order.appIcon?.let {
+                        Image(it, contentDescription = null, modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)))
+                    }
+                    val orderText = listOfNotNull(
+                        order.primaryStatus.takeIf { it.isNotBlank() },
+                        order.vehicleOrPlateBadge,
+                        order.etaBadge,
+                    ).joinToString(" · ")
+                    Text(
+                        text = orderText,
                         color = primaryText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -3978,7 +4030,16 @@ private fun Dock(
     apps: List<AppEntry>,
     configuredIconSize: Int,
     callbacks: IconCallbacks,
+    onReorderDock: ((List<String>) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val visibleDockApps = remember(apps) { apps.take(MAX_DOCK) }
+    val latestPkgs by androidx.compose.runtime.rememberUpdatedState(visibleDockApps.map { it.packageName })
+    val latestOnReorder by androidx.compose.runtime.rememberUpdatedState(onReorderDock)
+    var draggingDockPkg by remember { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+
     BoxWithConstraints(
         modifier = Modifier
             .padding(horizontal = 14.dp)
@@ -3989,10 +4050,11 @@ private fun Dock(
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (apps.isEmpty()) {
+        if (visibleDockApps.isEmpty()) {
             Text(stringResource(R.string.dock_empty), color = adaptivePrimaryTextColor().copy(alpha = 0.75f), fontSize = 13.sp)
         } else {
-            val slotW = maxWidth / apps.size.coerceAtLeast(4)
+            val slotW = maxWidth / visibleDockApps.size.coerceAtLeast(4)
+            val slotStepPx = with(density) { (maxWidth / visibleDockApps.size.coerceAtLeast(1)).toPx().coerceAtLeast(44.dp.toPx()) }
             val dockIconSize = minOf(
                 configuredIconSize.dp.coerceIn(40.dp, 50.dp),
                 slotW * 0.72f,
@@ -4004,14 +4066,72 @@ private fun Dock(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                apps.take(MAX_DOCK).forEach { app ->
-                    GlassIcon(
-                        app = app,
-                        callbacks = callbacks,
-                        iconSize = dockIconSize,
-                        showLabel = false,
-                        modifier = Modifier.testTag("favorite-${app.packageName}"),
-                    )
+                visibleDockApps.forEach { app ->
+                    key(app.packageName) {
+                        val isDraggingThis = draggingDockPkg == app.packageName
+                        GlassIcon(
+                            app = app,
+                            callbacks = callbacks,
+                            iconSize = dockIconSize,
+                            showLabel = false,
+                            modifier = Modifier
+                                .zIndex(if (isDraggingThis) 4f else 0f)
+                                .graphicsLayer {
+                                    if (isDraggingThis) {
+                                        translationX = dragOffsetPx.coerceIn(-slotStepPx * 0.85f, slotStepPx * 0.85f)
+                                        scaleX = 1.10f
+                                        scaleY = 1.10f
+                                    }
+                                }
+                                .then(
+                                    if (callbacks.wiggling && visibleDockApps.size > 1 && onReorderDock != null) {
+                                        Modifier.pointerInput(app.packageName, slotStepPx) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    draggingDockPkg = app.packageName
+                                                    dragOffsetPx = 0f
+                                                    HapticsEngine.swipeTensionTick(context)
+                                                },
+                                                onDragEnd = {
+                                                    draggingDockPkg = null
+                                                    dragOffsetPx = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggingDockPkg = null
+                                                    dragOffsetPx = 0f
+                                                },
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetPx += dragAmount
+                                                while (kotlin.math.abs(dragOffsetPx) >= slotStepPx * 0.72f) {
+                                                    val step = if (dragOffsetPx > 0f) 1 else -1
+                                                    val curList = latestPkgs
+                                                    val curIdx = curList.indexOf(app.packageName)
+                                                    val nextIdx = (curIdx + step).coerceIn(0, curList.lastIndex)
+                                                    if (curIdx >= 0 && nextIdx != curIdx) {
+                                                        HapticsEngine.alphabetTick(context, nextIdx)
+                                                        latestOnReorder?.invoke(
+                                                            studio.alot.volna.launcher.home.wave.moveItemInOrderedList(
+                                                                curList,
+                                                                curIdx,
+                                                                nextIdx,
+                                                            ),
+                                                        )
+                                                        dragOffsetPx -= step * slotStepPx * 0.72f
+                                                    } else {
+                                                        dragOffsetPx = dragOffsetPx.coerceIn(-slotStepPx * 0.35f, slotStepPx * 0.35f)
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .testTag("favorite-${app.packageName}"),
+                        )
+                    }
                 }
             }
         }

@@ -622,10 +622,9 @@ fun WaveFavoriteAppRow(
 }
 
 /**
- * Niagara-Pro+ Inline Notification Card with:
- * - Short Left Swipe (Stage 1 + single click) -> `cancelNotification(sbn.key)`
- * - Deep Left Swipe (Stage 2 + double heavy snap, morphing Check -> Clock) -> native `snoozeNotification(sbn.key, durationMs)`
- *   plus instant snooze chip picker (`15 мин / 1 ч / Вечером`)
+ * Two-Stage Inline Notification Card:
+ * - Half Left Swipe (Stage 1 + snap, Clock icon) -> Snooze (`15 мин / 1 ч / Вечером`, 1h default)
+ * - Full Left Swipe to End (Stage 2 + deep snap, morphing Clock -> Checkmark ✓) -> Dismiss (`cancelNotification(sbn.key)`)
  * - Inline `RemoteInput` quick reply directly inside the card!
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -649,7 +648,7 @@ internal fun TwoStageSwipeNotificationCard(
     val liveItem by rememberUpdatedState(item)
     val liveOnCollapse by rememberUpdatedState(onCollapseStack)
 
-    var swipeStage by remember { mutableIntStateOf(0) } // -1 = collapse right, 0 = rest, 1 = dismiss, 2 = snooze
+    var swipeStage by remember { mutableIntStateOf(0) } // -1 = collapse right, 0 = rest, 1 = snooze (half), 2 = dismiss (full)
     var tensionFired by remember { mutableStateOf(false) }
     var holdUnlocked by remember { mutableStateOf(false) }
     var pendingSnoozePicker by remember { mutableStateOf(false) }
@@ -713,12 +712,12 @@ internal fun TwoStageSwipeNotificationCard(
             }
             2 -> {
                 swipeStage = 0
-                scope.launch { offsetX.animateTo(0f, waveSpring()) }
-                pendingSnoozePicker = true
+                LauncherNotificationHub.dismiss(liveItem.key)
             }
             1 -> {
                 swipeStage = 0
-                LauncherNotificationHub.dismiss(liveItem.key)
+                scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                pendingSnoozePicker = true
             }
             else -> {
                 swipeStage = 0
@@ -785,9 +784,10 @@ internal fun TwoStageSwipeNotificationCard(
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        // Background Stage 1 (Check / Dismiss) vs Stage 2 (Clock / Snooze) indicator revealed behind card
+        // Background Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
         if (offsetX.value < -8f) {
-            val isSnoozeStage = swipeStage >= 2
+            val isDismissFullStage = swipeStage >= 2
+            val isSnoozeHalfStage = swipeStage == 1
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -795,16 +795,19 @@ internal fun TwoStageSwipeNotificationCard(
                     .align(Alignment.CenterEnd)
                     .padding(end = 14.dp),
             ) {
-                if (isSnoozeStage) {
-                    ClockSnoozeGlyph(size = 18.dp, color = Color(0xFFFFCC80))
-                    Text(
-                        text = stringResource(R.string.snooze_1h),
-                        color = Color(0xFFFFCC80),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                if (isDismissFullStage) {
+                    CheckVectorGlyph(size = 19.dp, color = accent)
                 } else {
-                    CheckVectorGlyph(size = 18.dp, color = if (swipeStage >= 1) accent else MutedFrostText)
+                    val snoozeTint = if (isSnoozeHalfStage) Color(0xFFFFB74D) else MutedFrostText
+                    ClockSnoozeGlyph(size = 17.dp, color = snoozeTint)
+                    if (isSnoozeHalfStage) {
+                        Text(
+                            text = stringResource(R.string.snooze_1h),
+                            color = snoozeTint,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }

@@ -98,6 +98,7 @@ import studio.alot.volna.launcher.core.openApp
 import studio.alot.volna.launcher.core.rememberAppIcon
 import studio.alot.volna.launcher.home.glass.CloseGlyph
 import studio.alot.volna.launcher.theme.MutedFrostText
+import studio.alot.volna.launcher.theme.VolnaCompactActionPill
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
 import studio.alot.volna.launcher.plugins.VolnaClipboardPluginActionsRow
 import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
@@ -193,7 +194,7 @@ fun WaveEmailHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(shape, accentTint = mailCyan, fillAlpha = 0.74f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("email-hub-card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -290,8 +291,8 @@ fun WaveEmailHubCard(
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
         ) {
             emailTargets.forEach { (clientTarget, iconBmp) ->
                 val tintColor = Color(clientTarget.brandColorArgb)
@@ -426,7 +427,7 @@ fun WaveSocialHandleHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(shape, accentTint = handleViolet, fillAlpha = 0.74f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("social-handle-hub-card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -497,8 +498,8 @@ fun WaveSocialHandleHubCard(
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
         ) {
             socialTargets.forEach { (target, iconBmp) ->
                 val tintColor = Color(target.brandColorArgb)
@@ -560,7 +561,7 @@ fun WavePhoneHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(shape, accentTint = Color(0xFF0EA5E9), fillAlpha = 0.74f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("phone-hub-card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -670,8 +671,8 @@ fun WavePhoneHubCard(
         if (!isFromClipboard || clipReact.phoneActions) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
         ) {
             if ("call" in waveState.phoneSystemActions) {
                 PhoneActionChip(
@@ -780,8 +781,8 @@ fun WavePhoneHubCard(
                 )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.5.dp),
                 ) {
                     phoneBankTargets.forEach { (bankTarget, iconBmp) ->
                         val bankTint = Color(bankTarget.brandColorArgb)
@@ -882,7 +883,7 @@ fun WaveBankCardHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(RoundedCornerShape(20.dp), accentTint = cardEmerald, fillAlpha = 0.74f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("bank-card-hub-card"),
     ) {
         Row(
@@ -959,8 +960,8 @@ fun WaveBankCardHubCard(
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
         ) {
             cardBankTargets.forEach { (bankTarget, iconBmp) ->
                 val bankTint = Color(bankTarget.brandColorArgb)
@@ -1018,57 +1019,33 @@ fun ClipboardWebSearchActionRow(
 
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.5.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(accent.copy(alpha = 0.16f))
-                .border(0.75.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(12.dp))
-                .clickable {
-                    ExternalRouters.searchNormallyInBrowser(context, queryText)
-                    onActionDone()
-                }
-                .padding(horizontal = 11.dp, vertical = 7.dp)
-                .testTag("clip-web-search-normal"),
-        ) {
-            SearchGlyph(size = 12.5.dp, color = accent)
-            Text(
-                text = stringResource(R.string.web_search_normal_btn),
-                color = primaryText,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
+        VolnaCompactActionPill(
+            label = stringResource(R.string.web_search_normal_btn),
+            tint = accent,
+            prominent = true,
+            onClick = {
+                ExternalRouters.searchNormallyInBrowser(context, queryText)
+                onActionDone()
+            },
+            modifier = Modifier.testTag("clip-web-search-normal"),
+            leadingGlyph = { SearchGlyph(size = 11.5.dp, color = accent) },
+        )
 
         anonEngines.forEach { engine ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(primaryText.copy(alpha = 0.07f))
-                    .border(0.75.dp, primaryText.copy(alpha = 0.13f), RoundedCornerShape(12.dp))
-                    .clickable {
-                        ExternalRouters.openAnonSearchEngine(context, engine, queryText)
-                        onActionDone()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                    .testTag("clip-${engine.testTag}"),
-            ) {
-                SearchGlyph(size = 11.5.dp, color = MutedFrostText)
-                Text(
-                    text = engine.defaultLabel,
-                    color = primaryText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
+            VolnaCompactActionPill(
+                label = engine.defaultLabel,
+                tint = accent,
+                prominent = false,
+                onClick = {
+                    ExternalRouters.openAnonSearchEngine(context, engine, queryText)
+                    onActionDone()
+                },
+                modifier = Modifier.testTag("clip-${engine.testTag}"),
+                leadingGlyph = { SearchGlyph(size = 11.dp, color = MutedFrostText) },
+            )
         }
     }
 }
@@ -1160,7 +1137,7 @@ fun WaveLocationHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(shape, accentTint = Color(0xFFF59E0B), fillAlpha = 0.74f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("location-hub-card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1217,8 +1194,8 @@ fun WaveLocationHubCard(
         if (targets.isNotEmpty()) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.5.dp),
             ) {
                 targets.forEach { target ->
                     MapProviderChip(
@@ -1239,68 +1216,32 @@ fun WaveLocationHubCard(
 private fun MapProviderChip(
     target: MapProviderTarget,
     appIcon: ImageBitmap?,
-    primaryText: Color,
+    @Suppress("UNUSED_PARAMETER") primaryText: Color,
     onClick: () -> Unit,
 ) {
     val brandColor = Color(target.brandColorArgb)
-    val chipShape = RoundedCornerShape(13.dp)
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        modifier = Modifier
-            .clip(chipShape)
-            .background(brandColor.copy(alpha = 0.17f))
-            .border(width = 1.dp, color = brandColor.copy(alpha = 0.46f), shape = chipShape)
-            .clickable(onClick = onClick)
-            .padding(start = 7.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
-            .testTag(target.testTag),
-    ) {
-        if (appIcon != null) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(21.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(primaryText.copy(alpha = 0.08f)),
-            ) {
+    VolnaCompactActionPill(
+        label = target.label,
+        tint = brandColor,
+        onClick = onClick,
+        modifier = Modifier.testTag(target.testTag),
+        leadingGlyph = {
+            if (appIcon != null) {
                 Image(
                     bitmap = appIcon,
                     contentDescription = target.label,
-                    modifier = Modifier.size(19.dp).clip(RoundedCornerShape(5.dp)),
+                    modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.5.dp)),
                 )
-            }
-        } else {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(21.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(brandColor.copy(alpha = 0.24f)),
-            ) {
+            } else {
                 when (target.glyphStyle) {
-                    MapGlyphStyle.PIN -> MapPinVectorGlyph(size = 13.5.dp, color = brandColor)
-                    MapGlyphStyle.NAV_ARROW -> MapNavArrowVectorGlyph(size = 13.5.dp, color = brandColor)
-                    MapGlyphStyle.LAYERS_OSM -> MapLayersOsmVectorGlyph(size = 13.5.dp, color = brandColor)
-                    MapGlyphStyle.COMPASS -> MapCompassVectorGlyph(size = 13.5.dp, color = brandColor)
+                    MapGlyphStyle.PIN -> MapPinVectorGlyph(size = 12.5.dp, color = brandColor)
+                    MapGlyphStyle.NAV_ARROW -> MapNavArrowVectorGlyph(size = 12.5.dp, color = brandColor)
+                    MapGlyphStyle.LAYERS_OSM -> MapLayersOsmVectorGlyph(size = 12.5.dp, color = brandColor)
+                    MapGlyphStyle.COMPASS -> MapCompassVectorGlyph(size = 12.5.dp, color = brandColor)
                 }
             }
-        }
-
-        Text(
-            text = target.label,
-            color = primaryText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-
-        Box(
-            modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(brandColor),
-        )
-    }
+        },
+    )
 }
 
 @Composable
@@ -1311,26 +1252,13 @@ private fun PhoneActionChip(
     glyph: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
-    val primaryText = adaptivePrimaryTextColor()
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(tint.copy(alpha = 0.16f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag(tag),
-    ) {
-        glyph()
-        Text(
-            text = label,
-            color = primaryText,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
-    }
+    VolnaCompactActionPill(
+        label = label,
+        tint = tint,
+        onClick = onClick,
+        modifier = Modifier.testTag(tag),
+        leadingGlyph = glyph,
+    )
 }
 
 /**
@@ -1492,7 +1420,7 @@ fun WaveClipboardPill(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .ephemeralLiveGlass(RoundedCornerShape(20.dp), accentTint = Color(0xFF6366F1), fillAlpha = 0.72f, cornerRadiusDp = 20.dp)
-                                .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1603,15 +1531,15 @@ fun WaveKdeConnectClipboardBridgePill(
                 ).show()
                 onSent()
             }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 11.dp, vertical = 6.5.dp)
             .testTag("kde-send-clipboard-pill"),
     ) {
-        LaptopBridgeVectorGlyph(size = 16.dp, color = kdeCyan)
-        Spacer(Modifier.width(8.dp))
+        LaptopBridgeVectorGlyph(size = 14.dp, color = kdeCyan)
+        Spacer(Modifier.width(6.dp))
         Text(
             text = stringResource(R.string.kde_send_clipboard_to_fmt, targetLabel),
             color = primaryText,
-            fontSize = 13.5.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1823,6 +1751,7 @@ fun LaptopBridgeVectorGlyph(size: androidx.compose.ui.unit.Dp = 15.dp, color: Co
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DualAiActionRow(
     promptText: String,
@@ -1831,7 +1760,6 @@ fun DualAiActionRow(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val primaryText = adaptivePrimaryTextColor()
     val waveState by WaveStateRepository.state.collectAsState()
     val aiTargets by produceState<List<AiAssistantTarget>>(
         initialValue = emptyList(),
@@ -1850,70 +1778,48 @@ fun DualAiActionRow(
     }
 
     if (aiTargets.isEmpty()) return
-    val iconPx = with(density) { 18.dp.roundToPx() }
+    val iconPx = with(density) { 16.dp.roundToPx() }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.5.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        aiTargets.chunked(2).forEach { rowTargets ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                rowTargets.forEach { target ->
-                    val brandColor = Color(target.brandColorArgb)
-                    val appIconBmp by produceState<ImageBitmap?>(null, target.packageName) {
-                        val pkg = target.packageName
-                        value = if (pkg != null) {
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    context.packageManager.getApplicationIcon(pkg).toBitmap(iconPx, iconPx).asImageBitmap()
-                                }.getOrNull()
-                            }
-                        } else {
-                            null
-                        }
+        aiTargets.forEach { target ->
+            val brandColor = Color(target.brandColorArgb)
+            val appIconBmp by produceState<ImageBitmap?>(null, target.packageName) {
+                val pkg = target.packageName
+                value = if (pkg != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.packageManager.getApplicationIcon(pkg).toBitmap(iconPx, iconPx).asImageBitmap()
+                        }.getOrNull()
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(brandColor.copy(alpha = 0.20f))
-                            .border(0.75.dp, brandColor.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
-                            .clickable {
-                                ExternalRouters.askAiTarget(context, target, promptText)
-                                onActionDone()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                            .testTag(target.testTag),
-                    ) {
-                        if (appIconBmp != null) {
-                            Image(
-                                bitmap = appIconBmp!!,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
-                            )
-                        } else {
-                            SparkleAiGlyph(size = 14.dp, color = brandColor)
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = target.label,
-                            color = primaryText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (rowTargets.size == 1 && aiTargets.size > 1) {
-                    Spacer(Modifier.weight(1f))
+                } else {
+                    null
                 }
             }
+            VolnaCompactActionPill(
+                label = target.label,
+                tint = brandColor,
+                prominent = true,
+                onClick = {
+                    ExternalRouters.askAiTarget(context, target, promptText)
+                    onActionDone()
+                },
+                modifier = Modifier.testTag(target.testTag),
+                leadingGlyph = {
+                    if (appIconBmp != null) {
+                        Image(
+                            bitmap = appIconBmp!!,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                    } else {
+                        SparkleAiGlyph(size = 12.5.dp, color = brandColor)
+                    }
+                },
+            )
         }
     }
 }
@@ -2245,7 +2151,7 @@ fun WaveLinkHubCard(
         modifier = modifier
             .fillMaxWidth()
             .ephemeralLiveGlass(RoundedCornerShape(20.dp), accentTint = Color(0xFF38BDF8), fillAlpha = 0.72f, cornerRadiusDp = 20.dp)
-            .padding(start = 15.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+            .padding(start = 13.dp, end = 10.dp, top = 9.5.dp, bottom = 9.5.dp)
             .testTag("link-hub-card"),
     ) {
         Row(
@@ -2317,126 +2223,69 @@ fun WaveLinkHubCard(
             }
         }
 
-        // Primary 1-tap Native App Deep-Link Buttons (e.g. "Открыть в Telegram", "Открыть в YouTube")
-        if (deepLinkApps.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                deepLinkApps.chunked(2).forEach { rowApps ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        rowApps.forEach { (appTarget, iconBmp) ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(accent.copy(alpha = 0.24f))
-                                    .border(1.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
-                                    .clickable {
-                                        ExternalRouters.openDeepLinkInApp(context, appTarget, url)
-                                        onActionTriggered()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 9.dp)
-                                    .testTag(appTarget.testTag),
-                            ) {
-                                if (iconBmp != null) {
-                                    Image(
-                                        bitmap = iconBmp,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
-                                    )
-                                } else {
-                                    OpenExternalLinkGlyph(size = 13.5.dp, color = accent)
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.open_in_app_fmt, appTarget.label),
-                                    color = primaryText,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
+        ) {
+            deepLinkApps.forEach { (appTarget, iconBmp) ->
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.open_in_app_fmt, appTarget.label),
+                    tint = accent,
+                    prominent = true,
+                    onClick = {
+                        ExternalRouters.openDeepLinkInApp(context, appTarget, url)
+                        onActionTriggered()
+                    },
+                    modifier = Modifier.testTag(appTarget.testTag),
+                    leadingGlyph = {
+                        if (iconBmp != null) {
+                            Image(
+                                bitmap = iconBmp,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)),
+                            )
+                        } else {
+                            OpenExternalLinkGlyph(size = 12.dp, color = accent)
                         }
-                    }
-                }
+                    },
+                )
             }
-        }
 
-        // Browser & Incognito Row (shown for HTTP/HTTPS & bare domains; skipped for pure custom-scheme tg:// URIs once native app is shown)
-        if (isHttpOrBareWeb || deepLinkApps.isEmpty()) {
-            val hasNativeDeepApp = deepLinkApps.isNotEmpty()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(if (hasNativeDeepApp) primaryText.copy(alpha = 0.08f) else accent.copy(alpha = 0.24f))
-                        .border(
-                            1.dp,
-                            if (hasNativeDeepApp) primaryText.copy(alpha = 0.14f) else accent.copy(alpha = 0.45f),
-                            RoundedCornerShape(13.dp),
-                        )
-                        .clickable {
-                            if (hasNativeDeepApp && isHttpOrBareWeb) {
-                                ExternalRouters.openUrlExplicitlyInBrowser(context, url)
-                            } else {
-                                ExternalRouters.openUrlNormally(context, url)
-                            }
-                            onActionTriggered()
+            if (isHttpOrBareWeb || deepLinkApps.isEmpty()) {
+                val hasNativeDeepApp = deepLinkApps.isNotEmpty()
+                VolnaCompactActionPill(
+                    label = stringResource(
+                        if (hasNativeDeepApp) R.string.open_in_browser_btn else R.string.open_url_normal,
+                    ),
+                    tint = accent,
+                    prominent = !hasNativeDeepApp,
+                    onClick = {
+                        if (hasNativeDeepApp && isHttpOrBareWeb) {
+                            ExternalRouters.openUrlExplicitlyInBrowser(context, url)
+                        } else {
+                            ExternalRouters.openUrlNormally(context, url)
                         }
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                        .testTag("clipboard-open-normal"),
-                ) {
-                    OpenExternalLinkGlyph(size = 13.5.dp, color = if (hasNativeDeepApp) primaryText else accent)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(
-                            if (hasNativeDeepApp) R.string.open_in_browser_btn else R.string.open_url_normal,
-                        ),
-                        color = primaryText,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (hasNativeDeepApp) FontWeight.Medium else FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                        onActionTriggered()
+                    },
+                    modifier = Modifier.testTag("clipboard-open-normal"),
+                    leadingGlyph = {
+                        OpenExternalLinkGlyph(size = 12.dp, color = if (hasNativeDeepApp) MutedFrostText else accent)
+                    },
+                )
 
                 if (isHttpOrBareWeb) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(primaryText.copy(alpha = 0.08f))
-                            .border(1.dp, primaryText.copy(alpha = 0.14f), RoundedCornerShape(13.dp))
-                            .clickable {
-                                ExternalRouters.openUrlAnonymously(context, url)
-                                onActionTriggered()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .testTag("clipboard-open-anon"),
-                    ) {
-                        ShieldPrivateGlyph(size = 13.5.dp, color = MutedFrostText)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.open_anonymously),
-                            color = primaryText,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    VolnaCompactActionPill(
+                        label = stringResource(R.string.open_anonymously),
+                        tint = accent,
+                        prominent = false,
+                        onClick = {
+                            ExternalRouters.openUrlAnonymously(context, url)
+                            onActionTriggered()
+                        },
+                        modifier = Modifier.testTag("clipboard-open-anon"),
+                        leadingGlyph = { ShieldPrivateGlyph(size = 12.dp, color = MutedFrostText) },
+                    )
                 }
             }
         }

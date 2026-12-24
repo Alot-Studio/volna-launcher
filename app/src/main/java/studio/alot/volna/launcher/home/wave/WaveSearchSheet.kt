@@ -185,6 +185,7 @@ import studio.alot.volna.launcher.home.glass.SearchGlyph
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.LocalLauncherFontFamily
 import studio.alot.volna.launcher.theme.MutedFrostText
+import studio.alot.volna.launcher.theme.VolnaCompactActionPill
 import studio.alot.volna.launcher.theme.ObsidianSurface
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
 import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
@@ -2200,11 +2201,11 @@ fun WaveUniversalSearchOverlay(
             if (flatQuery.isNotEmpty() && stickyCmd == null && parsedUrl == null && parsedEmail == null && parsedSocialHandle == null) {
                 item(key = "external_routers", contentType = "external") {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.5.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .specularGlass(RoundedCornerShape(18.dp), accentTint = accent, fillAlpha = 0.64f, cornerRadiusDp = 18.dp)
-                            .padding(10.dp)
+                            .specularGlass(RoundedCornerShape(16.dp), accentTint = accent, fillAlpha = 0.62f, cornerRadiusDp = 16.dp)
+                            .padding(horizontal = 9.dp, vertical = 7.5.dp)
                             .testTag("external-query-bar"),
                     ) {
                         DualAiActionRow(
@@ -2218,12 +2219,13 @@ fun WaveUniversalSearchOverlay(
                         val activeAnonEngines = remember(waveStateForSearch.searchAnonEngines) {
                             ExternalRouters.resolveActiveAnonSearchEngines(waveStateForSearch.searchAnonEngines)
                         }
-                        activeAnonEngines.chunked(2).forEach { enginePair ->
-                            Row(
+                        if (activeAnonEngines.isNotEmpty() || (installedStores.isNotEmpty() && showAppStoreButtons)) {
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.5.dp),
                             ) {
-                                enginePair.forEach { engine ->
+                                activeAnonEngines.forEach { engine ->
                                     val localizedLabel = when (engine.id) {
                                         "google" -> stringResource(R.string.search_google_anon)
                                         "yandex" -> stringResource(R.string.search_yandex_anon)
@@ -2232,47 +2234,36 @@ fun WaveUniversalSearchOverlay(
                                     AnonSearchChip(
                                         label = localizedLabel,
                                         tag = engine.testTag,
-                                        modifier = Modifier.weight(1f),
                                     ) {
                                         WaveStateRepository.recordSearchQuery(context, flatQuery)
                                         ExternalRouters.openAnonSearchEngine(context, engine, flatQuery)
                                         completeSearchActionAndClose()
                                     }
                                 }
-                                if (enginePair.size == 1 && activeAnonEngines.size > 1) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-
-                        if (installedStores.isNotEmpty() && showAppStoreButtons) {
-                            val singleStore = installedStores.size == 1
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                installedStores.forEach { store ->
-                                    val label = when (store.kind) {
-                                        AppStoreKind.GOOGLE_PLAY -> stringResource(
-                                            if (singleStore) R.string.search_store_play_full else R.string.search_store_play_short,
-                                        )
-                                        AppStoreKind.FDROID -> stringResource(
-                                            if (singleStore) R.string.search_store_fdroid_full else R.string.search_store_fdroid_short,
-                                        )
-                                    }
-                                    val storeEntry = appsByPackage[store.packageName]
-                                        ?: allApps.firstOrNull { it.packageName == store.packageName }
-                                    AppStoreSearchChip(
-                                        label = label,
-                                        storeApp = storeEntry,
-                                        iconPx = iconPx24,
-                                        accent = accent,
-                                        tag = store.testTag,
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        WaveStateRepository.recordSearchQuery(context, flatQuery)
-                                        ExternalRouters.searchInAppStore(context, store, flatQuery)
-                                        completeSearchActionAndClose()
+                                if (installedStores.isNotEmpty() && showAppStoreButtons) {
+                                    val singleStore = installedStores.size == 1
+                                    installedStores.forEach { store ->
+                                        val label = when (store.kind) {
+                                            AppStoreKind.GOOGLE_PLAY -> stringResource(
+                                                if (singleStore) R.string.search_store_play_full else R.string.search_store_play_short,
+                                            )
+                                            AppStoreKind.FDROID -> stringResource(
+                                                if (singleStore) R.string.search_store_fdroid_full else R.string.search_store_fdroid_short,
+                                            )
+                                        }
+                                        val storeEntry = appsByPackage[store.packageName]
+                                            ?: allApps.firstOrNull { it.packageName == store.packageName }
+                                        AppStoreSearchChip(
+                                            label = label,
+                                            storeApp = storeEntry,
+                                            iconPx = iconPx24,
+                                            accent = accent,
+                                            tag = store.testTag,
+                                        ) {
+                                            WaveStateRepository.recordSearchQuery(context, flatQuery)
+                                            ExternalRouters.searchInAppStore(context, store, flatQuery)
+                                            completeSearchActionAndClose()
+                                        }
                                     }
                                 }
                             }
@@ -3270,38 +3261,25 @@ private fun AppStoreSearchChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val primaryText = adaptivePrimaryTextColor()
     val storeBmp = storeApp?.let { rememberAppIcon(it, iconPx) }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(accent.copy(alpha = 0.13f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 8.dp)
-            .testTag(tag),
-    ) {
-        if (storeBmp != null) {
-            Image(
-                bitmap = storeBmp,
-                contentDescription = label,
-                modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)),
-            )
-        } else {
-            StoreBagVectorGlyph(size = 13.5.dp, color = accent)
-        }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = primaryText,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    VolnaCompactActionPill(
+        label = label,
+        tint = accent,
+        prominent = true,
+        onClick = onClick,
+        modifier = modifier.testTag(tag),
+        leadingGlyph = {
+            if (storeBmp != null) {
+                Image(
+                    bitmap = storeBmp,
+                    contentDescription = label,
+                    modifier = Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)),
+                )
+            } else {
+                StoreBagVectorGlyph(size = 12.dp, color = accent)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3386,28 +3364,14 @@ private fun AnonSearchChip(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val primaryText = adaptivePrimaryTextColor()
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-            .testTag(tag),
-    ) {
-        ShieldPrivateGlyph(size = 13.dp, color = MutedFrostText)
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            color = primaryText,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    VolnaCompactActionPill(
+        label = label,
+        tint = Color(0xFF94A3B8),
+        prominent = false,
+        onClick = onClick,
+        modifier = modifier.testTag(tag),
+        leadingGlyph = { ShieldPrivateGlyph(size = 12.dp, color = MutedFrostText) },
+    )
 }
 
 @Composable

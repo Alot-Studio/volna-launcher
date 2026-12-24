@@ -828,4 +828,12 @@
     <string name="fold_tabletop_voice_btn">Поиск и голос</string>
     <string name="widget_layout_bento">Сетка 2D</string>
     <string name="widget_resize_hint">Потяните за любую грань или угол</string>
+    <string name="quick_menu_manage_favorites">Избранные и их порядок</string>
+    <string name="fav_order_strip_title_fmt">Порядок в избранном · #%1$d из %2$d</string>
+    <string name="fav_order_open_all_btn">Список</string>
+    <string name="dock_order_strip_title_fmt">Порядок в доке · #%1$d из %2$d</string>
+    <string name="picker_reorder_hint">Тяните за ≡ или жмите ↑ ↓ для смены порядка</string>
+    <string name="live_ride_label">Такси</string>
+    <string name="live_delivery_label">Доставка</string>
+    <string name="live_pickup_code_fmt">Код %1$s</string>
 </resources>
