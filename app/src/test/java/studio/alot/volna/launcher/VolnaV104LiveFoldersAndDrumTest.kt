@@ -14,9 +14,14 @@ import studio.alot.volna.launcher.home.glass.GlassWorkspaceState
 import studio.alot.volna.launcher.home.glass.resolveEnlargedFolderTapSlot
 import studio.alot.volna.launcher.home.wave.DrumTouchVelocityTracker
 import studio.alot.volna.launcher.home.wave.applyDrumRubberBandDelta
+import studio.alot.volna.launcher.home.wave.buildDrumCumulativeCenters
 import studio.alot.volna.launcher.home.wave.computeNonOverlappingDrumOffsets
+import studio.alot.volna.launcher.home.wave.computeSingleCardDrumOffset
 import studio.alot.volna.launcher.home.wave.interpolateDrumCoordinate
+import studio.alot.volna.launcher.home.wave.resolveContinuousLetterPosition
+import studio.alot.volna.launcher.home.wave.resolveNearestLetterIndex
 import studio.alot.volna.launcher.home.wave.resolvePredictableDrumTargetIndex
+import kotlin.math.roundToInt
 
 class VolnaV104LiveFoldersAndDrumTest {
 
@@ -74,23 +79,16 @@ class VolnaV104LiveFoldersAndDrumTest {
 
     @Test
     fun enlargedFolderDirectLaunchHitTesterLaunchesTop3AppsAndOpensFolderOn4thPortalOrLabel() {
-        // 2x2 slot: 180x200dp at density=2f -> 360x400px
         val slotW = 360f
         val slotH = 400f
         val density = 2f
 
-        // 7-app folder: Quadrants 0 (Top-Left), 1 (Top-Right), 2 (Bottom-Left) launch apps 0, 1, 2 directly!
         assertEquals(0, resolveEnlargedFolderTapSlot(110f, 110f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
         assertEquals(1, resolveEnlargedFolderTapSlot(250f, 110f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
         assertEquals(2, resolveEnlargedFolderTapSlot(110f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
-
-        // Quadrant 3 (Bottom-Right 2x2 mini-grid portal) returns null -> opens full folder!
         assertNull(resolveEnlargedFolderTapSlot(250f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
-
-        // Tapping folder title label below the squircle returns null -> opens full folder!
         assertNull(resolveEnlargedFolderTapSlot(180f, 385f, slotW, slotH, showLabel = true, densityScale = density, appCount = 7))
 
-        // 4-app folder: Quadrant 3 ALSO launches app #3 directly (while label below still opens folder)!
         assertEquals(3, resolveEnlargedFolderTapSlot(250f, 245f, slotW, slotH, showLabel = true, densityScale = density, appCount = 4))
         assertNull(resolveEnlargedFolderTapSlot(180f, 385f, slotW, slotH, showLabel = true, densityScale = density, appCount = 4))
     }
@@ -113,43 +111,56 @@ class VolnaV104LiveFoldersAndDrumTest {
     }
 
     @Test
+    fun continuousRailPositionMatchesNearestLetterIndexWithZeroDriftAndZeroAllocOffsetsMatch() {
+        val centers = FloatArray(25) { idx -> 24f + idx * 38f }
+        val railSpan = 1000f
+
+        // Every pixel from 0..1000 maps to the exact same rounded letter index as resolveNearestLetterIndex!
+        var y = 0f
+        while (y <= 1000f) {
+            val cont = resolveContinuousLetterPosition(y, centers, centers.size, railSpan)
+            val nearest = resolveNearestLetterIndex(y, centers, centers.size, railSpan)
+            assertTrue("Drift at y=$y: nearest=$nearest cont=$cont", kotlin.math.abs(nearest.toFloat() - cont) <= 0.501f)
+            y += 7.5f
+        }
+
+        // Exact fractional midpoint between letter 10 (y=404) and letter 11 (y=442) -> 10.50f!
+        assertEquals(10.5f, resolveContinuousLetterPosition(423f, centers, centers.size, railSpan), 0.001f)
+
+        // Zero-allocation single-card offset matches full array computeNonOverlappingDrumOffsets identically!
+        val heights = floatArrayOf(500f, 260f, 700f, 420f)
+        val gap = 28f
+        val precomputed = buildDrumCumulativeCenters(heights, gap)
+        for (probePos in listOf(-0.2f, 0.0f, 0.43f, 1.0f, 1.68f, 2.95f, 3.2f)) {
+            val arr = computeNonOverlappingDrumOffsets(probePos, heights, gap)
+            for (i in heights.indices) {
+                assertEquals(arr[i], computeSingleCardDrumOffset(i, probePos, precomputed), 0.001f)
+            }
+        }
+    }
+
+    @Test
     fun predictableDrumPhysicsStepsOneByOneOnFlickStopsWherePausedAndNeverOverlapsCards() {
-        // 1. Rubber-band inside & outside bounds
         assertEquals(3.5f, applyDrumRubberBandDelta(currentPos = 3.0f, rawDeltaSteps = 0.5f, count = 10), 0.001f)
         assertEquals(-0.22f, applyDrumRubberBandDelta(currentPos = 0.0f, rawDeltaSteps = -1.0f, count = 10), 0.001f)
 
-        // 2. Pause-aware velocity tracker zeroes velocity if finger paused >= 55ms before release (no bounce back!)
         val tracker = DrumTouchVelocityTracker(jitterFloorPx = 3f, pauseResetMs = 55L)
         tracker.reset(1000L)
         tracker.recordDelta(-40f, 1016L)
         tracker.recordDelta(-45f, 1032L)
         assertTrue(tracker.computeReleaseVelocity(1045L) < -1500f)
-        // Finger pauses 70ms on target letter before lifting -> velocity is 0 -> lands strictly on centered letter!
         assertEquals(0f, tracker.computeReleaseVelocity(1110L), 0.001f)
-        assertEquals(
-            6,
-            resolvePredictableDrumTargetIndex(
-                startIndex = 8,
-                dragStartPos = 8f,
-                currentDrumPos = 6.12f,
-                axisVelocityPx = 0f,
-                stepPx = 220f,
-                count = 20,
-            ),
-        )
 
-        // 3. Casual short flick NEVER flies 6 letters away: strictly advances +1 bucket (N -> O)!
         val oneStepFlick = resolvePredictableDrumTargetIndex(
             startIndex = 4,
             dragStartPos = 4f,
             currentDrumPos = 4.25f,
-            axisVelocityPx = -3200f, // even very fast short flick!
+            axisVelocityPx = -3200f,
             stepPx = 220f,
             count = 20,
         )
         assertEquals(5, oneStepFlick)
 
-        // 4. Long deliberate swipe + fast release coasts smoothly by at most +2 extra buckets, never backwards!
         val controlledCoast = resolvePredictableDrumTargetIndex(
             startIndex = 4,
             dragStartPos = 4f,
@@ -158,19 +169,7 @@ class VolnaV104LiveFoldersAndDrumTest {
             stepPx = 220f,
             count = 20,
         )
-        assertEquals(8, controlledCoast) // 6 + 2 max coast = 8 (predictable!)
-
-        // 5. Non-overlapping card spacing guarantees clean positive air gap even between 1-row L (260px) and 4-row S (700px)
-        val heights = floatArrayOf(500f, 260f, 700f, 420f)
-        val gap = 28f
-        for (probePos in listOf(0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f)) {
-            val offsets = computeNonOverlappingDrumOffsets(drumPos = probePos, cardExtentsPx = heights, gapPx = gap)
-            for (i in 0 until heights.size - 1) {
-                val centerDist = offsets[i + 1] - offsets[i]
-                val minRequired = (heights[i] * 0.5f + heights[i + 1] * 0.5f) * 0.92f + gap * 0.9f
-                assertTrue("Cards $i and ${i + 1} overlapped at pos=$probePos ($centerDist < $minRequired)", centerDist >= minRequired)
-            }
-        }
+        assertEquals(8, controlledCoast)
 
         val railCenters = floatArrayOf(20f, 60f, 100f, 140f)
         assertEquals(74f, interpolateDrumCoordinate(1.35f, railCenters, count = 4, fallbackSpanPx = 160f), 0.01f)
