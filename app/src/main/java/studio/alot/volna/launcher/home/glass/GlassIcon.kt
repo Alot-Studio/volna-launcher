@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -285,12 +286,16 @@ fun GlassDesktopFolderTile(
     maxLabelWidth: Dp,
     showLabel: Boolean,
     accent: Color,
+    slotWidthDp: Dp = iconSize,
+    slotHeightDp: Dp = iconSize,
+    pressedRootOffset: Offset? = null,
     labelColor: Color = LocalContentColor.current,
     gridManagedGestures: Boolean = false,
     onOpenFolder: () -> Unit,
     onLongPressFolder: () -> Unit,
     onRemoveFolderFromScreen: () -> Unit,
     onBoundsMeasured: ((Rect) -> Unit)? = null,
+    onHeroSlotBoundsMeasured: ((Int, Rect) -> Unit)? = null,
     onRemoveBadgeBoundsMeasured: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -306,14 +311,267 @@ fun GlassDesktopFolderTile(
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !wiggling) 0.89f else 1f,
+    val isEnlargedRender = folder.enlarged && slotWidthDp > iconSize * 1.45f && slotHeightDp > iconSize * 1.35f
+
+    val wholeTilePressScale by animateFloatAsState(
+        targetValue = if ((pressed || (pressedRootOffset != null && !isEnlargedRender)) && !wiggling) 0.89f else 1f,
         animationSpec = waveSpring(stiffness = 660f, dampingRatio = 0.70f),
         label = "glassFolderPress",
     )
-    val angle = if (wiggling) wiggleAngleBySeed(folder.id) else 0f
+    val angle = if (wiggling) wiggleAngleBySeed(folder.id) * (if (isEnlargedRender) 0.55f else 1f) else 0f
     val hasNotif = remember(resolvedApps, notifsByPkg, dots) {
         resolvedApps.any { it.packageName in dots || !notifsByPkg[it.packageName].isNullOrEmpty() }
+    }
+
+    if (isEnlargedRender) {
+        val labelReserve = if (showLabel) 24.dp else 6.dp
+        val boxSide = minOf(slotWidthDp - 14.dp, slotHeightDp - labelReserve).coerceIn(92.dp, 194.dp)
+        val innerPad = (boxSide * 0.082f).coerceIn(8.dp, 13.dp)
+        val quadGap = (boxSide * 0.068f).coerceIn(6.dp, 11.dp)
+        val heroSlotDp = ((boxSide - innerPad * 2 - quadGap) / 2f).coerceIn(32.dp, 72.dp)
+        val heroPx = with(density) { heroSlotDp.roundToPx() }
+        val portalMiniDp = ((heroSlotDp - 8.dp) / 2f).coerceAtLeast(12.dp)
+        val portalMiniPx = with(density) { portalMiniDp.roundToPx() }
+        val directLaunchLimit = if (resolvedApps.size <= 4) 4 else 3
+        val localSlotBounds = remember(folder.id) { arrayOfNulls<Rect>(4) }
+        val inflateHitPx = with(density) { 4.dp.toPx() }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier
+                .graphicsLayer {
+                    rotationZ = angle
+                    scaleX = wholeTilePressScale
+                    scaleY = wholeTilePressScale
+                }
+                .testTag("glass-folder-${folder.id}"),
+        ) {
+            Box {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(boxSide)
+                        .onGloballyPositioned { onBoundsMeasured?.invoke(it.boundsInRoot()) }
+                        .specularGlass(
+                            shape = RoundedCornerShape(26.dp),
+                            accentTint = catTint,
+                            fillAlpha = 0.56f,
+                            cornerRadiusDp = 26.dp,
+                        )
+                        .padding(innerPad),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(quadGap)) {
+                        listOf(0, 1, 2, 3).chunked(2).forEach { pair ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(quadGap)) {
+                                pair.forEach { slotIdx ->
+                                    val isSlotPressed = !wiggling && pressedRootOffset != null &&
+                                        localSlotBounds[slotIdx]?.inflate(inflateHitPx)?.contains(pressedRootOffset) == true
+                                    val slotScale by animateFloatAsState(
+                                        targetValue = if (isSlotPressed) 0.86f else 1f,
+                                        animationSpec = waveSpring(stiffness = 720f, dampingRatio = 0.68f),
+                                        label = "enlargedSlotPress_$slotIdx",
+                                    )
+
+                                    if (slotIdx < directLaunchLimit) {
+                                        val heroApp = resolvedApps.getOrNull(slotIdx)
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(heroSlotDp)
+                                                .onGloballyPositioned { coords ->
+                                                    val r = coords.boundsInRoot()
+                                                    localSlotBounds[slotIdx] = r
+                                                    onHeroSlotBoundsMeasured?.invoke(slotIdx, r)
+                                                }
+                                                .graphicsLayer {
+                                                    scaleX = slotScale
+                                                    scaleY = slotScale
+                                                }
+                                                .then(
+                                                    if (!gridManagedGestures && heroApp != null) {
+                                                        Modifier.clickable {
+                                                            HapticsEngine.stage1Snap(context)
+                                                            openApp(context, heroApp)
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                        ) {
+                                            if (heroApp != null) {
+                                                val bmp = rememberAppIcon(heroApp, heroPx)
+                                                val heroCorner = (heroSlotDp * 0.27f).coerceIn(11.dp, 16.dp)
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(heroSlotDp)
+                                                        .adaptiveIconJewelFrame(RoundedCornerShape(heroCorner), catTint),
+                                                ) {
+                                                    bmp?.let {
+                                                        Image(
+                                                            bitmap = it,
+                                                            contentDescription = heroApp.label,
+                                                            modifier = Modifier.matchParentSize(),
+                                                        )
+                                                    }
+                                                }
+                                                val appHasNotif = heroApp.packageName in dots ||
+                                                    !notifsByPkg[heroApp.packageName].isNullOrEmpty()
+                                                if (appHasNotif && !wiggling) {
+                                                    NotificationDot(
+                                                        modifier = Modifier.align(Alignment.TopEnd),
+                                                        size = (heroSlotDp * 0.34f).coerceIn(15.dp, 20.dp),
+                                                        cornerRadius = heroCorner,
+                                                        tint = catTint,
+                                                    )
+                                                }
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(heroSlotDp * 0.86f)
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(Color.White.copy(alpha = 0.05f)),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        // Slot 4: 2x2 Mini-Grid Portal opening the full folder overlay
+                                        val tailApps = remember(resolvedApps) { resolvedApps.drop(3).take(4) }
+                                        val tailHasNotif = remember(resolvedApps, notifsByPkg, dots) {
+                                            resolvedApps.drop(3).any {
+                                                it.packageName in dots || !notifsByPkg[it.packageName].isNullOrEmpty()
+                                            }
+                                        }
+                                        val portalCorner = (heroSlotDp * 0.26f).coerceIn(11.dp, 15.dp)
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(heroSlotDp)
+                                                .onGloballyPositioned { coords ->
+                                                    val r = coords.boundsInRoot()
+                                                    localSlotBounds[slotIdx] = r
+                                                    onHeroSlotBoundsMeasured?.invoke(slotIdx, r)
+                                                }
+                                                .graphicsLayer {
+                                                    scaleX = slotScale
+                                                    scaleY = slotScale
+                                                }
+                                                .clip(RoundedCornerShape(portalCorner))
+                                                .background(Color.White.copy(alpha = 0.09f))
+                                                .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(portalCorner))
+                                                .then(
+                                                    if (!gridManagedGestures) {
+                                                        Modifier.clickable {
+                                                            HapticsEngine.stage1Snap(context)
+                                                            onOpenFolder()
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                                .padding(3.dp),
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                listOf(0, 1, 2, 3).chunked(2).forEach { miniPair ->
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        miniPair.forEach { mIdx ->
+                                                            val mApp = tailApps.getOrNull(mIdx)
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier.size(portalMiniDp),
+                                                            ) {
+                                                                if (mApp != null) {
+                                                                    val mBmp = rememberAppIcon(mApp, portalMiniPx, fullBleed = true)
+                                                                    mBmp?.let {
+                                                                        Image(
+                                                                            bitmap = it,
+                                                                            contentDescription = null,
+                                                                            modifier = Modifier
+                                                                                .size(portalMiniDp)
+                                                                                .clip(RoundedCornerShape(4.dp)),
+                                                                        )
+                                                                    }
+                                                                } else {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(portalMiniDp * 0.72f)
+                                                                            .clip(RoundedCornerShape(3.5.dp))
+                                                                            .background(Color.White.copy(alpha = 0.06f)),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (tailHasNotif && !wiggling) {
+                                                NotificationDot(
+                                                    modifier = Modifier.align(Alignment.TopEnd),
+                                                    size = (heroSlotDp * 0.32f).coerceIn(14.dp, 18.dp),
+                                                    cornerRadius = portalCorner,
+                                                    tint = catTint,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = wiggling,
+                    enter = scaleIn(waveSpring()),
+                    exit = scaleOut(waveSpring()),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset((-6).dp, (-6).dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .onGloballyPositioned { onRemoveBadgeBoundsMeasured?.invoke(it.boundsInRoot()) }
+                            .clip(CircleShape)
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                onRemoveFolderFromScreen()
+                            },
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xEE3A3D46))
+                                .border(0.9.dp, Color.White.copy(alpha = 0.44f), CircleShape),
+                        ) {
+                            CloseGlyph(size = 8.5.dp, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            if (showLabel) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = folder.title,
+                    modifier = Modifier.widthIn(max = (slotWidthDp - 12.dp).coerceAtLeast(maxLabelWidth)),
+                    style = TextStyle(
+                        color = labelColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = fontFamily,
+                        textAlign = TextAlign.Center,
+                        shadow = adaptiveLabelShadow(),
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
     }
 
     val miniDp = ((iconSize - 12.dp) / 2).coerceAtLeast(13.dp)
@@ -324,8 +582,8 @@ fun GlassDesktopFolderTile(
         modifier = modifier
             .graphicsLayer {
                 rotationZ = angle
-                scaleX = pressScale
-                scaleY = pressScale
+                scaleX = wholeTilePressScale
+                scaleY = wholeTilePressScale
             }
             .then(
                 if (gridManagedGestures) {

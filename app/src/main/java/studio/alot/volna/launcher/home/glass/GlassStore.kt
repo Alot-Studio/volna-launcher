@@ -23,6 +23,8 @@ data class GlassFolderItem(
     val title: String,
     val appKeys: List<String>,
     val categoryId: String = "",
+    /** When true, occupies a 2×2 desktop Bento block with 3 direct-launch hero icons + a 2×2 mini-grid portal. */
+    val enlarged: Boolean = false,
 )
 
 @Immutable
@@ -324,8 +326,12 @@ data class GlassDesktopPageState(
                     )
                 }
                 else -> {
-                    if (cellById[id] == null) return@mapNotNull null
-                    GlassGridSpec(stableId = id, colSpan = 1, rowSpan = 1)
+                    val c = cellById[id] ?: return@mapNotNull null
+                    val isEnlargedFolder = c.kind == GlassDesktopCell.KIND_FOLDER &&
+                        c.folder?.enlarged == true &&
+                        safeCols >= 2
+                    val span = if (isEnlargedFolder) 2 else 1
+                    GlassGridSpec(stableId = id, colSpan = span, rowSpan = span)
                 }
             }
         }
@@ -676,6 +682,12 @@ data class GlassWorkspaceState(
         return null
     }
 
+    fun toggleFolderEnlarged(folderId: String): GlassWorkspaceState {
+        val found = findFolderById(folderId) ?: return this
+        val (pagerPage, existing) = found
+        return upsertFolderOnPagerPage(pagerPage, existing.copy(enlarged = !existing.enlarged))
+    }
+
     fun reorderFolderApps(folderId: String, newAppKeys: List<String>): GlassWorkspaceState {
         val found = findFolderById(folderId) ?: return this
         val (pagerPage, existing) = found
@@ -886,7 +898,7 @@ data class GlassWorkspaceState(
     companion object {
         const val MAX_WIDGETS_PER_DESKTOP = 8
         const val MAX_DESKTOP_WORKSPACES = 8
-        private const val FOLDERS_PER_SEEDED_PAGE = 8
+        private const val FOLDERS_PER_SEEDED_PAGE = 6
 
         /**
          * Builds the default Glass multi-desktop layout:
@@ -917,26 +929,28 @@ data class GlassWorkspaceState(
                 excludedPackages = emptySet(),
             )
 
-            val folderCells = smartGroups.map { (cat, catApps) ->
-                GlassDesktopCell.folder(
-                    GlassFolderItem(
-                        id = "smart_${cat.id}",
-                        title = categoryTitleResolver(cat),
-                        appKeys = catApps.map { it.key }.distinct(),
-                        categoryId = cat.id,
-                    ),
+            val rawFolders = smartGroups.map { (cat, catApps) ->
+                GlassFolderItem(
+                    id = "smart_${cat.id}",
+                    title = categoryTitleResolver(cat),
+                    appKeys = catApps.map { it.key }.distinct(),
+                    categoryId = cat.id,
                 )
             }
 
-            val pages = if (folderCells.isEmpty()) {
+            val pages = if (rawFolders.isEmpty()) {
                 listOf(GlassDesktopPageState(id = "ws_1"))
             } else {
-                folderCells.chunked(FOLDERS_PER_SEEDED_PAGE).mapIndexed { index, chunk ->
+                rawFolders.chunked(FOLDERS_PER_SEEDED_PAGE).mapIndexed { index, chunk ->
+                    val cellsForPage = chunk.mapIndexed { idxInPage, item ->
+                        val autoEnlarge = idxInPage < 2 && item.appKeys.size >= 4
+                        GlassDesktopCell.folder(item.copy(enlarged = autoEnlarge))
+                    }
                     GlassDesktopPageState(
                         id = "ws_${index + 1}",
                         widgets = emptyList(),
-                        cells = chunk,
-                        itemOrder = chunk.map { it.stableId },
+                        cells = cellsForPage,
+                        itemOrder = cellsForPage.map { it.stableId },
                     )
                 }
             }

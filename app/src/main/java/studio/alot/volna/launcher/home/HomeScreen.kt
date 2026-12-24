@@ -1587,7 +1587,10 @@ private fun CompactFlagshipHome(
 
                 Spacer(Modifier.height(12.dp))
 
-                Column(
+                val mergedCompactFolders = remember(visibleApps, config, waveState.inlineFolders, waveState.compactCollapsedConfigFolders) {
+                    buildMergedCompactFolders(visibleApps, config, waveState)
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .specularGlass(
@@ -1597,27 +1600,16 @@ private fun CompactFlagshipHome(
                             cornerRadiusDp = 24.dp,
                         )
                         .padding(horizontal = 10.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(config.home.spacing.dp),
                 ) {
-                    val items: List<Any> = effectiveFavorites + folders(visibleApps, config)
-                    items.chunked(effectiveColumns).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(config.home.spacing.dp)) {
-                            row.forEach {
-                                when (it) {
-                                    is AppEntry -> AppIcon(
-                                        app = it,
-                                        iconSize = effectiveCompactIconSize,
-                                        showLabel = config.home.showLabels,
-                                        allowUninstall = config.home.allowUninstall,
-                                        modifier = Modifier.weight(1f).testTag("favorite-${it.packageName}"),
-                                        onLongPressApp = onLongPressApp,
-                                    )
-                                    is Folder -> FolderIcon(it, config, Modifier.weight(1f).testTag("folder-${it.name}"))
-                                }
-                            }
-                            repeat(effectiveColumns - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
+                    CompactBentoHomeGrid(
+                        favorites = effectiveFavorites,
+                        compactFolders = mergedCompactFolders,
+                        columns = effectiveColumns,
+                        iconSizeDp = effectiveCompactIconSize,
+                        config = config,
+                        accent = accent,
+                        onLongPressApp = onLongPressApp,
+                    )
                 }
 
                 // KDE Connect Bridge Card ALWAYS AT THE VERY BOTTOM in Compact mode too!

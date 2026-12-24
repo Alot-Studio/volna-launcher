@@ -125,6 +125,11 @@ import studio.alot.volna.launcher.core.HapticsEngine
 import studio.alot.volna.launcher.core.RuEnSearchMatcher
 import studio.alot.volna.launcher.core.rememberAppIcon
 import studio.alot.volna.launcher.home.wave.AlphabetBucket
+import studio.alot.volna.launcher.home.wave.applyDrumRubberBandDelta
+import studio.alot.volna.launcher.home.wave.interpolateDrumCoordinate
+import studio.alot.volna.launcher.home.wave.resolveDrumFlingTargetIndex
+import kotlin.math.cos
+import kotlin.math.sin
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
@@ -199,16 +204,54 @@ fun GlassContinuousAlphabetOverlay(
     val density = LocalDensity.current
     val primaryText = adaptivePrimaryTextColor()
     val isDark = LocalIsDarkTheme.current
+    val isRtlAz = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val azScope = rememberCoroutineScope()
 
     val safeIdx = selectedIdx.coerceIn(0, buckets.lastIndex)
-    val activeBucket = buckets[safeIdx]
-
     val maxArchPx = with(density) { 26.dp.toPx() }
     val sigmaPx = with(density) { 46.dp.toPx() }
+    val drumStepPx = with(density) { 164.dp.toPx() }
+    val cylinderRadiusPx = with(density) { 216.dp.toPx() }
 
     var railRootLeftPx by remember { mutableFloatStateOf(0f) }
     var railWidthPx by remember { mutableFloatStateOf(1f) }
     val letterLocalCentersX = remember(buckets.size) { FloatArray(buckets.size) { Float.NaN } }
+    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var waveBarBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var overlayRootTopLeft by remember { mutableStateOf(Offset.Zero) }
+
+    // Continuous 120Hz Horizontal 3D Drum state
+    val drumPos = remember(buckets.size) { Animatable(safeIdx.toFloat()) }
+    var localDrumDragging by remember { mutableStateOf(false) }
+    var drumStartIdx by remember { mutableIntStateOf(safeIdx) }
+    var localScrubbing by remember { mutableStateOf(false) }
+    var localScrubX by remember { mutableFloatStateOf(-1f) }
+    var lastKnownWaveX by remember { mutableFloatStateOf(-1f) }
+
+    val liveSafeIdx by rememberUpdatedState(safeIdx)
+    val liveOnSelectIdx by rememberUpdatedState(onSelectIdx)
+    val liveExternalScrubbing by rememberUpdatedState(isScrubbing)
+
+    LaunchedEffect(safeIdx) {
+        if (!localDrumDragging) {
+            if (isScrubbing || localScrubbing) {
+                drumPos.snapTo(safeIdx.toFloat())
+            } else if (abs(drumPos.value - safeIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
+                drumPos.animateTo(
+                    safeIdx.toFloat(),
+                    waveSpring(dampingRatio = 0.85f, stiffness = 440f),
+                )
+            }
+        }
+    }
+
+    fun syncAzIdxFromDrum(posVal: Float) {
+        val rounded = posVal.roundToInt().coerceIn(0, buckets.lastIndex)
+        if (rounded != liveSafeIdx) {
+            HapticsEngine.alphabetTick(context, rounded)
+            liveOnSelectIdx(rounded)
+        }
+    }
 
     val veilBrush = remember(isDark, accent) {
         if (isDark) {
@@ -230,40 +273,137 @@ fun GlassContinuousAlphabetOverlay(
         }
     }
 
+    val activeWaveScrubbing = isScrubbing || localScrubbing || localDrumDragging || drumPos.isRunning
+    val drumInterpolatedX = interpolateDrumCoordinate(
+        drumPos = drumPos.value,
+        centers = letterLocalCentersX,
+        count = buckets.size,
+        fallbackSpanPx = railWidthPx,
+    )
+    val effectiveLocalScrubX = when {
+        localScrubbing -> localScrubX
+        isScrubbing -> (scrubRootX - railRootLeftPx)
+        localDrumDragging || drumPos.isRunning -> drumInterpolatedX
+        else -> -1f
+    }
+    if (effectiveLocalScrubX >= 0f) {
+        lastKnownWaveX = effectiveLocalScrubX
+    }
+    val glassWaveProgress by animateFloatAsState(
+        targetValue = if (activeWaveScrubbing) 1f else 0f,
+        animationSpec = waveSpring(dampingRatio = 0.76f, stiffness = 480f),
+        label = "glassWaveProgress",
+    )
+    val waveTrackReserveHeightDp by animateDpAsState(
+        targetValue = if (activeWaveScrubbing) 84.dp else 62.dp,
+        animationSpec = waveSpring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "glassWaveTrackReserve",
+    )
+
     Box(
         contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .fillMaxSize()
             .background(veilBrush)
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+            .onGloballyPositioned { overlayRootTopLeft = it.boundsInRoot().topLeft }
+            // Full-Screen Horizontal 120Hz 3D Drum Gesture: works anywhere on the screen (backdrop OR over the card!)
+            .pointerInput(buckets.size, isRtlAz) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (liveExternalScrubbing) return@awaitEachGesture
+                    val downRoot = overlayRootTopLeft + down.position
+                    val inWaveBar = waveBarBoundsInRoot.inflate(8.dp.toPx()).contains(downRoot)
+                    if (inWaveBar) return@awaitEachGesture
+                    val startedOnBackdrop = !cardBoundsInRoot.inflate(4.dp.toPx()).contains(downRoot)
+
+                    val startPos = down.position
+                    var lastX = startPos.x
+                    var spinning = false
+                    var rejectedVert = false
+                    var maxDist = 0f
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ptr.pressed) {
+                            if (spinning) {
+                                ptr.consume()
+                                localDrumDragging = false
+                                val velX = velocityTracker.calculateVelocity().x
+                                val dirVelX = if (isRtlAz) -velX else velX
+                                val targetIdx = resolveDrumFlingTargetIndex(
+                                    startIndex = drumStartIdx,
+                                    currentDrumPos = drumPos.value,
+                                    axisVelocityPx = dirVelX,
+                                    stepPx = drumStepPx,
+                                    count = buckets.size,
+                                )
+                                if (targetIdx != liveSafeIdx) {
+                                    HapticsEngine.alphabetTick(context, targetIdx)
+                                    liveOnSelectIdx(targetIdx)
+                                }
+                                azScope.launch {
+                                    drumPos.animateTo(
+                                        targetIdx.toFloat(),
+                                        waveSpring(dampingRatio = 0.85f, stiffness = 430f),
+                                    ) {
+                                        syncAzIdxFromDrum(value)
+                                    }
+                                }
+                            } else if (startedOnBackdrop && maxDist < slop && !ptr.isConsumed) {
+                                ptr.consume()
+                                onDismiss()
+                            }
+                            break
+                        }
+                        if (rejectedVert || liveExternalScrubbing) break
+                        velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
+                        val dist = (ptr.position - startPos).getDistance()
+                        if (dist > maxDist) maxDist = dist
+                        val totalDx = ptr.position.x - startPos.x
+                        val totalDy = ptr.position.y - startPos.y
+
+                        if (!spinning && buckets.size > 1) {
+                            if (!startedOnBackdrop && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                rejectedVert = true
+                                break
+                            }
+                            val horizThreshold = if (startedOnBackdrop) slop * 0.60f else slop * 0.88f
+                            val ratioReq = if (startedOnBackdrop) 0.75f else 1.12f
+                            if (abs(totalDx) > horizThreshold && abs(totalDx) >= abs(totalDy) * ratioReq) {
+                                spinning = true
+                                localDrumDragging = true
+                                drumStartIdx = liveSafeIdx
+                                lastX = ptr.position.x
+                                ptr.consume()
+                            }
+                        } else if (spinning) {
+                            ptr.consume()
+                            val dx = ptr.position.x - lastX
+                            lastX = ptr.position.x
+                            val dirDx = if (isRtlAz) -dx else dx
+                            val nextPos = applyDrumRubberBandDelta(
+                                currentPos = drumPos.value,
+                                rawDeltaSteps = -dirDx / drumStepPx,
+                                count = buckets.size,
+                            )
+                            syncAzIdxFromDrum(nextPos)
+                            azScope.launch { drumPos.snapTo(nextPos) }
+                        }
+                    }
+                    if (spinning && localDrumDragging) {
+                        localDrumDragging = false
+                    }
+                }
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 14.dp)
             .testTag("glass-az-overlay"),
     ) {
-        var localScrubbing by remember { mutableStateOf(false) }
-        var localScrubX by remember { mutableFloatStateOf(-1f) }
-        var lastKnownWaveX by remember { mutableFloatStateOf(-1f) }
-        val activeWaveScrubbing = isScrubbing || localScrubbing
-        val effectiveLocalScrubX = when {
-            localScrubbing -> localScrubX
-            isScrubbing -> (scrubRootX - railRootLeftPx)
-            else -> -1f
-        }
-        if (effectiveLocalScrubX >= 0f) {
-            lastKnownWaveX = effectiveLocalScrubX
-        }
-        val glassWaveProgress by animateFloatAsState(
-            targetValue = if (activeWaveScrubbing) 1f else 0f,
-            animationSpec = waveSpring(dampingRatio = 0.76f, stiffness = 480f),
-            label = "glassWaveProgress",
-        )
-        val waveTrackReserveHeightDp by animateDpAsState(
-            targetValue = if (activeWaveScrubbing) 84.dp else 62.dp,
-            animationSpec = waveSpring(dampingRatio = 0.78f, stiffness = 460f),
-            label = "glassWaveTrackReserve",
-        )
-
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -271,7 +411,7 @@ fun GlassContinuousAlphabetOverlay(
                 .widthIn(max = 480.dp)
                 .fillMaxWidth(),
         ) {
-            // 1. Floating Specular Lens Letter App Grid Card
+            // 1. 120Hz Horizontal 3D Specular Drum rendering center + live neighbor letter cards!
             val cardShape = RoundedCornerShape(28.dp)
             val glassCardRimBrush = remember(isDark, accent) {
                 Brush.verticalGradient(
@@ -282,388 +422,257 @@ fun GlassContinuousAlphabetOverlay(
                     ),
                 )
             }
-            val azScope = rememberCoroutineScope()
-            val isRtlAz = LocalLayoutDirection.current == LayoutDirection.Rtl
-            val horizPullAnim = remember { Animatable(0f) }
-            val commitHorizPx = with(density) { 50.dp.toPx() }
-            val minFlickHorizPx = with(density) { 20.dp.toPx() }
-            val flickVelHorizPx = with(density) { 580.dp.toPx() }
-            val liveSafeIdx by rememberUpdatedState(safeIdx)
-            val liveOnSelectIdx by rememberUpdatedState(onSelectIdx)
-            val liveWaveScrubbing by rememberUpdatedState(activeWaveScrubbing)
-            var lastKnownIdx by remember { mutableIntStateOf(safeIdx) }
-            var azSlideDir by remember { mutableIntStateOf(1) }
-            if (safeIdx != lastKnownIdx) {
-                azSlideDir = if (safeIdx > lastKnownIdx) 1 else -1
-                lastKnownIdx = safeIdx
-            }
-            var horizArmedDir by remember { mutableIntStateOf(0) } // +1 = next letter, -1 = prev letter
-
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val sc = 1f - 0.022f * glassWaveProgress
-                        scaleX = sc
-                        scaleY = sc
-                    }
-                    .fillMaxWidth()
-                    .specularGlass(
-                        shape = cardShape,
-                        accentTint = accent,
-                        fillAlpha = if (isDark) 0.94f else 0.96f,
-                        cornerRadiusDp = 28.dp,
-                        borderWidth = 0.dp,
-                    )
-                    .drawWithContent {
-                        drawContent()
-                        val sw = 1.45.dp.toPx()
-                        val half = sw * 0.5f
-                        val cr = (28.dp.toPx() - half).coerceAtLeast(2f)
-                        if (size.width > sw * 2f && size.height > sw * 2f) {
-                            drawRoundRect(
-                                brush = glassCardRimBrush,
-                                topLeft = Offset(half, half),
-                                size = Size(size.width - sw, size.height - sw),
-                                cornerRadius = CornerRadius(cr, cr),
-                                style = Stroke(width = sw),
-                            )
-                        }
-                    }
-                    .animateContentSize(animationSpec = waveSpring(dampingRatio = 0.82f, stiffness = 520f))
-                    .pointerInput(buckets.size, isRtlAz) {
-                        if (buckets.size <= 1) return@pointerInput
-                        val slop = viewConfiguration.touchSlop
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            if (liveWaveScrubbing) return@awaitEachGesture
-                            val startPos = down.position
-                            var lastX = startPos.x
-                            var lockedHoriz = false
-                            var rejectedVert = false
-                            var rawDragX = 0f
-                            val velocityTracker = VelocityTracker()
-                            velocityTracker.addPosition(down.uptimeMillis, down.position)
-
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!ptr.pressed) {
-                                    if (lockedHoriz) {
-                                        ptr.consume()
-                                        val velX = velocityTracker.calculateVelocity().x
-                                        val curIdx = liveSafeIdx
-                                        val targetIdx = resolveAdjacentHorizontalBucket(
-                                            currentIndex = curIdx,
-                                            bucketCount = buckets.size,
-                                            dragXPx = rawDragX,
-                                            velocityXPx = velX,
-                                            commitDistancePx = commitHorizPx,
-                                            flickVelocityPx = flickVelHorizPx,
-                                            minFlickPullPx = minFlickHorizPx,
-                                            isRtl = isRtlAz,
-                                        )
-                                        horizArmedDir = 0
-                                        azScope.launch { horizPullAnim.animateTo(0f, waveSpring(0.84f, 520f)) }
-                                        if (targetIdx != curIdx) {
-                                            azSlideDir = if (targetIdx > curIdx) 1 else -1
-                                            HapticsEngine.alphabetTick(context, targetIdx)
-                                            liveOnSelectIdx(targetIdx)
-                                        }
-                                    }
-                                    break
-                                }
-                                if (rejectedVert || liveWaveScrubbing) break
-                                velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
-                                val totalDx = ptr.position.x - startPos.x
-                                val totalDy = ptr.position.y - startPos.y
-                                if (!lockedHoriz) {
-                                    if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
-                                        rejectedVert = true
-                                        break
-                                    }
-                                    if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.18f) {
-                                        lockedHoriz = true
-                                        lastX = ptr.position.x
-                                        rawDragX = 0f
-                                        horizArmedDir = 0
-                                    }
-                                }
-                                if (lockedHoriz) {
-                                    ptr.consume()
-                                    val dx = ptr.position.x - lastX
-                                    lastX = ptr.position.x
-                                    val curIdx = liveSafeIdx
-                                    val dirNext = if (isRtlAz) dx > 0f else dx < 0f
-                                    val atBoundary = (dirNext && curIdx >= buckets.lastIndex) || (!dirNext && curIdx <= 0)
-                                    rawDragX += if (atBoundary) dx * 0.25f else dx
-                                    val dirDrag = if (isRtlAz) -rawDragX else rawDragX
-                                    val newArmed = when {
-                                        dirDrag <= -commitHorizPx && curIdx < buckets.lastIndex -> 1
-                                        dirDrag >= commitHorizPx && curIdx > 0 -> -1
-                                        else -> 0
-                                    }
-                                    if (newArmed != horizArmedDir) {
-                                        if (newArmed != 0) HapticsEngine.swipeTensionTick(context)
-                                        horizArmedDir = newArmed
-                                    }
-                                    azScope.launch {
-                                        horizPullAnim.snapTo(
-                                            (rawDragX * 0.36f).coerceIn(-commitHorizPx * 0.9f, commitHorizPx * 0.9f),
-                                        )
-                                    }
-                                }
-                            }
-                            if (lockedHoriz && horizPullAnim.value != 0f) {
-                                horizArmedDir = 0
-                                azScope.launch { horizPullAnim.animateTo(0f, waveSpring(0.84f, 520f)) }
-                            }
-                        }
-                    }
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-            ) {
-                AnimatedContent(
-                    targetState = safeIdx,
-                    transitionSpec = {
-                        val forward = targetState >= initialState
-                        val sign = if (isRtlAz) -1 else 1
-                        val enterOffset = { fullW: Int ->
-                            ((fullW * 0.38f).toInt()) * (if (forward) 1 else -1) * sign
-                        }
-                        val exitOffset = { fullW: Int ->
-                            -((fullW * 0.38f).toInt()) * (if (forward) 1 else -1) * sign
-                        }
-                        (
-                            slideInHorizontally(
-                                animationSpec = waveSpring(dampingRatio = 0.86f, stiffness = 460f),
-                                initialOffsetX = enterOffset,
-                            ) + fadeIn(tween(165)) + scaleIn(waveSpring(), initialScale = 0.96f)
-                        ).togetherWith(
-                            slideOutHorizontally(
-                                animationSpec = waveSpring(dampingRatio = 0.90f, stiffness = 500f),
-                                targetOffsetX = exitOffset,
-                            ) + fadeOut(tween(120)) + scaleOut(waveSpring(), targetScale = 0.96f),
-                        ).using(
-                            SizeTransform(clip = true) { _, _ ->
-                                waveSpring(dampingRatio = 0.86f, stiffness = 460f)
-                            },
-                        )
-                    },
-                    label = "glassAzHorizontalPage",
-                ) { pageIdx ->
-                    val bucketForPage = buckets[pageIdx.coerceIn(0, buckets.lastIndex)]
-                    val prevB = buckets.getOrNull(pageIdx - 1)
-                    val nextB = buckets.getOrNull(pageIdx + 1)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer { translationX = horizPullAnim.value },
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        ) {
-                            if (prevB != null) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .height(28.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(primaryText.copy(alpha = 0.06f))
-                                        .clickable {
-                                            val target = (pageIdx - 1).coerceAtLeast(0)
-                                            HapticsEngine.alphabetTick(context, target)
-                                            onSelectIdx(target)
-                                        }
-                                        .padding(horizontal = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "‹ ${prevB.letter}",
-                                        color = MutedFrostText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(accent.copy(alpha = 0.22f)),
-                            ) {
-                                Text(
-                                    text = bucketForPage.letter,
-                                    color = accent,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Text(
-                                text = "${bucketForPage.apps.size}",
-                                color = MutedFrostText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(primaryText.copy(alpha = 0.08f))
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
-                            if (nextB != null) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .height(28.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(primaryText.copy(alpha = 0.06f))
-                                        .clickable {
-                                            val target = (pageIdx + 1).coerceAtMost(buckets.lastIndex)
-                                            HapticsEngine.alphabetTick(context, target)
-                                            onSelectIdx(target)
-                                        }
-                                        .padding(horizontal = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "${nextB.letter} ›",
-                                        color = MutedFrostText,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = stringResource(R.string.glass_az_swipe_hint),
-                                color = MutedFrostText,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(primaryText.copy(alpha = 0.08f))
-                                    .clickable {
-                                        HapticsEngine.stage1Snap(context)
-                                        onDismiss()
-                                    },
-                            ) {
-                                CloseGlyph(size = 10.dp, color = MutedFrostText)
-                            }
-                        }
-
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(4),
-                            contentPadding = PaddingValues(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 148.dp, max = 342.dp),
-                        ) {
-                            items(bucketForPage.apps, key = { it.first.key }) { (app, _) ->
-                                val isHovered = hoveredAppKey == app.key
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(if (isHovered) accent.copy(alpha = 0.24f) else Color.Transparent)
-                                        .then(
-                                            if (isHovered) Modifier.border(1.2.dp, accent, RoundedCornerShape(16.dp))
-                                            else Modifier,
-                                        )
-                                        .graphicsLayer {
-                                            val s = if (isHovered) 1.10f else 1f
-                                            scaleX = s
-                                            scaleY = s
-                                        }
-                                        .padding(vertical = 4.dp)
-                                        .onGloballyPositioned { coords ->
-                                            onAppBoundsMeasured(app.key, coords.boundsInRoot())
-                                        },
-                                ) {
-                                    GlassIcon(
-                                        app = app,
-                                        callbacks = callbacks.copyForLibrary(),
-                                        iconSize = 46.dp,
-                                        maxLabelWidth = 68.dp,
-                                        labelColor = primaryText,
-                                        onOpened = onDismiss,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Live Side Peek Capsule during horizontal drag across the open letter folder!
-                val pullVal = horizPullAnim.value
-                val dirPull = if (isRtlAz) -pullVal else pullVal
-                val prevNeighbor = buckets.getOrNull(safeIdx - 1)
-                val nextNeighbor = buckets.getOrNull(safeIdx + 1)
-                if (dirPull < -6f && nextNeighbor != null) {
-                    val prog = ((-dirPull) / (commitHorizPx * 0.36f)).coerceIn(0f, 1f)
-                    val armed = horizArmedDir == 1
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .graphicsLayer {
-                                alpha = prog
-                                val s = 0.88f + 0.12f * prog
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(RoundedCornerShape(50))
-                            .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
-                            .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 4.5.dp),
-                    ) {
-                        Text(
-                            text = "${nextNeighbor.letter} · ${nextNeighbor.apps.size} →",
-                            color = if (armed) Color.White else accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                } else if (dirPull > 6f && prevNeighbor != null) {
-                    val prog = (dirPull / (commitHorizPx * 0.36f)).coerceIn(0f, 1f)
-                    val armed = horizArmedDir == -1
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .graphicsLayer {
-                                alpha = prog
-                                val s = 0.88f + 0.12f * prog
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(RoundedCornerShape(50))
-                            .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
-                            .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 4.5.dp),
-                    ) {
-                        Text(
-                            text = "← ${prevNeighbor.letter} · ${prevNeighbor.apps.size}",
-                            color = if (armed) Color.White else accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+            val curDrumVal = drumPos.value
+            val centerRound = curDrumVal.roundToInt().coerceIn(0, buckets.lastIndex)
+            val visibleIndices = remember(centerRound, buckets.size) {
+                listOf(centerRound - 1, centerRound + 1, centerRound)
+                    .distinct()
+                    .filter { it in buckets.indices }
             }
 
-            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar (Animated crest clearance above glass capsule!)
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(waveTrackReserveHeightDp),
+                    .onGloballyPositioned { cardBoundsInRoot = it.boundsInRoot() },
             ) {
-                // Clipped Frosted Glass Track Background ONLY (does not clip the floating letters!)
+                visibleIndices.forEach { pageIdx ->
+                    key(buckets[pageIdx].letter) {
+                        val bucketForPage = buckets[pageIdx]
+                        val rel = pageIdx.toFloat() - curDrumVal
+                        if (abs(rel) <= 1.32f) {
+                            val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.46f)
+                            val signedRel = if (isRtlAz) -rel else rel
+                            val theta = (signedRel * 0.88f).coerceIn(-1.42f, 1.42f)
+                            val prevB = buckets.getOrNull(pageIdx - 1)
+                            val nextB = buckets.getOrNull(pageIdx + 1)
+
+                            Box(
+                                modifier = Modifier
+                                    .zIndex(10f - abs(rel) * 4f)
+                                    .graphicsLayer {
+                                        cameraDistance = 16f * this.density
+                                        translationX = sin(theta) * cylinderRadiusPx
+                                        rotationY = signedRel * 25f
+                                        val cylScale = 0.78f + 0.22f * cos(theta).coerceAtLeast(0f)
+                                        val sc = cylScale * (1f - 0.020f * glassWaveProgress)
+                                        scaleX = sc
+                                        scaleY = sc
+                                        alpha = (1f - abs(rel) * 0.62f).coerceIn(0f, 1f)
+                                    }
+                                    .fillMaxWidth()
+                                    .specularGlass(
+                                        shape = cardShape,
+                                        accentTint = accent,
+                                        fillAlpha = if (isDark) 0.94f else 0.96f,
+                                        cornerRadiusDp = 28.dp,
+                                        borderWidth = 0.dp,
+                                    )
+                                    .drawWithContent {
+                                        drawContent()
+                                        val sw = 1.45.dp.toPx()
+                                        val half = sw * 0.5f
+                                        val cr = (28.dp.toPx() - half).coerceAtLeast(2f)
+                                        if (size.width > sw * 2f && size.height > sw * 2f) {
+                                            drawRoundRect(
+                                                brush = glassCardRimBrush,
+                                                topLeft = Offset(half, half),
+                                                size = Size(size.width - sw, size.height - sw),
+                                                cornerRadius = CornerRadius(cr, cr),
+                                                style = Stroke(width = sw),
+                                            )
+                                        }
+                                    }
+                                    .then(
+                                        if (!isFrontCard) {
+                                            Modifier.clickable {
+                                                HapticsEngine.alphabetTick(context, pageIdx)
+                                                onSelectIdx(pageIdx)
+                                                azScope.launch {
+                                                    drumPos.animateTo(
+                                                        pageIdx.toFloat(),
+                                                        waveSpring(dampingRatio = 0.85f, stiffness = 440f),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    ) {
+                                        if (prevB != null && isFrontCard) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .height(28.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(primaryText.copy(alpha = 0.06f))
+                                                    .clickable {
+                                                        val target = (pageIdx - 1).coerceAtLeast(0)
+                                                        HapticsEngine.alphabetTick(context, target)
+                                                        onSelectIdx(target)
+                                                        azScope.launch {
+                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.85f, 440f))
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "‹ ${prevB.letter}",
+                                                    color = MutedFrostText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(accent.copy(alpha = 0.22f)),
+                                        ) {
+                                            Text(
+                                                text = bucketForPage.letter,
+                                                color = accent,
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${bucketForPage.apps.size}",
+                                            color = MutedFrostText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(primaryText.copy(alpha = 0.08f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                        if (nextB != null && isFrontCard) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .height(28.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(primaryText.copy(alpha = 0.06f))
+                                                    .clickable {
+                                                        val target = (pageIdx + 1).coerceAtMost(buckets.lastIndex)
+                                                        HapticsEngine.alphabetTick(context, target)
+                                                        onSelectIdx(target)
+                                                        azScope.launch {
+                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.85f, 440f))
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${nextB.letter} ›",
+                                                    color = MutedFrostText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = stringResource(R.string.glass_az_drum_hint),
+                                            color = MutedFrostText,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isFrontCard) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(primaryText.copy(alpha = 0.08f))
+                                                    .clickable {
+                                                        HapticsEngine.stage1Snap(context)
+                                                        onDismiss()
+                                                    },
+                                            ) {
+                                                CloseGlyph(size = 10.dp, color = MutedFrostText)
+                                            }
+                                        }
+                                    }
+
+                                    LazyVerticalGrid(
+                                        userScrollEnabled = isFrontCard,
+                                        columns = GridCells.Fixed(4),
+                                        contentPadding = PaddingValues(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 148.dp, max = 342.dp),
+                                    ) {
+                                        items(bucketForPage.apps, key = { it.first.key }) { (app, _) ->
+                                            val isHovered = isFrontCard && hoveredAppKey == app.key
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .background(if (isHovered) accent.copy(alpha = 0.24f) else Color.Transparent)
+                                                    .then(
+                                                        if (isHovered) Modifier.border(1.2.dp, accent, RoundedCornerShape(16.dp))
+                                                        else Modifier,
+                                                    )
+                                                    .graphicsLayer {
+                                                        val s = if (isHovered) 1.10f else 1f
+                                                        scaleX = s
+                                                        scaleY = s
+                                                    }
+                                                    .padding(vertical = 4.dp)
+                                                    .then(
+                                                        if (isFrontCard) {
+                                                            Modifier.onGloballyPositioned { coords ->
+                                                                onAppBoundsMeasured(app.key, coords.boundsInRoot())
+                                                            }
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                            ) {
+                                                GlassIcon(
+                                                    app = app,
+                                                    callbacks = callbacks.copyForLibrary(),
+                                                    iconSize = 46.dp,
+                                                    maxLabelWidth = 68.dp,
+                                                    labelColor = primaryText,
+                                                    gridManagedGestures = !isFrontCard,
+                                                    onOpened = onDismiss,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar (synced with 3D Drum!)
+            Box(
+                contentAlignment = Alignment.BottomCenter,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(waveTrackReserveHeightDp)
+                    .onGloballyPositioned { waveBarBoundsInRoot = it.boundsInRoot() },
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -676,7 +685,6 @@ fun GlassContinuousAlphabetOverlay(
                         ),
                 )
 
-                // Unclipped Foreground Letter Wave Row
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -694,12 +702,14 @@ fun GlassContinuousAlphabetOverlay(
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 down.consume()
                                 localScrubbing = true
+                                localDrumDragging = false
                                 fun updateFromX(x: Float) {
                                     localScrubX = x
                                     val ratio = (x / railWidthPx).coerceIn(0f, 0.9999f)
                                     val idx = (ratio * buckets.size).toInt().coerceIn(0, buckets.lastIndex)
-                                    if (idx != safeIdx) {
+                                    if (idx != liveSafeIdx) {
                                         onSelectIdx(idx)
+                                        azScope.launch { drumPos.snapTo(idx.toFloat()) }
                                         HapticsEngine.alphabetTick(context, idx)
                                     }
                                 }
@@ -777,7 +787,6 @@ fun GlassContinuousAlphabetOverlay(
                 }
             }
 
-            // Reserve Dock height spacer so the horizontal alphabet wave sits right in the thumb command bar zone!
             Spacer(Modifier.height(68.dp))
         }
     }
@@ -802,6 +811,9 @@ fun GlassGroupOverlay(
     callbacks: IconCallbacks,
     accent: Color,
     wiggling: Boolean = false,
+    isEnlarged: Boolean = false,
+    onToggleEnlarged: (() -> Unit)? = null,
+    allFolderPages: List<Pair<GlassFolderItem, List<AppEntry>>> = emptyList(),
     folderIndex: Int = 0,
     totalFolderCount: Int = 1,
     prevFolderTitle: String? = null,
@@ -821,6 +833,7 @@ fun GlassGroupOverlay(
     val primaryText = adaptivePrimaryTextColor()
     val isDark = LocalIsDarkTheme.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fldScope = rememberCoroutineScope()
     val backdropColor = if (isDark) Color(0xFF050912).copy(alpha = 0.58f) else Color(0xFF1E293B).copy(alpha = 0.28f)
     val cardShape = RoundedCornerShape(28.dp)
     val rimBrush = remember(isDark, accent) {
@@ -831,6 +844,57 @@ fun GlassGroupOverlay(
                 accent.copy(alpha = 0.24f),
             ),
         )
+    }
+
+    val effectivePages = remember(allFolderPages, title, apps, isEnlarged) {
+        if (allFolderPages.isNotEmpty()) {
+            allFolderPages
+        } else {
+            listOf(
+                GlassFolderItem(
+                    id = "single",
+                    title = title,
+                    appKeys = apps.map { it.key },
+                    enlarged = isEnlarged,
+                ) to apps,
+            )
+        }
+    }
+    val safeFolderCount = maxOf(totalFolderCount, effectivePages.size, 1)
+    val safeFolderIdx = folderIndex.coerceIn(0, safeFolderCount - 1)
+    val drumStepPx = with(density) { 174.dp.toPx() }
+    val cylinderRadiusPx = with(density) { 222.dp.toPx() }
+
+    val drumPos = remember(safeFolderCount) { Animatable(safeFolderIdx.toFloat()) }
+    var drumDragging by remember { mutableStateOf(false) }
+    var drumStartIdx by remember { mutableIntStateOf(safeFolderIdx) }
+    var cardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var overlayRootOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    val liveFldIdx by rememberUpdatedState(safeFolderIdx)
+    val liveFldTotal by rememberUpdatedState(safeFolderCount)
+    val liveFldWiggling by rememberUpdatedState(wiggling)
+    val liveSwitchFld by rememberUpdatedState(onSwitchFolderByIndex)
+
+    LaunchedEffect(safeFolderIdx, wiggling) {
+        if (wiggling) {
+            drumDragging = false
+            drumPos.snapTo(safeFolderIdx.toFloat())
+        } else if (!drumDragging && abs(drumPos.value - safeFolderIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
+            drumPos.animateTo(
+                safeFolderIdx.toFloat(),
+                waveSpring(dampingRatio = 0.85f, stiffness = 440f),
+            )
+        }
+    }
+
+    fun syncFolderFromDrum(posVal: Float) {
+        val cb = liveSwitchFld ?: return
+        val rounded = posVal.roundToInt().coerceIn(0, liveFldTotal - 1)
+        if (rounded != liveFldIdx) {
+            HapticsEngine.alphabetTick(context, rounded)
+            cb(rounded)
+        }
     }
 
     val statusTopDp = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -844,753 +908,800 @@ fun GlassGroupOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(backdropColor)
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
+            .onGloballyPositioned { overlayRootOrigin = it.boundsInRoot().topLeft }
+            // Full-Screen Horizontal 120Hz 3D Folder Drum Gesture (backdrop OR card before 280ms icon hold!)
+            .pointerInput(safeFolderCount, isRtl) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val downRoot = overlayRootOrigin + down.position
+                    val startedOnBackdrop = !cardBoundsInRoot.inflate(4.dp.toPx()).contains(downRoot)
+                    val downMs = SystemClock.uptimeMillis()
+                    val startPos = down.position
+                    var lastX = startPos.x
+                    var spinning = false
+                    var rejected = false
+                    var maxDist = 0f
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    while (true) {
+                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ptr.pressed) {
+                            if (spinning) {
+                                ptr.consume()
+                                drumDragging = false
+                                val velX = velocityTracker.calculateVelocity().x
+                                val dirVelX = if (isRtl) -velX else velX
+                                val targetIdx = resolveDrumFlingTargetIndex(
+                                    startIndex = drumStartIdx,
+                                    currentDrumPos = drumPos.value,
+                                    axisVelocityPx = dirVelX,
+                                    stepPx = drumStepPx,
+                                    count = liveFldTotal,
+                                )
+                                if (targetIdx != liveFldIdx) {
+                                    HapticsEngine.alphabetTick(context, targetIdx)
+                                    liveSwitchFld?.invoke(targetIdx)
+                                }
+                                fldScope.launch {
+                                    drumPos.animateTo(
+                                        targetIdx.toFloat(),
+                                        waveSpring(dampingRatio = 0.85f, stiffness = 430f),
+                                    ) {
+                                        syncFolderFromDrum(value)
+                                    }
+                                }
+                            } else if (startedOnBackdrop && maxDist < slop && !ptr.isConsumed) {
+                                ptr.consume()
+                                onDismiss()
+                            }
+                            break
+                        }
+                        if (rejected) break
+                        velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
+                        val dist = (ptr.position - startPos).getDistance()
+                        if (dist > maxDist) maxDist = dist
+                        val totalDx = ptr.position.x - startPos.x
+                        val totalDy = ptr.position.y - startPos.y
+
+                        if (!spinning) {
+                            val canSpinDrum = !liveFldWiggling && liveFldTotal > 1 && liveSwitchFld != null
+                            if (!canSpinDrum) {
+                                if (!startedOnBackdrop) {
+                                    rejected = true
+                                    break
+                                }
+                            } else {
+                                if (!startedOnBackdrop && SystemClock.uptimeMillis() - downMs > 280L) {
+                                    rejected = true
+                                    break
+                                }
+                                if (!startedOnBackdrop && abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
+                                    rejected = true
+                                    break
+                                }
+                                val horizThreshold = if (startedOnBackdrop) slop * 0.62f else slop * 0.92f
+                                val ratioReq = if (startedOnBackdrop) 0.78f else 1.18f
+                                if (abs(totalDx) > horizThreshold && abs(totalDx) >= abs(totalDy) * ratioReq) {
+                                    spinning = true
+                                    drumDragging = true
+                                    drumStartIdx = liveFldIdx
+                                    lastX = ptr.position.x
+                                    ptr.consume()
+                                }
+                            }
+                        } else {
+                            ptr.consume()
+                            val dx = ptr.position.x - lastX
+                            lastX = ptr.position.x
+                            val dirDx = if (isRtl) -dx else dx
+                            val nextPos = applyDrumRubberBandDelta(
+                                currentPos = drumPos.value,
+                                rawDeltaSteps = -dirDx / drumStepPx,
+                                count = liveFldTotal,
+                            )
+                            syncFolderFromDrum(nextPos)
+                            fldScope.launch { drumPos.snapTo(nextPos) }
+                        }
+                    }
+                    if (spinning && drumDragging) {
+                        drumDragging = false
+                    }
+                }
+            }
             .padding(start = 16.dp, end = 16.dp, top = safeTopPad, bottom = safeBotPad),
     ) {
         val gridMaxH = (maxHeight - 92.dp).coerceIn(120.dp, 440.dp)
-        val fldScope = rememberCoroutineScope()
-        val fldHorizPull = remember { Animatable(0f) }
-        val fldCommitPx = with(density) { 54.dp.toPx() }
-        val fldMinFlickPx = with(density) { 22.dp.toPx() }
-        val fldFlickVelPx = with(density) { 600.dp.toPx() }
-        val liveFldIdx by rememberUpdatedState(folderIndex)
-        val liveFldTotal by rememberUpdatedState(totalFolderCount)
-        val liveFldWiggling by rememberUpdatedState(wiggling)
-        val liveSwitchFld by rememberUpdatedState(onSwitchFolderByIndex)
-        var fldArmedDir by remember { mutableIntStateOf(0) }
+        val curDrumVal = if (wiggling) safeFolderIdx.toFloat() else drumPos.value
+        val centerRound = curDrumVal.roundToInt().coerceIn(0, effectivePages.lastIndex.coerceAtLeast(0))
+        val visibleIndices = remember(centerRound, effectivePages.size, wiggling) {
+            if (wiggling || effectivePages.size <= 1) {
+                listOf(safeFolderIdx.coerceIn(0, effectivePages.lastIndex.coerceAtLeast(0)))
+            } else {
+                listOf(centerRound - 1, centerRound + 1, centerRound)
+                    .distinct()
+                    .filter { it in effectivePages.indices }
+            }
+        }
 
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxWidth()
-                .graphicsLayer { translationX = fldHorizPull.value }
-                .specularGlass(
-                    shape = cardShape,
-                    accentTint = accent,
-                    fillAlpha = if (isDark) 0.94f else 0.97f,
-                    cornerRadiusDp = 28.dp,
-                )
-                .border(width = 1.15.dp, brush = rimBrush, shape = cardShape)
-                .pointerInput(totalFolderCount, isRtl) {
-                    if (totalFolderCount <= 1 || onSwitchFolderByIndex == null) return@pointerInput
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (liveFldWiggling) return@awaitEachGesture
-                        val downMs = SystemClock.uptimeMillis()
-                        val startPos = down.position
-                        var lastX = startPos.x
-                        var lockedHoriz = false
-                        var rejected = false
-                        var rawDragX = 0f
-                        val velocityTracker = VelocityTracker()
-                        velocityTracker.addPosition(down.uptimeMillis, down.position)
-
-                        while (true) {
-                            val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!ptr.pressed) {
-                                if (lockedHoriz) {
-                                    ptr.consume()
-                                    val velX = velocityTracker.calculateVelocity().x
-                                    val curIdx = liveFldIdx
-                                    val targetIdx = resolveAdjacentHorizontalBucket(
-                                        currentIndex = curIdx,
-                                        bucketCount = liveFldTotal,
-                                        dragXPx = rawDragX,
-                                        velocityXPx = velX,
-                                        commitDistancePx = fldCommitPx,
-                                        flickVelocityPx = fldFlickVelPx,
-                                        minFlickPullPx = fldMinFlickPx,
-                                        isRtl = isRtl,
-                                    )
-                                    fldArmedDir = 0
-                                    fldScope.launch { fldHorizPull.animateTo(0f, waveSpring(0.84f, 520f)) }
-                                    if (targetIdx != curIdx) {
-                                        HapticsEngine.alphabetTick(context, targetIdx)
-                                        liveSwitchFld?.invoke(targetIdx)
-                                    }
-                                }
-                                break
-                            }
-                            if (rejected || liveFldWiggling) break
-                            velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
-                            val totalDx = ptr.position.x - startPos.x
-                            val totalDy = ptr.position.y - startPos.y
-                            if (!lockedHoriz) {
-                                // Only lock horizontal folder swipe if finger moved horizontally BEFORE the 315ms icon hold!
-                                if (SystemClock.uptimeMillis() - downMs > 280L) {
-                                    rejected = true
-                                    break
-                                }
-                                if (abs(totalDy) > slop && abs(totalDy) >= abs(totalDx)) {
-                                    rejected = true
-                                    break
-                                }
-                                if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.25f) {
-                                    lockedHoriz = true
-                                    lastX = ptr.position.x
-                                    rawDragX = 0f
-                                    fldArmedDir = 0
-                                }
-                            }
-                            if (lockedHoriz) {
-                                ptr.consume()
-                                val dx = ptr.position.x - lastX
-                                lastX = ptr.position.x
-                                val curIdx = liveFldIdx
-                                val tot = liveFldTotal
-                                val dirNext = if (isRtl) dx > 0f else dx < 0f
-                                val atEdge = (dirNext && curIdx >= tot - 1) || (!dirNext && curIdx <= 0)
-                                rawDragX += if (atEdge) dx * 0.22f else dx
-                                val dirDrag = if (isRtl) -rawDragX else rawDragX
-                                val nextArm = when {
-                                    dirDrag <= -fldCommitPx && curIdx < tot - 1 -> 1
-                                    dirDrag >= fldCommitPx && curIdx > 0 -> -1
-                                    else -> 0
-                                }
-                                if (nextArm != fldArmedDir) {
-                                    if (nextArm != 0) HapticsEngine.swipeTensionTick(context)
-                                    fldArmedDir = nextArm
-                                }
-                                fldScope.launch {
-                                    fldHorizPull.snapTo(
-                                        (rawDragX * 0.34f).coerceIn(-fldCommitPx * 0.85f, fldCommitPx * 0.85f),
-                                    )
-                                }
-                            }
-                        }
-                        if (lockedHoriz && fldHorizPull.value != 0f) {
-                            fldArmedDir = 0
-                            fldScope.launch { fldHorizPull.animateTo(0f, waveSpring(0.84f, 520f)) }
-                        }
-                    }
-                }
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(horizontal = 16.dp, vertical = 18.dp),
+                .onGloballyPositioned { cardBoundsInRoot = it.boundsInRoot() },
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            ) {
-                if (prevFolderTitle != null && onSwitchFolderByIndex != null && !wiggling) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(primaryText.copy(alpha = 0.06f))
-                            .clickable {
-                                val t = (folderIndex - 1).coerceAtLeast(0)
-                                HapticsEngine.alphabetTick(context, t)
-                                onSwitchFolderByIndex(t)
-                            },
-                    ) {
-                        Text("‹", color = if (fldArmedDir == -1) accent else MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                AnimatedContent(
-                    targetState = title,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
-                    label = "glassFolderTitleAnim",
-                    modifier = Modifier.weight(1f),
-                ) { currentTitle ->
-                    Text(
-                        text = currentTitle,
-                        color = primaryText,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (nextFolderTitle != null && onSwitchFolderByIndex != null && !wiggling) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(primaryText.copy(alpha = 0.06f))
-                            .clickable {
-                                val t = (folderIndex + 1).coerceAtMost(totalFolderCount - 1)
-                                HapticsEngine.alphabetTick(context, t)
-                                onSwitchFolderByIndex(t)
-                            },
-                    ) {
-                        Text("›", color = if (fldArmedDir == 1) accent else MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Text(
-                    text = "${apps.size}",
-                    color = MutedFrostText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(primaryText.copy(alpha = 0.08f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-                if (onEditFolder != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(primaryText.copy(alpha = 0.08f))
-                            .border(0.75.dp, primaryText.copy(alpha = 0.16f), RoundedCornerShape(50))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                onEditFolder()
-                            }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.edit),
-                            color = primaryText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                if (wiggling) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(accent.copy(alpha = 0.22f))
-                            .border(0.95.dp, accent.copy(alpha = 0.58f), RoundedCornerShape(50))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                onExitWiggle()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.done),
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                if (onRemoveFolder != null) {
-                    val delColor = if (isDark) Color(0xFFFF8A80) else Color(0xFFDC2626)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(delColor.copy(alpha = 0.12f))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                onRemoveFolder()
-                            },
-                    ) {
-                        MinusGlyph(size = 14.dp, color = delColor)
-                    }
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(primaryText.copy(alpha = 0.08f))
-                        .clickable {
-                            HapticsEngine.stage1Snap(context)
-                            onDismiss()
-                        },
-                ) {
-                    CloseGlyph(size = 10.dp, color = MutedFrostText)
-                }
-            }
+            visibleIndices.forEach { pageIdx ->
+                val (pageFolder, pageAppsRaw) = effectivePages[pageIdx]
+                val isActiveLogicalPage = (pageIdx == safeFolderIdx)
+                val pageTitle = if (isActiveLogicalPage) title else pageFolder.title
+                val pageApps = if (isActiveLogicalPage) apps else pageAppsRaw
+                val pageEnlarged = if (isActiveLogicalPage) isEnlarged else pageFolder.enlarged
+                val rel = pageIdx.toFloat() - curDrumVal
 
-            // 120Hz Interactive Reorderable 4-Column Folder Grid with directional horizontal folder transition!
-            Box(modifier = Modifier.fillMaxWidth()) {
-            AnimatedContent(
-                targetState = folderIndex,
-                transitionSpec = {
-                    val forward = targetState >= initialState
-                    val sign = if (isRtl) -1 else 1
-                    val enterOff = { fullW: Int -> ((fullW * 0.36f).toInt()) * (if (forward) 1 else -1) * sign }
-                    val exitOff = { fullW: Int -> -((fullW * 0.36f).toInt()) * (if (forward) 1 else -1) * sign }
-                    (
-                        slideInHorizontally(waveSpring(0.86f, 460f), initialOffsetX = enterOff) +
-                            fadeIn(tween(160)) + scaleIn(waveSpring(), initialScale = 0.96f)
-                    ).togetherWith(
-                        slideOutHorizontally(waveSpring(0.90f, 500f), targetOffsetX = exitOff) +
-                            fadeOut(tween(115)) + scaleOut(waveSpring(), targetScale = 0.96f),
-                    ).using(
-                        SizeTransform(clip = true) { _, _ -> waveSpring(0.86f, 460f) },
-                    )
-                },
-                label = "glassFolderBodyHorizAnim",
-            ) { _ ->
-            val cols = 4
-            val cellHeight = 84.dp
-            val topPadDp = 6.dp
-            val totalRows = ((apps.size + cols - 1) / cols).coerceAtLeast(1)
-            val contentHeightDp = (cellHeight * totalRows + topPadDp * 2).coerceAtLeast(92.dp)
-            val folderScroll = rememberScrollState()
+                key(pageFolder.id + "_$pageIdx") {
+                    if (abs(rel) <= 1.32f) {
+                        val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.46f)
+                        val signedRel = if (isRtl) -rel else rel
+                        val theta = (signedRel * 0.88f).coerceIn(-1.42f, 1.42f)
 
-            var viewportBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-            var draggedAppKey by remember { mutableStateOf<String?>(null) }
-            var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
-            var dragGrabOffsetPx by remember { mutableStateOf(Offset.Zero) }
-            var lastReorderMs by remember { mutableLongStateOf(0L) }
-
-            val measuredIconBounds = remember { mutableStateMapOf<String, Rect>() }
-            val measuredBadgeBounds = remember { mutableStateMapOf<String, Rect>() }
-            val currentVisualPosByKey = remember { HashMap<String, Offset>() }
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 92.dp, max = gridMaxH)
-                    .onGloballyPositioned { viewportBoundsInRoot = it.boundsInRoot() },
-            ) {
-                val cellWidth = maxWidth / cols
-                val cellWidthPx = with(density) { cellWidth.toPx() }.coerceAtLeast(1f)
-                val cellHeightPx = with(density) { cellHeight.toPx() }.coerceAtLeast(1f)
-                val topPadPx = with(density) { topPadDp.toPx() }
-                val iconSizeDp = 46.dp
-                val maxLabelWidthDp = (cellWidth - 6.dp).coerceAtLeast(52.dp)
-
-                val liveApps by rememberUpdatedState(apps)
-                val liveWiggling by rememberUpdatedState(wiggling)
-                val liveViewportBounds by rememberUpdatedState(viewportBoundsInRoot)
-                val liveReorderCb by rememberUpdatedState(onReorderApps)
-                val liveEnterWiggle by rememberUpdatedState(onEnterWiggle)
-                val liveRemoveAppCb by rememberUpdatedState(onRemoveAppFromFolder)
-                val liveLongPressCb by rememberUpdatedState(onLongPressAppInFolder)
-
-                fun slotOffsetForIndex(index: Int): Offset {
-                    val col = index % cols
-                    val row = index / cols
-                    val visualCol = if (isRtl) (cols - 1 - col).coerceAtLeast(0) else col
-                    return Offset(
-                        x = visualCol * cellWidthPx,
-                        y = topPadPx + row * cellHeightPx,
-                    )
-                }
-
-                fun evaluateFolderReorder(fingerRoot: Offset, bypassCooldown: Boolean) {
-                    val activeKey = draggedAppKey ?: return
-                    val currentList = liveApps
-                    if (currentList.size <= 1) return
-                    val nowMs = SystemClock.uptimeMillis()
-                    if (!bypassCooldown && nowMs - lastReorderMs < 85L) return
-                    val vp = liveViewportBounds
-                    if (vp.width <= 1f || vp.height <= 1f) return
-
-                    val topLeftRoot = fingerRoot - dragGrabOffsetPx
-                    val centerXRoot = topLeftRoot.x + cellWidthPx * 0.5f
-                    val centerYRoot = topLeftRoot.y + cellHeightPx * 0.5f
-
-                    val localVisualX = centerXRoot - vp.left
-                    val logicalX = if (isRtl) (vp.width - localVisualX) else localVisualX
-                    val logicalY = (centerYRoot - vp.top) + folderScroll.value - topPadPx
-
-                    val specs = currentList.map { GlassGridSpec(stableId = it.key, colSpan = 1, rowSpan = 1) }
-                    if (specs.none { it.stableId == activeKey }) return
-
-                    val bestInsert = GlassDesktopGridPacker.findBestInsertionIndex(
-                        specs = specs,
-                        draggedId = activeKey,
-                        dragCenterXPx = logicalX,
-                        dragCenterYPx = logicalY,
-                        cellWidthPx = cellWidthPx,
-                        cellHeightPx = cellHeightPx,
-                        columns = cols,
-                    )
-                    val nextKeys = GlassDesktopGridPacker.reorderIds(specs, activeKey, bestInsert)
-                    if (nextKeys != currentList.map { it.key }) {
-                        lastReorderMs = nowMs
-                        HapticsEngine.swipeTensionTick(context)
-                        liveReorderCb(nextKeys)
-                    }
-                }
-
-                // Smooth edge auto-scroll when dragging near top or bottom of a tall multi-row folder!
-                val edgeZonePx = with(density) { 36.dp.toPx() }
-                val stepScrollPx = with(density) { 7.dp.toPx() }
-                LaunchedEffect(draggedAppKey != null) {
-                    if (draggedAppKey == null) return@LaunchedEffect
-                    while (isActive && draggedAppKey != null) {
-                        val vp = liveViewportBounds
-                        if (vp.height > edgeZonePx * 2f && folderScroll.maxValue > 0) {
-                            val relY = dragFingerRoot.y - vp.top
-                            val delta = when {
-                                relY < edgeZonePx && folderScroll.value > 0 -> -stepScrollPx
-                                relY > (vp.height - edgeZonePx) && folderScroll.value < folderScroll.maxValue -> stepScrollPx
-                                else -> 0f
-                            }
-                            if (delta != 0f) {
-                                folderScroll.dispatchRawDelta(delta)
-                                evaluateFolderReorder(dragFingerRoot, bypassCooldown = false)
-                            }
-                        }
-                        delay(16L)
-                    }
-                }
-
-                val indexByKey = remember(apps) {
-                    apps.mapIndexed { idx, a -> a.key to idx }.toMap()
-                }
-                val appByKey = remember(apps) {
-                    apps.associateBy { it.key }
-                }
-                val renderKeys = remember(apps, draggedAppKey) {
-                    val base = apps.map { it.key }
-                    val owner = draggedAppKey
-                    if (owner != null && owner !in base) base + owner else base
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(folderScroll, enabled = draggedAppKey == null)
-                        .height(contentHeightDp),
-                ) {
-                    renderKeys.forEach { appKey ->
-                        key(appKey) {
-                            val liveIdx = indexByKey[appKey]
-                            var stickyIdx by remember { mutableStateOf(liveIdx ?: 0) }
-                            if (liveIdx != null) stickyIdx = liveIdx
-                            val liveApp = appByKey[appKey]
-                            var stickyApp by remember { mutableStateOf(liveApp) }
-                            if (liveApp != null) stickyApp = liveApp
-                            val app = stickyApp
-
-                            if (app != null) {
-                                val isGhostOnly = (liveIdx == null)
-                                val isDragged = (draggedAppKey == appKey)
-                                val targetOffset = slotOffsetForIndex(liveIdx ?: stickyIdx)
-                                val visualAnim = remember { Animatable(targetOffset, Offset.VectorConverter) }
-                                var layoutAnchor by remember { mutableStateOf(targetOffset.round()) }
-                                var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-
-                                LaunchedEffect(targetOffset, isDragged) {
-                                    visualAnim.animateTo(
-                                        targetValue = targetOffset,
-                                        animationSpec = waveSpring(dampingRatio = 0.77f, stiffness = 480f),
-                                    )
-                                    currentVisualPosByKey[appKey] = targetOffset
-                                    if (!isDragged) {
-                                        layoutAnchor = targetOffset.round()
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .zIndex(10f - abs(rel) * 4f)
+                                .graphicsLayer {
+                                    cameraDistance = 16f * this.density
+                                    translationX = sin(theta) * cylinderRadiusPx
+                                    rotationY = signedRel * 24f
+                                    val cylScale = 0.78f + 0.22f * cos(theta).coerceAtLeast(0f)
+                                    scaleX = cylScale
+                                    scaleY = cylScale
+                                    alpha = (1f - abs(rel) * 0.62f).coerceIn(0f, 1f)
+                                }
+                                .fillMaxWidth()
+                                .specularGlass(
+                                    shape = cardShape,
+                                    accentTint = accent,
+                                    fillAlpha = if (isDark) 0.94f else 0.97f,
+                                    cornerRadiusDp = 28.dp,
+                                )
+                                .border(width = 1.15.dp, brush = rimBrush, shape = cardShape)
+                                .then(
+                                    if (!isFrontCard && onSwitchFolderByIndex != null) {
+                                        Modifier.clickable {
+                                            HapticsEngine.alphabetTick(context, pageIdx)
+                                            onSwitchFolderByIndex(pageIdx)
+                                            fldScope.launch {
+                                                drumPos.animateTo(pageIdx.toFloat(), waveSpring(0.85f, 440f))
+                                            }
+                                        }
+                                    } else {
+                                        Modifier.pointerInput(Unit) { detectTapGestures { } }
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                            ) {
+                                val hasPrev = pageIdx > 0 && onSwitchFolderByIndex != null && !wiggling && isFrontCard
+                                if (hasPrev) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(primaryText.copy(alpha = 0.06f))
+                                            .clickable {
+                                                val t = (pageIdx - 1).coerceAtLeast(0)
+                                                HapticsEngine.alphabetTick(context, t)
+                                                onSwitchFolderByIndex?.invoke(t)
+                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.85f, 440f)) }
+                                            },
+                                    ) {
+                                        Text("‹", color = MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
-
-                                fun startDrag(localPos: Offset) {
-                                    val coords = tileCoords?.takeIf { it.isAttached }
-                                    val visualLocal = currentVisualPosByKey[appKey] ?: targetOffset
-                                    val tileRootTopLeft = Offset(
-                                        x = liveViewportBounds.left + visualLocal.x,
-                                        y = liveViewportBounds.top + visualLocal.y - folderScroll.value,
-                                    )
-                                    val fingerRoot = coords?.localToRoot(localPos) ?: (tileRootTopLeft + localPos)
-                                    dragGrabOffsetPx = fingerRoot - tileRootTopLeft
-                                    dragFingerRoot = fingerRoot
-                                    draggedAppKey = appKey
-                                }
-
-                                fun moveDrag(localPos: Offset) {
-                                    if (draggedAppKey != appKey) return
-                                    val coords = tileCoords?.takeIf { it.isAttached } ?: return
-                                    val fingerRoot = coords.localToRoot(localPos)
-                                    dragFingerRoot = fingerRoot
-                                    evaluateFolderReorder(fingerRoot, bypassCooldown = false)
-                                }
-
-                                fun endDrag(cancelled: Boolean) {
-                                    if (draggedAppKey != appKey) return
-                                    if (!cancelled) {
-                                        evaluateFolderReorder(dragFingerRoot, bypassCooldown = true)
+                                Text(
+                                    text = pageTitle,
+                                    color = primaryText,
+                                    fontSize = 18.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val hasNext = pageIdx < safeFolderCount - 1 && onSwitchFolderByIndex != null && !wiggling && isFrontCard
+                                if (hasNext) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(primaryText.copy(alpha = 0.06f))
+                                            .clickable {
+                                                val t = (pageIdx + 1).coerceAtMost(safeFolderCount - 1)
+                                                HapticsEngine.alphabetTick(context, t)
+                                                onSwitchFolderByIndex?.invoke(t)
+                                                fldScope.launch { drumPos.animateTo(t.toFloat(), waveSpring(0.85f, 440f)) }
+                                            },
+                                    ) {
+                                        Text("›", color = MutedFrostText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     }
-                                    draggedAppKey = null
                                 }
-
-                                val itemZ = when {
-                                    isDragged -> 2f
-                                    visualAnim.isRunning -> 1f
-                                    else -> 0f
-                                }
-
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                Text(
+                                    text = "${pageApps.size}",
+                                    color = MutedFrostText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
-                                        .align(AbsoluteAlignment.TopLeft)
-                                        .absoluteOffset { layoutAnchor }
-                                        .size(cellWidth, cellHeight)
-                                        .zIndex(itemZ)
-                                        .onGloballyPositioned { tileCoords = it }
-                                        .pointerInput(appKey) {
-                                            val slop = viewConfiguration.touchSlop
-                                            val holdMs = 420L
-                                            val badgeCornerZonePx = 34.dp.toPx()
-                                            awaitEachGesture {
-                                                val down = awaitFirstDown(requireUnconsumed = true)
-                                                val startPos = down.position
+                                        .clip(RoundedCornerShape(50))
+                                        .background(primaryText.copy(alpha = 0.08f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                                if (isFrontCard && isActiveLogicalPage && onToggleEnlarged != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (pageEnlarged) accent.copy(alpha = 0.20f) else primaryText.copy(alpha = 0.08f))
+                                            .border(
+                                                0.75.dp,
+                                                if (pageEnlarged) accent.copy(alpha = 0.55f) else primaryText.copy(alpha = 0.16f),
+                                                RoundedCornerShape(50),
+                                            )
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                onToggleEnlarged()
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (pageEnlarged) R.string.folder_size_2x2_badge else R.string.folder_size_1x1_badge,
+                                            ),
+                                            color = if (pageEnlarged) accent else primaryText,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (isFrontCard && isActiveLogicalPage && onEditFolder != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(primaryText.copy(alpha = 0.08f))
+                                            .border(0.75.dp, primaryText.copy(alpha = 0.16f), RoundedCornerShape(50))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                onEditFolder()
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.edit),
+                                            color = primaryText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (isFrontCard && isActiveLogicalPage && wiggling) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(accent.copy(alpha = 0.22f))
+                                            .border(0.95.dp, accent.copy(alpha = 0.58f), RoundedCornerShape(50))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                onExitWiggle()
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.done),
+                                            color = accent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                if (isFrontCard && isActiveLogicalPage && onRemoveFolder != null) {
+                                    val delColor = if (isDark) Color(0xFFFF8A80) else Color(0xFFDC2626)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(delColor.copy(alpha = 0.12f))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                onRemoveFolder()
+                                            },
+                                    ) {
+                                        MinusGlyph(size = 14.dp, color = delColor)
+                                    }
+                                }
+                                if (isFrontCard) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(primaryText.copy(alpha = 0.08f))
+                                            .clickable {
+                                                HapticsEngine.stage1Snap(context)
+                                                onDismiss()
+                                            },
+                                    ) {
+                                        CloseGlyph(size = 10.dp, color = MutedFrostText)
+                                    }
+                                }
+                            }
 
-                                                if (liveWiggling) {
-                                                    down.consume()
-                                                    var draggingNow = false
-                                                    while (true) {
-                                                        val ev = awaitPointerEvent()
-                                                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                        if (!ptr.pressed) {
-                                                            ptr.consume()
-                                                            if (draggingNow) {
-                                                                endDrag(cancelled = false)
-                                                            } else {
-                                                                val upRoot = tileCoords?.takeIf { it.isAttached }?.localToRoot(ptr.position)
-                                                                val badgeRect = measuredBadgeBounds[appKey]?.inflate(6.dp.toPx())
-                                                                val hitBadge = (upRoot != null && badgeRect != null && badgeRect.contains(upRoot)) ||
-                                                                    (ptr.position.x <= badgeCornerZonePx && ptr.position.y <= badgeCornerZonePx)
-                                                                if (hitBadge && liveRemoveAppCb != null) {
-                                                                    HapticsEngine.stage1Snap(context)
-                                                                    liveRemoveAppCb?.invoke(app)
-                                                                }
-                                                            }
-                                                            break
-                                                        }
-                                                        if (!draggingNow && (ptr.position - startPos).getDistance() > slop * 0.50f) {
-                                                            draggingNow = true
-                                                            HapticsEngine.stage1Snap(context)
-                                                            startDrag(ptr.position)
-                                                            ptr.consume()
-                                                        } else if (draggingNow) {
-                                                            ptr.consume()
-                                                            moveDrag(ptr.position)
-                                                        } else {
-                                                            ptr.consume()
-                                                        }
-                                                    }
-                                                } else {
-                                                    down.consume()
-                                                    var movedBeforeHold = false
-                                                    var upBeforeHold = false
-                                                    val timedOut = withTimeoutOrNull(315L) {
-                                                        while (true) {
-                                                            val ev = awaitPointerEvent()
-                                                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                            if (ptr.isConsumed) {
-                                                                movedBeforeHold = true
-                                                                break
-                                                            }
-                                                            if (!ptr.pressed) {
-                                                                ptr.consume()
-                                                                upBeforeHold = true
-                                                                break
-                                                            }
-                                                            if ((ptr.position - startPos).getDistance() > slop) {
-                                                                movedBeforeHold = true
-                                                                break
-                                                            }
-                                                        }
-                                                    } == null
-
-                                                    if (upBeforeHold && !movedBeforeHold && !isGhostOnly) {
-                                                        HapticsEngine.stage1Snap(context)
-                                                        openApp(context, app)
-                                                        onDismiss()
-                                                    } else if (timedOut && !movedBeforeHold && !isGhostOnly) {
-                                                        var startedDrag = false
-                                                        var releasedDuringWindow = false
-                                                        var cancelledByScroll = false
-                                                        var dragStartPos = startPos
-                                                        val stillStationary = withTimeoutOrNull(135L) {
-                                                            while (true) {
-                                                                val ev = awaitPointerEvent()
-                                                                val ptr = ev.changes.firstOrNull { it.id == down.id } ?: run {
-                                                                    releasedDuringWindow = true
-                                                                    break
-                                                                }
-                                                                if (ptr.isConsumed) {
-                                                                    cancelledByScroll = true
-                                                                    break
-                                                                }
-                                                                if (!ptr.pressed) {
-                                                                    ptr.consume()
-                                                                    releasedDuringWindow = true
-                                                                    break
-                                                                }
-                                                                if ((ptr.position - startPos).getDistance() > slop * 0.48f) {
-                                                                    startedDrag = true
-                                                                    dragStartPos = ptr.position
-                                                                    ptr.consume()
-                                                                    break
-                                                                }
-                                                                ptr.consume()
-                                                            }
-                                                        } == null
-
-                                                        if (!cancelledByScroll) {
-                                                            if (startedDrag) {
-                                                                HapticsEngine.stage1Snap(context)
-                                                                liveEnterWiggle()
-                                                                startDrag(dragStartPos)
-                                                                while (true) {
-                                                                    val ev = awaitPointerEvent()
-                                                                    val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                                                    if (!ptr.pressed) {
-                                                                        ptr.consume()
-                                                                        endDrag(cancelled = false)
-                                                                        break
-                                                                    }
-                                                                    ptr.consume()
-                                                                    moveDrag(ptr.position)
-                                                                }
-                                                            } else if (releasedDuringWindow || stillStationary) {
-                                                                HapticsEngine.stage1Snap(context)
-                                                                val b = measuredIconBounds[appKey] ?: Rect.Zero
-                                                                if (liveLongPressCb != null) {
-                                                                    liveLongPressCb?.invoke(app, b)
-                                                                } else {
-                                                                    callbacks.onLongPress(app, b)
-                                                                }
-                                                            }
-                                                        }
+                            if (!isFrontCard || !isActiveLogicalPage) {
+                                // Lightweight 3D Neighbor Drum Facet Grid displaying real app icons!
+                                val cols = 4
+                                val cellHeight = 84.dp
+                                val totalRows = ((pageApps.size + cols - 1) / cols).coerceAtLeast(1)
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 92.dp, max = gridMaxH),
+                                ) {
+                                    val cellWidth = maxWidth / cols
+                                    val maxLabelWidthDp = (cellWidth - 6.dp).coerceAtLeast(52.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                    ) {
+                                        pageApps.take(cols * minOf(totalRows, 4)).chunked(cols).forEach { rowApps ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(cellHeight),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                rowApps.forEach { neighborApp ->
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier.size(cellWidth, cellHeight),
+                                                    ) {
+                                                        GlassIcon(
+                                                            app = neighborApp,
+                                                            callbacks = callbacks.copyForLibrary(),
+                                                            iconSize = 46.dp,
+                                                            maxLabelWidth = maxLabelWidthDp,
+                                                            labelColor = primaryText,
+                                                            gridManagedGestures = true,
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
-                                        .graphicsLayer {
-                                            val cur = visualAnim.value
-                                            currentVisualPosByKey[appKey] = cur
-                                            translationX = cur.x - layoutAnchor.x
-                                            translationY = cur.y - layoutAnchor.y
-                                            alpha = when {
-                                                isGhostOnly -> 0f
-                                                isDragged -> 0.24f
-                                                else -> 1f
-                                            }
-                                        },
+                                    }
+                                }
+                            } else {
+                                // Active Front Folder Card: Full 120Hz Interactive Reorderable 4-Column Grid!
+                                val cols = 4
+                                val cellHeight = 84.dp
+                                val topPadDp = 6.dp
+                                val totalRows = ((pageApps.size + cols - 1) / cols).coerceAtLeast(1)
+                                val contentHeightDp = (cellHeight * totalRows + topPadDp * 2).coerceAtLeast(92.dp)
+                                val folderScroll = rememberScrollState()
+
+                                var viewportBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+                                var draggedAppKey by remember { mutableStateOf<String?>(null) }
+                                var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
+                                var dragGrabOffsetPx by remember { mutableStateOf(Offset.Zero) }
+                                var lastReorderMs by remember { mutableLongStateOf(0L) }
+
+                                val measuredIconBounds = remember { mutableStateMapOf<String, Rect>() }
+                                val measuredBadgeBounds = remember { mutableStateMapOf<String, Rect>() }
+                                val currentVisualPosByKey = remember { HashMap<String, Offset>() }
+
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 92.dp, max = gridMaxH)
+                                        .onGloballyPositioned { viewportBoundsInRoot = it.boundsInRoot() },
                                 ) {
-                                    if (isDragged && !isGhostOnly) {
+                                    val cellWidth = maxWidth / cols
+                                    val cellWidthPx = with(density) { cellWidth.toPx() }.coerceAtLeast(1f)
+                                    val cellHeightPx = with(density) { cellHeight.toPx() }.coerceAtLeast(1f)
+                                    val topPadPx = with(density) { topPadDp.toPx() }
+                                    val iconSizeDp = 46.dp
+                                    val maxLabelWidthDp = (cellWidth - 6.dp).coerceAtLeast(52.dp)
+
+                                    val liveApps by rememberUpdatedState(pageApps)
+                                    val liveWiggling by rememberUpdatedState(wiggling)
+                                    val liveViewportBounds by rememberUpdatedState(viewportBoundsInRoot)
+                                    val liveReorderCb by rememberUpdatedState(onReorderApps)
+                                    val liveEnterWiggle by rememberUpdatedState(onEnterWiggle)
+                                    val liveRemoveAppCb by rememberUpdatedState(onRemoveAppFromFolder)
+                                    val liveLongPressCb by rememberUpdatedState(onLongPressAppInFolder)
+
+                                    fun slotOffsetForIndex(index: Int): Offset {
+                                        val col = index % cols
+                                        val row = index / cols
+                                        val visualCol = if (isRtl) (cols - 1 - col).coerceAtLeast(0) else col
+                                        return Offset(
+                                            x = visualCol * cellWidthPx,
+                                            y = topPadPx + row * cellHeightPx,
+                                        )
+                                    }
+
+                                    fun evaluateFolderReorder(fingerRoot: Offset, bypassCooldown: Boolean) {
+                                        val activeKey = draggedAppKey ?: return
+                                        val currentList = liveApps
+                                        if (currentList.size <= 1) return
+                                        val nowMs = SystemClock.uptimeMillis()
+                                        if (!bypassCooldown && nowMs - lastReorderMs < 85L) return
+                                        val vp = liveViewportBounds
+                                        if (vp.width <= 1f || vp.height <= 1f) return
+
+                                        val topLeftRoot = fingerRoot - dragGrabOffsetPx
+                                        val centerXRoot = topLeftRoot.x + cellWidthPx * 0.5f
+                                        val centerYRoot = topLeftRoot.y + cellHeightPx * 0.5f
+
+                                        val localVisualX = centerXRoot - vp.left
+                                        val logicalX = if (isRtl) (vp.width - localVisualX) else localVisualX
+                                        val logicalY = (centerYRoot - vp.top) + folderScroll.value - topPadPx
+
+                                        val specs = currentList.map { GlassGridSpec(stableId = it.key, colSpan = 1, rowSpan = 1) }
+                                        if (specs.none { it.stableId == activeKey }) return
+
+                                        val bestInsert = GlassDesktopGridPacker.findBestInsertionIndex(
+                                            specs = specs,
+                                            draggedId = activeKey,
+                                            dragCenterXPx = logicalX,
+                                            dragCenterYPx = logicalY,
+                                            cellWidthPx = cellWidthPx,
+                                            cellHeightPx = cellHeightPx,
+                                            columns = cols,
+                                        )
+                                        val nextKeys = GlassDesktopGridPacker.reorderIds(specs, activeKey, bestInsert)
+                                        if (nextKeys != currentList.map { it.key }) {
+                                            lastReorderMs = nowMs
+                                            HapticsEngine.swipeTensionTick(context)
+                                            liveReorderCb(nextKeys)
+                                        }
+                                    }
+
+                                    val edgeZonePx = with(density) { 36.dp.toPx() }
+                                    val stepScrollPx = with(density) { 7.dp.toPx() }
+                                    LaunchedEffect(draggedAppKey != null) {
+                                        if (draggedAppKey == null) return@LaunchedEffect
+                                        while (isActive && draggedAppKey != null) {
+                                            val vp = liveViewportBounds
+                                            if (vp.height > edgeZonePx * 2f && folderScroll.maxValue > 0) {
+                                                val relY = dragFingerRoot.y - vp.top
+                                                val delta = when {
+                                                    relY < edgeZonePx && folderScroll.value > 0 -> -stepScrollPx
+                                                    relY > (vp.height - edgeZonePx) && folderScroll.value < folderScroll.maxValue -> stepScrollPx
+                                                    else -> 0f
+                                                }
+                                                if (delta != 0f) {
+                                                    folderScroll.dispatchRawDelta(delta)
+                                                    evaluateFolderReorder(dragFingerRoot, bypassCooldown = false)
+                                                }
+                                            }
+                                            delay(16L)
+                                        }
+                                    }
+
+                                    val indexByKey = remember(pageApps) {
+                                        pageApps.mapIndexed { idx, a -> a.key to idx }.toMap()
+                                    }
+                                    val appByKey = remember(pageApps) {
+                                        pageApps.associateBy { it.key }
+                                    }
+                                    val renderKeys = remember(pageApps, draggedAppKey) {
+                                        val base = pageApps.map { it.key }
+                                        val owner = draggedAppKey
+                                        if (owner != null && owner !in base) base + owner else base
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(folderScroll, enabled = draggedAppKey == null)
+                                            .height(contentHeightDp),
+                                    ) {
+                                        renderKeys.forEach { appKey ->
+                                            key(appKey) {
+                                                val liveIdx = indexByKey[appKey]
+                                                var stickyIdx by remember { mutableStateOf(liveIdx ?: 0) }
+                                                if (liveIdx != null) stickyIdx = liveIdx
+                                                val liveApp = appByKey[appKey]
+                                                var stickyApp by remember { mutableStateOf(liveApp) }
+                                                if (liveApp != null) stickyApp = liveApp
+                                                val app = stickyApp
+
+                                                if (app != null) {
+                                                    val isGhostOnly = (liveIdx == null)
+                                                    val isDragged = (draggedAppKey == appKey)
+                                                    val targetOffset = slotOffsetForIndex(liveIdx ?: stickyIdx)
+                                                    val visualAnim = remember { Animatable(targetOffset, Offset.VectorConverter) }
+                                                    var layoutAnchor by remember { mutableStateOf(targetOffset.round()) }
+                                                    var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+                                                    LaunchedEffect(targetOffset, isDragged) {
+                                                        visualAnim.animateTo(
+                                                            targetValue = targetOffset,
+                                                            animationSpec = waveSpring(dampingRatio = 0.77f, stiffness = 480f),
+                                                        )
+                                                        currentVisualPosByKey[appKey] = targetOffset
+                                                        if (!isDragged) {
+                                                            layoutAnchor = targetOffset.round()
+                                                        }
+                                                    }
+
+                                                    fun startDrag(localPos: Offset) {
+                                                        val coords = tileCoords?.takeIf { it.isAttached }
+                                                        val visualLocal = currentVisualPosByKey[appKey] ?: targetOffset
+                                                        val tileRootTopLeft = Offset(
+                                                            x = liveViewportBounds.left + visualLocal.x,
+                                                            y = liveViewportBounds.top + visualLocal.y - folderScroll.value,
+                                                        )
+                                                        val fingerRoot = coords?.localToRoot(localPos) ?: (tileRootTopLeft + localPos)
+                                                        dragGrabOffsetPx = fingerRoot - tileRootTopLeft
+                                                        dragFingerRoot = fingerRoot
+                                                        draggedAppKey = appKey
+                                                    }
+
+                                                    fun moveDrag(localPos: Offset) {
+                                                        if (draggedAppKey != appKey) return
+                                                        val coords = tileCoords?.takeIf { it.isAttached } ?: return
+                                                        val fingerRoot = coords.localToRoot(localPos)
+                                                        dragFingerRoot = fingerRoot
+                                                        evaluateFolderReorder(fingerRoot, bypassCooldown = false)
+                                                    }
+
+                                                    fun endDrag(cancelled: Boolean) {
+                                                        if (draggedAppKey != appKey) return
+                                                        if (!cancelled) {
+                                                            evaluateFolderReorder(dragFingerRoot, bypassCooldown = true)
+                                                        }
+                                                        draggedAppKey = null
+                                                    }
+
+                                                    val itemZ = when {
+                                                        isDragged -> 2f
+                                                        visualAnim.isRunning -> 1f
+                                                        else -> 0f
+                                                    }
+
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .align(AbsoluteAlignment.TopLeft)
+                                                            .absoluteOffset { layoutAnchor }
+                                                            .size(cellWidth, cellHeight)
+                                                            .zIndex(itemZ)
+                                                            .onGloballyPositioned { tileCoords = it }
+                                                            .pointerInput(appKey) {
+                                                                val slop = viewConfiguration.touchSlop
+                                                                val badgeCornerZonePx = 34.dp.toPx()
+                                                                awaitEachGesture {
+                                                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                                                    val startPos = down.position
+
+                                                                    if (liveWiggling) {
+                                                                        down.consume()
+                                                                        var draggingNow = false
+                                                                        while (true) {
+                                                                            val ev = awaitPointerEvent()
+                                                                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                            if (!ptr.pressed) {
+                                                                                ptr.consume()
+                                                                                if (draggingNow) {
+                                                                                    endDrag(cancelled = false)
+                                                                                } else {
+                                                                                    val upRoot = tileCoords?.takeIf { it.isAttached }?.localToRoot(ptr.position)
+                                                                                    val badgeRect = measuredBadgeBounds[appKey]?.inflate(6.dp.toPx())
+                                                                                    val hitBadge = (upRoot != null && badgeRect != null && badgeRect.contains(upRoot)) ||
+                                                                                        (ptr.position.x <= badgeCornerZonePx && ptr.position.y <= badgeCornerZonePx)
+                                                                                    if (hitBadge && liveRemoveAppCb != null) {
+                                                                                        HapticsEngine.stage1Snap(context)
+                                                                                        liveRemoveAppCb?.invoke(app)
+                                                                                    }
+                                                                                }
+                                                                                break
+                                                                            }
+                                                                            if (!draggingNow && (ptr.position - startPos).getDistance() > slop * 0.50f) {
+                                                                                draggingNow = true
+                                                                                HapticsEngine.stage1Snap(context)
+                                                                                startDrag(ptr.position)
+                                                                                ptr.consume()
+                                                                            } else if (draggingNow) {
+                                                                                ptr.consume()
+                                                                                moveDrag(ptr.position)
+                                                                            } else {
+                                                                                ptr.consume()
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        down.consume()
+                                                                        var movedBeforeHold = false
+                                                                        var upBeforeHold = false
+                                                                        val timedOut = withTimeoutOrNull(315L) {
+                                                                            while (true) {
+                                                                                val ev = awaitPointerEvent()
+                                                                                val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                                if (ptr.isConsumed) {
+                                                                                    movedBeforeHold = true
+                                                                                    break
+                                                                                }
+                                                                                if (!ptr.pressed) {
+                                                                                    ptr.consume()
+                                                                                    upBeforeHold = true
+                                                                                    break
+                                                                                }
+                                                                                if ((ptr.position - startPos).getDistance() > slop) {
+                                                                                    movedBeforeHold = true
+                                                                                    break
+                                                                                }
+                                                                            }
+                                                                        } == null
+
+                                                                        if (upBeforeHold && !movedBeforeHold && !isGhostOnly) {
+                                                                            HapticsEngine.stage1Snap(context)
+                                                                            openApp(context, app)
+                                                                            onDismiss()
+                                                                        } else if (timedOut && !movedBeforeHold && !isGhostOnly) {
+                                                                            var startedDrag = false
+                                                                            var releasedDuringWindow = false
+                                                                            var cancelledByScroll = false
+                                                                            var dragStartPos = startPos
+                                                                            val stillStationary = withTimeoutOrNull(135L) {
+                                                                                while (true) {
+                                                                                    val ev = awaitPointerEvent()
+                                                                                    val ptr = ev.changes.firstOrNull { it.id == down.id } ?: run {
+                                                                                        releasedDuringWindow = true
+                                                                                        break
+                                                                                    }
+                                                                                    if (ptr.isConsumed) {
+                                                                                        cancelledByScroll = true
+                                                                                        break
+                                                                                    }
+                                                                                    if (!ptr.pressed) {
+                                                                                        ptr.consume()
+                                                                                        releasedDuringWindow = true
+                                                                                        break
+                                                                                    }
+                                                                                    if ((ptr.position - startPos).getDistance() > slop * 0.48f) {
+                                                                                        startedDrag = true
+                                                                                        dragStartPos = ptr.position
+                                                                                        ptr.consume()
+                                                                                        break
+                                                                                    }
+                                                                                    ptr.consume()
+                                                                                }
+                                                                            } == null
+
+                                                                            if (!cancelledByScroll) {
+                                                                                if (startedDrag) {
+                                                                                    HapticsEngine.stage1Snap(context)
+                                                                                    liveEnterWiggle()
+                                                                                    startDrag(dragStartPos)
+                                                                                    while (true) {
+                                                                                        val ev = awaitPointerEvent()
+                                                                                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                                                        if (!ptr.pressed) {
+                                                                                            ptr.consume()
+                                                                                            endDrag(cancelled = false)
+                                                                                            break
+                                                                                        }
+                                                                                        ptr.consume()
+                                                                                        moveDrag(ptr.position)
+                                                                                    }
+                                                                                } else if (releasedDuringWindow || stillStationary) {
+                                                                                    HapticsEngine.stage1Snap(context)
+                                                                                    val b = measuredIconBounds[appKey] ?: Rect.Zero
+                                                                                    if (liveLongPressCb != null) {
+                                                                                        liveLongPressCb?.invoke(app, b)
+                                                                                    } else {
+                                                                                        callbacks.onLongPress(app, b)
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            .graphicsLayer {
+                                                                val cur = visualAnim.value
+                                                                currentVisualPosByKey[appKey] = cur
+                                                                translationX = cur.x - layoutAnchor.x
+                                                                translationY = cur.y - layoutAnchor.y
+                                                                alpha = when {
+                                                                    isGhostOnly -> 0f
+                                                                    isDragged -> 0.24f
+                                                                    else -> 1f
+                                                                }
+                                                            },
+                                                    ) {
+                                                        if (isDragged && !isGhostOnly) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(iconSizeDp + 10.dp)
+                                                                    .clip(RoundedCornerShape(16.dp))
+                                                                    .background(accent.copy(alpha = 0.16f))
+                                                                    .border(1.2.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(16.dp)),
+                                                            )
+                                                        }
+                                                        val folderItemCallbacks = remember(wiggling, isDragged, callbacks.allowUninstall, appKey, onRemoveAppFromFolder != null) {
+                                                            IconCallbacks(
+                                                                wiggling = wiggling && !isDragged,
+                                                                allowUninstall = callbacks.allowUninstall,
+                                                                onLongPress = { a, b ->
+                                                                    if (onLongPressAppInFolder != null) onLongPressAppInFolder(a, b) else callbacks.onLongPress(a, b)
+                                                                },
+                                                                onRemove = { a ->
+                                                                    onRemoveAppFromFolder?.invoke(a)
+                                                                },
+                                                                removeRemovesFromScreen = onRemoveAppFromFolder != null,
+                                                            )
+                                                        }
+                                                        GlassIcon(
+                                                            app = app,
+                                                            callbacks = folderItemCallbacks,
+                                                            iconSize = iconSizeDp,
+                                                            maxLabelWidth = maxLabelWidthDp,
+                                                            labelColor = primaryText,
+                                                            gridManagedGestures = true,
+                                                            onBoundsMeasured = { rect -> measuredIconBounds[appKey] = rect },
+                                                            onRemoveBadgeBoundsMeasured = { rect -> measuredBadgeBounds[appKey] = rect },
+                                                            onOpened = onDismiss,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val activeDragApp = draggedAppKey?.let { key -> appByKey[key] }
+                                    if (activeDragApp != null && viewportBoundsInRoot.width > 1f) {
+                                        val ghostLocalTopLeft = dragFingerRoot - viewportBoundsInRoot.topLeft - dragGrabOffsetPx
                                         Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(iconSizeDp + 10.dp)
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(accent.copy(alpha = 0.16f))
-                                                .border(1.2.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(16.dp)),
-                                        )
+                                                .align(AbsoluteAlignment.TopLeft)
+                                                .absoluteOffset { IntOffset(ghostLocalTopLeft.x.roundToInt(), ghostLocalTopLeft.y.roundToInt()) }
+                                                .size(cellWidth, cellHeight)
+                                                .zIndex(25f)
+                                                .graphicsLayer {
+                                                    scaleX = 1.10f
+                                                    scaleY = 1.10f
+                                                    alpha = 0.96f
+                                                },
+                                        ) {
+                                            GlassIcon(
+                                                app = activeDragApp,
+                                                callbacks = callbacks.copyForLibrary(),
+                                                iconSize = iconSizeDp,
+                                                maxLabelWidth = maxLabelWidthDp,
+                                                labelColor = primaryText,
+                                                gridManagedGestures = true,
+                                            )
+                                        }
                                     }
-                                    val folderItemCallbacks = remember(wiggling, isDragged, callbacks.allowUninstall, appKey, onRemoveAppFromFolder != null) {
-                                        IconCallbacks(
-                                            wiggling = wiggling && !isDragged,
-                                            allowUninstall = callbacks.allowUninstall,
-                                            onLongPress = { a, b ->
-                                                if (onLongPressAppInFolder != null) onLongPressAppInFolder(a, b) else callbacks.onLongPress(a, b)
-                                            },
-                                            onRemove = { a ->
-                                                onRemoveAppFromFolder?.invoke(a)
-                                            },
-                                            removeRemovesFromScreen = onRemoveAppFromFolder != null,
-                                        )
-                                    }
-                                    GlassIcon(
-                                        app = app,
-                                        callbacks = folderItemCallbacks,
-                                        iconSize = iconSizeDp,
-                                        maxLabelWidth = maxLabelWidthDp,
-                                        labelColor = primaryText,
-                                        gridManagedGestures = true,
-                                        onBoundsMeasured = { rect -> measuredIconBounds[appKey] = rect },
-                                        onRemoveBadgeBoundsMeasured = { rect -> measuredBadgeBounds[appKey] = rect },
-                                        onOpened = onDismiss,
-                                    )
                                 }
                             }
                         }
                     }
                 }
-
-                // Floating 1.10x Drag Ghost following finger 1:1 inside the open folder!
-                val activeDragApp = draggedAppKey?.let { key -> appByKey[key] }
-                if (activeDragApp != null && viewportBoundsInRoot.width > 1f) {
-                    val ghostLocalTopLeft = dragFingerRoot - viewportBoundsInRoot.topLeft - dragGrabOffsetPx
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(AbsoluteAlignment.TopLeft)
-                            .absoluteOffset { IntOffset(ghostLocalTopLeft.x.roundToInt(), ghostLocalTopLeft.y.roundToInt()) }
-                            .size(cellWidth, cellHeight)
-                            .zIndex(25f)
-                            .graphicsLayer {
-                                scaleX = 1.10f
-                                scaleY = 1.10f
-                                alpha = 0.96f
-                            },
-                    ) {
-                        GlassIcon(
-                            app = activeDragApp,
-                            callbacks = callbacks.copyForLibrary(),
-                            iconSize = iconSizeDp,
-                            maxLabelWidth = maxLabelWidthDp,
-                            labelColor = primaryText,
-                            gridManagedGestures = true,
-                        )
-                    }
-                }
-            }
-            }
-
-            val fPull = fldHorizPull.value
-            val dirFPull = if (isRtl) -fPull else fPull
-            if (dirFPull < -6f && nextFolderTitle != null) {
-                val prog = ((-dirFPull) / (fldCommitPx * 0.34f)).coerceIn(0f, 1f)
-                val armed = fldArmedDir == 1
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .graphicsLayer {
-                            alpha = prog
-                            val s = 0.88f + 0.12f * prog
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .clip(RoundedCornerShape(50))
-                        .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
-                        .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
-                ) {
-                    Text(
-                        text = "$nextFolderTitle →",
-                        color = if (armed) Color.White else accent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-            } else if (dirFPull > 6f && prevFolderTitle != null) {
-                val prog = (dirFPull / (fldCommitPx * 0.34f)).coerceIn(0f, 1f)
-                val armed = fldArmedDir == -1
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .graphicsLayer {
-                            alpha = prog
-                            val s = 0.88f + 0.12f * prog
-                            scaleX = s
-                            scaleY = s
-                        }
-                        .clip(RoundedCornerShape(50))
-                        .background(if (armed) accent else ObsidianSurface.copy(alpha = 0.90f))
-                        .border(0.8.dp, accent.copy(alpha = if (armed) 0.92f else 0.42f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
-                ) {
-                    Text(
-                        text = "← $prevFolderTitle",
-                        color = if (armed) Color.White else accent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                    )
-                }
-            }
             }
         }
     }

@@ -1640,12 +1640,26 @@ fun GlassHome(
                 val resolvedApps = remember(liveFolder.appKeys, byKey) {
                     liveFolder.appKeys.mapNotNull { byKey[it] }
                 }
+                val allFolderPages = remember(orderedFolders, byKey) {
+                    orderedFolders.map { (_, fld) ->
+                        fld to fld.appKeys.mapNotNull { byKey[it] }
+                    }
+                }
                 GlassGroupOverlay(
                     title = liveFolder.title,
                     apps = resolvedApps,
                     callbacks = dockCallbacks,
                     accent = accent,
                     wiggling = wiggling,
+                    isEnlarged = liveFolder.enlarged,
+                    onToggleEnlarged = {
+                        val nextWs = workspace.toggleFolderEnlarged(liveFolder.id)
+                        persistWorkspace(nextWs)
+                        nextWs.findFolderById(liveFolder.id)?.let { (pg, updated) ->
+                            openFolder = OpenFolderModal(pg, updated)
+                        }
+                    },
+                    allFolderPages = allFolderPages,
                     folderIndex = curFldIdx,
                     totalFolderCount = orderedFolders.size.coerceAtLeast(1),
                     prevFolderTitle = orderedFolders.getOrNull(curFldIdx - 1)?.second?.title,
@@ -1738,6 +1752,9 @@ fun GlassHome(
                 resolvedApps = menuFolderApps,
                 onDismiss = { folderMenu = null },
                 onOpenFolder = { openFolder = OpenFolderModal(target.pagerPage, target.folder) },
+                onToggleEnlarged = {
+                    persistWorkspace(workspace.toggleFolderEnlarged(target.folder.id))
+                },
                 onEditFolder = { editingFolderTarget = target.pagerPage to target.folder },
                 onEditHomeScreen = { wiggling = true },
                 onRemoveFolder = {
@@ -3169,6 +3186,8 @@ private fun GlassWorkspaceGrid(
             val cellById = remember(cells) { cells.associateBy { it.stableId } }
             val widgetById = remember(widgets) { widgets.associateBy { it.stableId } }
             val measuredBoundsById = remember { mutableStateMapOf<String, Rect>() }
+            val measuredHeroSlotBounds = remember { mutableStateMapOf<String, Rect>() }
+            val pressedRootByItem = remember { mutableStateMapOf<String, Offset>() }
             val measuredRemoveBadgeById = remember { mutableStateMapOf<String, Rect>() }
             val currentVisualPosById = remember { HashMap<String, Offset>() }
 
@@ -3235,7 +3254,8 @@ private fun GlassWorkspaceGrid(
             fun Modifier.unifiedTileGestures(
                 itemId: String,
                 coordsProvider: () -> LayoutCoordinates?,
-                onTapNormal: () -> Unit,
+                onPressedRootChange: (Offset?) -> Unit = {},
+                onTapNormal: (Offset) -> Unit,
                 onTapWiggling: () -> Unit,
                 onTapRemoveBadge: () -> Unit,
                 onHoldWithoutDrag: () -> Unit,
@@ -3289,6 +3309,9 @@ private fun GlassWorkspaceGrid(
                         // NEVER arms on top of a folder or app shortcut (while Scrollable / HorizontalPager
                         // still tracks movement normally because Scrollable uses `requireUnconsumed = false`)!
                         down.consume()
+                        val initialRootPos = coordsProvider()?.takeIf { it.isAttached }?.localToRoot(startPos) ?: Offset.Zero
+                        onPressedRootChange(initialRootPos)
+                        var releaseLocalPos = startPos
                         var movedBeforeHold = false
                         var upBeforeHold = false
                         val preHoldMs = 315L
@@ -3302,6 +3325,7 @@ private fun GlassWorkspaceGrid(
                                     break
                                 }
                                 if (!ptr.pressed) {
+                                    releaseLocalPos = ptr.position
                                     ptr.consume()
                                     upBeforeHold = true
                                     break
@@ -3312,9 +3336,11 @@ private fun GlassWorkspaceGrid(
                                 }
                             }
                         } == null
+                        onPressedRootChange(null)
 
                         if (upBeforeHold && !movedBeforeHold && !VolnaPullGestureGuard.isSuppressed()) {
-                            onTapNormal()
+                            val tapRoot = coordsProvider()?.takeIf { it.isAttached }?.localToRoot(releaseLocalPos) ?: initialRootPos
+                            onTapNormal(tapRoot)
                         } else if (timedOut && !movedBeforeHold && !VolnaPullGestureGuard.isSuppressed()) {
                             var startedDrag = false
                             var releasedDuringWindow = false
@@ -3569,11 +3595,33 @@ private fun GlassWorkspaceGrid(
                                         .unifiedTileGestures(
                                             itemId = itemId,
                                             coordsProvider = { tileCoords },
-                                            onTapNormal = {
+                                            onPressedRootChange = { rootPt ->
+                                                if (rootPt == null) pressedRootByItem.remove(itemId)
+                                                else pressedRootByItem[itemId] = rootPt
+                                            },
+                                            onTapNormal = { tapRoot ->
                                                 if (!isGhostAnchorOnly) {
                                                     if (cell.kind == GlassDesktopCell.KIND_FOLDER && folder != null) {
+                                                        val fApps = folder.appKeys.mapNotNull { byKey[it] }
+                                                        val isEnlarged = folder.enlarged && placement.colSpan >= 2 && placement.rowSpan >= 2
+                                                        var launchedHero: AppEntry? = null
+                                                        if (isEnlarged && fApps.isNotEmpty()) {
+                                                            val directLimit = if (fApps.size <= 4) 4 else 3
+                                                            val hitPadPx = with(density) { 4.dp.toPx() }
+                                                            for (sIdx in 0 until minOf(directLimit, fApps.size)) {
+                                                                val rect = measuredHeroSlotBounds["$itemId#$sIdx"]?.inflate(hitPadPx)
+                                                                if (rect != null && rect.contains(tapRoot)) {
+                                                                    launchedHero = fApps[sIdx]
+                                                                    break
+                                                                }
+                                                            }
+                                                        }
                                                         HapticsEngine.stage1Snap(context)
-                                                        onOpenFolder(folder)
+                                                        if (launchedHero != null) {
+                                                            openApp(context, launchedHero)
+                                                        } else {
+                                                            onOpenFolder(folder)
+                                                        }
                                                     } else if (app != null) {
                                                         HapticsEngine.stage1Snap(context)
                                                         openApp(context, app)
@@ -3615,13 +3663,21 @@ private fun GlassWorkspaceGrid(
                                         },
                                 ) {
                                     if (isGloballyDragged && !isGhostAnchorOnly) {
-                                        // Crisp drop-target glass outline showing where the dragged icon/folder will land
+                                        val isBigDrop = folder?.enlarged == true && placement.colSpan >= 2
+                                        val dropCorner = if (isBigDrop) 26.dp else 18.dp
                                         Box(
-                                            modifier = Modifier
-                                                .size(effectiveIconSize + 10.dp)
-                                                .clip(RoundedCornerShape(18.dp))
+                                            modifier = (
+                                                if (isBigDrop) {
+                                                    Modifier
+                                                        .fillMaxSize()
+                                                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                                                } else {
+                                                    Modifier.size(effectiveIconSize + 10.dp)
+                                                }
+                                            )
+                                                .clip(RoundedCornerShape(dropCorner))
                                                 .background(accent.copy(alpha = 0.16f))
-                                                .border(1.2.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(18.dp)),
+                                                .border(1.2.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(dropCorner)),
                                         )
                                     }
                                     when (cell.kind) {
@@ -3638,6 +3694,9 @@ private fun GlassWorkspaceGrid(
                                                     maxLabelWidth = safeLabelMaxWidth,
                                                     showLabel = config.home.showLabels,
                                                     accent = accent,
+                                                    slotWidthDp = slotW,
+                                                    slotHeightDp = slotH,
+                                                    pressedRootOffset = pressedRootByItem[itemId],
                                                     gridManagedGestures = true,
                                                     onOpenFolder = { onOpenFolder(folder) },
                                                     onLongPressFolder = {
@@ -3645,6 +3704,9 @@ private fun GlassWorkspaceGrid(
                                                     },
                                                     onRemoveFolderFromScreen = { onRemoveCellFromScreen(itemId) },
                                                     onBoundsMeasured = { rect -> measuredBoundsById[itemId] = rect },
+                                                    onHeroSlotBoundsMeasured = { slotIdx, rect ->
+                                                        measuredHeroSlotBounds["$itemId#$slotIdx"] = rect
+                                                    },
                                                     onRemoveBadgeBoundsMeasured = { rect -> measuredRemoveBadgeById[itemId] = rect },
                                                 )
                                             }
@@ -3809,6 +3871,8 @@ private fun GlassFloatingCrossPageDragGhost(
                     maxLabelWidth = snapshot.maxLabelWidthDp,
                     showLabel = showLabel,
                     accent = accent,
+                    slotWidthDp = snapshot.slotWidthDp,
+                    slotHeightDp = snapshot.slotHeightDp,
                     gridManagedGestures = true,
                     onOpenFolder = {},
                     onLongPressFolder = {},

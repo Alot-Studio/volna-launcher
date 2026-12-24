@@ -103,6 +103,8 @@ data class InlineFolderState(
     val apps: List<String>,
     val secondaryAction: BoundSecondaryAction? = null,
     val popupWidget: PopupWidgetBinding? = null,
+    /** When true (default), renders as a 2×2 Bento Live Folder in Compact mode when the folder has >= 3 apps. */
+    val compactEnlarged: Boolean = true,
 )
 
 @Immutable
@@ -182,6 +184,8 @@ data class WaveLauncherState(
     /** True once the user explicitly edits favorites (add/remove/picker) so default lists never resurrect removed apps. */
     val favoritesCustomized: Boolean = false,
     val inlineFolders: List<InlineFolderState> = emptyList(),
+    /** Lowercase names of static launcher.json folders explicitly switched to 1×1 compact size in Compact mode. */
+    val compactCollapsedConfigFolders: Set<String> = emptySet(),
     val profiles: List<WaveFocusProfile> = defaultWaveProfiles(),
     val selectedProfileMode: String = "all",
     val stickyPins: List<StickyPinItem> = emptyList(),

@@ -325,6 +325,7 @@ fun GlassFolderMenu(
     resolvedApps: List<AppEntry> = emptyList(),
     onDismiss: () -> Unit,
     onOpenFolder: () -> Unit,
+    onToggleEnlarged: (() -> Unit)? = null,
     onEditFolder: () -> Unit,
     onEditHomeScreen: () -> Unit,
     onRemoveFolder: () -> Unit,
@@ -338,13 +339,24 @@ fun GlassFolderMenu(
     }
     val miniPx = with(density) { 15.dp.roundToPx() }
 
-    val actions = listOf(
+    val toggleSizeTitle = stringResource(
+        if (folder.enlarged) R.string.folder_make_compact_1x1 else R.string.folder_make_enlarged_2x2,
+    )
+    val actions = listOfNotNull(
         MenuAction(
             title = stringResource(R.string.glass_open_folder),
             tone = GlassMenuRowTone.Primary,
             glyph = { OpenExternalLinkGlyph(size = 15.dp, color = it) },
             run = onOpenFolder,
         ),
+        onToggleEnlarged?.let { toggleFn ->
+            MenuAction(
+                title = toggleSizeTitle,
+                tone = GlassMenuRowTone.Regular,
+                glyph = { GridGlyph(size = 16.dp, color = it) },
+                run = toggleFn,
+            )
+        },
         MenuAction(
             title = stringResource(R.string.glass_edit_folder),
             tone = GlassMenuRowTone.Regular,

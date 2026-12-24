@@ -50,6 +50,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -1352,6 +1354,7 @@ internal fun TwoStageSwipeNotificationCard(
  * Inline Mini-Folder Row (groups 2–5 apps into an expandable frosted sub-card right inside Favorites).
  * Preserves `folder-<name>` test tag.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WaveInlineFolderRow(
     folder: InlineFolderState,
@@ -1373,10 +1376,34 @@ fun WaveInlineFolderRow(
     val scope = rememberCoroutineScope()
 
     var expanded by remember(folder.id) { mutableStateOf(false) }
+    var reorderingTop3 by remember(folder.id) { mutableStateOf(false) }
+    val chevronDeg by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = waveSpring(dampingRatio = 0.78f, stiffness = 520f),
+        label = "waveFolderChevronRot",
+    )
     val swipeOffset = remember { Animatable(0f) }
     val rightCommitPx = with(density) { 68.dp.toPx() }
     val totalNotifs = remember(resolvedApps, notificationsByPkg) {
         resolvedApps.sumOf { notificationsByPkg[it.packageName]?.size ?: 0 }
+    }
+    val heroApps = remember(resolvedApps) { resolvedApps.take(3) }
+
+    fun persistFolderAppOrder(nextPkgs: List<String>) {
+        val clean = nextPkgs.distinct()
+        WaveStateRepository.update(context) { st ->
+            val idx = st.inlineFolders.indexOfFirst {
+                it.id == folder.id || it.name.equals(folder.name, ignoreCase = true)
+            }
+            val nextList = if (idx >= 0) {
+                st.inlineFolders.mapIndexed { i, item ->
+                    if (i == idx) item.copy(apps = clean) else item
+                }
+            } else {
+                st.inlineFolders + folder.copy(apps = clean)
+            }
+            st.copy(inlineFolders = nextList)
+        }
     }
 
     Column(
@@ -1417,13 +1444,14 @@ fun WaveInlineFolderRow(
                 .clickable {
                     HapticsEngine.stage1Snap(context)
                     expanded = !expanded
+                    if (!expanded) reorderingTop3 = false
                 }
-                .padding(start = 8.dp, end = 16.dp, top = (9f * rowDensity).dp, bottom = (9f * rowDensity).dp)
+                .padding(start = 8.dp, end = 10.dp, top = (7.5f * rowDensity).dp, bottom = (7.5f * rowDensity).dp)
                 .testTag("folder-${folder.name}"),
         ) {
-            // 2x2 Mini-Icon Cluster
-            val boxSize = (iconSizeDp.coerceIn(36, 52) * rowDensity).toInt()
-            val miniPx = with(density) { (boxSize / 2 - 3).coerceAtLeast(14).dp.roundToPx() }
+            // Left: Compact 2x2 Mini-Icon Cluster + Folder Title + Notification Count
+            val boxSize = (iconSizeDp.coerceIn(36, 50) * rowDensity).toInt()
+            val miniPx = with(density) { (boxSize / 2 - 3).coerceAtLeast(13).dp.roundToPx() }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -1445,30 +1473,125 @@ fun WaveInlineFolderRow(
                 }
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
 
-            Text(
-                text = folder.name,
-                color = primaryText,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-
-            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = folder.name,
+                        color = primaryText,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (resolvedApps.size > 3) {
+                        Text(
+                            text = "${resolvedApps.size}",
+                            color = MutedFrostText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(primaryText.copy(alpha = 0.07f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
 
             if (totalNotifs > 0) {
+                Spacer(Modifier.width(6.dp))
                 VolnaFrostedCountBadge(
                     count = totalNotifs,
                     expanded = expanded,
                     accent = accent,
                     primaryText = primaryText,
                 )
-                Spacer(Modifier.width(6.dp))
             }
-            ChevronRightGlyph(size = 13.dp, color = MutedFrostText)
+
+            // Right (Ergonomic Thumb Zone): 3 Direct-Launch Priority App Icons!
+            if (heroApps.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                val quickDp = (34f * rowDensity.coerceIn(0.88f, 1.08f)).dp
+                val quickPx = with(density) { quickDp.roundToPx() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .specularGlass(
+                            shape = RoundedCornerShape(14.dp),
+                            accentTint = accent,
+                            fillAlpha = 0.42f,
+                            cornerRadiusDp = 14.dp,
+                        )
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                ) {
+                    heroApps.forEach { heroApp ->
+                        val qInteraction = remember(heroApp.key) { MutableInteractionSource() }
+                        val qPressed by qInteraction.collectIsPressedAsState()
+                        val qScale by animateFloatAsState(
+                            targetValue = if (qPressed) 0.85f else 1f,
+                            animationSpec = waveSpring(stiffness = 720f, dampingRatio = 0.68f),
+                            label = "waveQuickHeroScale",
+                        )
+                        val heroBmp = rememberAppIcon(heroApp, quickPx)
+                        val heroNotifs = notificationsByPkg[heroApp.packageName]?.isNotEmpty() == true
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(quickDp)
+                                .graphicsLayer {
+                                    scaleX = qScale
+                                    scaleY = qScale
+                                }
+                                .adaptiveIconJewelFrame(RoundedCornerShape(10.dp), accent)
+                                .combinedClickable(
+                                    interactionSource = qInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        HapticsEngine.stage1Snap(context)
+                                        openApp(context, heroApp)
+                                    },
+                                    onLongClick = {
+                                        HapticsEngine.stage1Snap(context)
+                                        onLongPressApp(heroApp)
+                                    },
+                                )
+                                .testTag("wave-folder-quick-${heroApp.packageName}"),
+                        ) {
+                            heroBmp?.let {
+                                Image(
+                                    bitmap = it,
+                                    contentDescription = customNames[heroApp.packageName] ?: heroApp.label,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
+                            if (heroNotifs) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(8.5.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                        .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier.graphicsLayer { rotationZ = chevronDeg },
+            ) {
+                ChevronRightGlyph(size = 13.dp, color = if (expanded) accent else MutedFrostText)
+            }
         }
 
         AnimatedVisibility(
@@ -1484,23 +1607,147 @@ fun WaveInlineFolderRow(
                     .padding(vertical = 6.dp, horizontal = 6.dp)
                     .testTag("open-folder"),
             ) {
-                resolvedApps.forEach { app ->
+                if (resolvedApps.size > 1) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = folder.name,
+                            color = MutedFrostText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (reorderingTop3) accent.copy(alpha = 0.20f) else primaryText.copy(alpha = 0.07f))
+                                .border(
+                                    0.75.dp,
+                                    if (reorderingTop3) accent.copy(alpha = 0.55f) else primaryText.copy(alpha = 0.14f),
+                                    RoundedCornerShape(50),
+                                )
+                                .clickable {
+                                    HapticsEngine.stage1Snap(context)
+                                    reorderingTop3 = !reorderingTop3
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (reorderingTop3) {
+                                    androidx.compose.ui.res.stringResource(studio.alot.volna.launcher.R.string.done)
+                                } else {
+                                    "↑↓ " + androidx.compose.ui.res.stringResource(studio.alot.volna.launcher.R.string.folder_reorder_top3_btn)
+                                },
+                                color = if (reorderingTop3) accent else primaryText,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                resolvedApps.forEachIndexed { appIdx, app ->
                     key(app.key) {
-                    WaveFavoriteAppRow(
-                        app = app,
-                        displayLabel = customNames[app.packageName] ?: app.label,
-                        isMindful = app.packageName in mindfulApps,
-                        rowDensity = rowDensity * 0.92f,
-                        iconSizeDp = (iconSizeDp * 0.88f).toInt(),
-                        notifications = notificationsByPkg[app.packageName].orEmpty(),
-                        hasNotificationDot = notificationsByPkg[app.packageName]?.isNotEmpty() == true,
-                        popupBinding = null,
-                        secondaryAction = null,
-                        accent = accent,
-                        onLongPressApp = onLongPressApp,
-                        onOpenPopupWidget = onOpenPopupWidget,
-                        onTriggerQuickNote = onTriggerQuickNote,
-                    )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (reorderingTop3) {
+                                val isTop3 = appIdx < 3
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .padding(start = 6.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isTop3) accent.copy(alpha = 0.22f) else primaryText.copy(alpha = 0.07f)),
+                                ) {
+                                    Text(
+                                        text = "${appIdx + 1}",
+                                        color = if (isTop3) accent else MutedFrostText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                WaveFavoriteAppRow(
+                                    app = app,
+                                    displayLabel = customNames[app.packageName] ?: app.label,
+                                    isMindful = app.packageName in mindfulApps,
+                                    rowDensity = rowDensity * 0.92f,
+                                    iconSizeDp = (iconSizeDp * 0.88f).toInt(),
+                                    notifications = notificationsByPkg[app.packageName].orEmpty(),
+                                    hasNotificationDot = notificationsByPkg[app.packageName]?.isNotEmpty() == true,
+                                    popupBinding = null,
+                                    secondaryAction = null,
+                                    accent = accent,
+                                    onLongPressApp = onLongPressApp,
+                                    onOpenPopupWidget = onOpenPopupWidget,
+                                    onTriggerQuickNote = onTriggerQuickNote,
+                                )
+                            }
+                            if (reorderingTop3) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(end = 6.dp),
+                                ) {
+                                    val canUp = appIdx > 0
+                                    val canDown = appIdx < resolvedApps.lastIndex
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(primaryText.copy(alpha = if (canUp) 0.09f else 0.03f))
+                                            .clickable(enabled = canUp) {
+                                                HapticsEngine.stage1Snap(context)
+                                                val pkgs = resolvedApps.map { it.packageName }.toMutableList()
+                                                val tmp = pkgs[appIdx - 1]
+                                                pkgs[appIdx - 1] = pkgs[appIdx]
+                                                pkgs[appIdx] = tmp
+                                                persistFolderAppOrder(pkgs)
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "↑",
+                                            color = if (canUp) primaryText else MutedFrostText.copy(alpha = 0.35f),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(primaryText.copy(alpha = if (canDown) 0.09f else 0.03f))
+                                            .clickable(enabled = canDown) {
+                                                HapticsEngine.stage1Snap(context)
+                                                val pkgs = resolvedApps.map { it.packageName }.toMutableList()
+                                                val tmp = pkgs[appIdx + 1]
+                                                pkgs[appIdx + 1] = pkgs[appIdx]
+                                                pkgs[appIdx] = tmp
+                                                persistFolderAppOrder(pkgs)
+                                            },
+                                    ) {
+                                        Text(
+                                            text = "↓",
+                                            color = if (canDown) primaryText else MutedFrostText.copy(alpha = 0.35f),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

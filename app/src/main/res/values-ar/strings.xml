@@ -846,4 +846,10 @@
     <string name="live_call_incoming">مكالمة واردة</string>
     <string name="live_call_hold">قيد الانتظار</string>
     <string name="live_call_mic_muted">الميكروفون مكتوم</string>
+    <string name="folder_make_enlarged_2x2">مجلد كبير 2×2 (تشغيل سريع)</string>
+    <string name="folder_make_compact_1x1">مجلد مدمج 1×1</string>
+    <string name="folder_size_2x2_badge">2×2</string>
+    <string name="folder_size_1x1_badge">1×1</string>
+    <string name="folder_reorder_top3_btn">ترتيب أول 3</string>
+    <string name="glass_az_drum_hint">أدر الأسطوانة ← →</string>
 </resources>

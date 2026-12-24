@@ -839,4 +839,10 @@
     <string name="live_call_incoming">Incoming</string>
     <string name="live_call_hold">On hold</string>
     <string name="live_call_mic_muted">Mic off</string>
+    <string name="folder_make_enlarged_2x2">Large 2×2 folder (quick launch)</string>
+    <string name="folder_make_compact_1x1">Compact 1×1 folder</string>
+    <string name="folder_size_2x2_badge">2×2</string>
+    <string name="folder_size_1x1_badge">1×1</string>
+    <string name="folder_reorder_top3_btn">Top-3 order</string>
+    <string name="glass_az_drum_hint">Spin anywhere ← →</string>
 </resources>
