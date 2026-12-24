@@ -52,6 +52,7 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.Job
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -561,6 +562,7 @@ fun BoxScope.WaveGaussianAlphabetRail(
 
     // Continuous floating-point 120Hz 3D Vertical Drum position (`0f .. buckets.lastIndex`)
     val drumPos = remember(buckets.size) { Animatable(0f) }
+    var railAnimJob by remember { mutableStateOf<Job?>(null) }
     var isDrumDragging by remember { mutableStateOf(false) }
     val drumStepPx = with(density) { 118.dp.toPx() }
     val interCardGapPx = with(density) { 14.dp.toPx() }
@@ -1050,6 +1052,7 @@ fun BoxScope.WaveGaussianAlphabetRail(
                     isScrubbing = true
                     isDrumDragging = false
                     scrubY = down.position.y
+                    val wasAlreadyOpen = selectedBucketIndex != null
                     val firstIdx = resolveNearestLetterIndex(
                         touchY = down.position.y,
                         letterCentersY = letterCentersY,
@@ -1057,7 +1060,14 @@ fun BoxScope.WaveGaussianAlphabetRail(
                         railHeightPx = railHeightPx,
                     )
                     selectedBucketIndex = firstIdx
-                    scope.launch { drumPos.snapTo(firstIdx.toFloat()) }
+                    railAnimJob?.cancel()
+                    railAnimJob = scope.launch {
+                        if (wasAlreadyOpen) {
+                            drumPos.animateTo(firstIdx.toFloat(), waveSpring(dampingRatio = 0.88f, stiffness = 440f))
+                        } else {
+                            drumPos.snapTo(firstIdx.toFloat())
+                        }
+                    }
                     HapticsEngine.alphabetTick(context, firstIdx)
 
                     var pressed = true
@@ -1075,14 +1085,24 @@ fun BoxScope.WaveGaussianAlphabetRail(
                                 count = buckets.size,
                                 railHeightPx = railHeightPx,
                             )
+                            val continuousYPos = ((ptr.position.y / railHeightPx.coerceAtLeast(1f)) * buckets.size - 0.5f)
+                                .coerceIn(0f, buckets.lastIndex.coerceAtLeast(0).toFloat())
                             if (selectedBucketIndex != idx) {
                                 selectedBucketIndex = idx
-                                scope.launch { drumPos.snapTo(idx.toFloat()) }
                                 HapticsEngine.alphabetTick(context, idx)
+                            }
+                            railAnimJob?.cancel()
+                            railAnimJob = scope.launch {
+                                drumPos.animateTo(continuousYPos, waveSpring(dampingRatio = 0.88f, stiffness = 480f))
                             }
                         }
                     }
                     isScrubbing = false
+                    val settledIdx = (selectedBucketIndex ?: firstIdx).coerceIn(0, buckets.lastIndex)
+                    railAnimJob?.cancel()
+                    railAnimJob = scope.launch {
+                        drumPos.animateTo(settledIdx.toFloat(), waveSpring(dampingRatio = 0.92f, stiffness = 440f))
+                    }
                     HapticsEngine.resetAlphabetScrub()
                 }
             }

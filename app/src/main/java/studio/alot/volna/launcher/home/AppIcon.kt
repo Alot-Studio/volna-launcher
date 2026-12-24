@@ -147,8 +147,12 @@ fun AppIcon(
                     displayLabel,
                     color = primaryText,
                     fontSize = 11.5.sp,
+                    lineHeight = 14.5.sp,
                     fontWeight = FontWeight.Medium,
-                    style = LocalTextStyle.current.copy(shadow = adaptiveLabelShadow()),
+                    style = LocalTextStyle.current.copy(
+                        lineHeight = 14.5.sp,
+                        shadow = adaptiveLabelShadow(),
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,

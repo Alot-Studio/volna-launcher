@@ -214,7 +214,15 @@ fun CompactBentoHomeGrid(
 
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val rowHeightDp = (iconSizeDp + (if (config.home.showLabels) 34 else 16)).coerceAtLeast(68).dp
+    val scaledLabelHeightDp = with(density) { 18.sp.toDp() }
+    val spacingExtraDp = (config.home.spacing / 2).coerceIn(2, 10).dp
+    val rowHeightDp = (
+        iconSizeDp.dp + if (config.home.showLabels) {
+            24.dp + scaledLabelHeightDp + spacingExtraDp
+        } else {
+            16.dp + spacingExtraDp
+        }
+    ).coerceAtLeast(74.dp)
     val totalHeightDp = rowHeightDp * packed.totalRows
 
     BoxWithConstraints(
@@ -298,7 +306,8 @@ private fun CompactBentoFolderTile(
     val dots = LocalNotificationDots.current
     var open by remember(model.id) { mutableStateOf(false) }
 
-    val labelAllowance = if (config.home.showLabels) 24.dp else 8.dp
+    val scaledFolderLabelDp = with(density) { 18.sp.toDp() }
+    val labelAllowance = if (config.home.showLabels) (18.dp + scaledFolderLabelDp) else 10.dp
     val boxSide = minOf(slotWidthDp - 12.dp, slotHeightDp - labelAllowance).coerceIn(88.dp, 184.dp)
     val innerPad = (boxSide * 0.08f).coerceIn(7.dp, 12.dp)
     val gap = (boxSide * 0.065f).coerceIn(5.dp, 10.dp)
@@ -441,7 +450,8 @@ private fun CompactBentoFolderTile(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = model.name,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(lineHeight = 15.sp),
+                lineHeight = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,

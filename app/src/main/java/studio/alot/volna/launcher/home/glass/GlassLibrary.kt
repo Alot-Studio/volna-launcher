@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import studio.alot.volna.launcher.theme.ObsidianSurface
 import androidx.compose.animation.core.animateDpAsState
@@ -214,18 +215,18 @@ fun GlassContinuousAlphabetOverlay(
     val maxArchPx = with(density) { 26.dp.toPx() }
     val sigmaPx = with(density) { 46.dp.toPx() }
     val drumStepPx = with(density) { 128.dp.toPx() }
-    val interCardGapPx = with(density) { 14.dp.toPx() }
     val jitterFloorPx = with(density) { 1.4.dp.toPx() }
 
     var railRootLeftPx by remember { mutableFloatStateOf(0f) }
     var railWidthPx by remember { mutableFloatStateOf(1f) }
-    var cardSlotWidthPx by remember { mutableFloatStateOf(with(density) { 340.dp.toPx() }) }
     val letterLocalCentersX = remember(buckets.size) { FloatArray(buckets.size) { Float.NaN } }
     var frontCardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var waveBarBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var overlayRootTopLeft by remember { mutableStateOf(Offset.Zero) }
 
+    // Continuous 120Hz Horizontal 3D Drum position (`0f .. buckets.lastIndex`)
     val drumPos = remember(buckets.size) { Animatable(safeIdx.toFloat()) }
+    var railDrumJob by remember { mutableStateOf<Job?>(null) }
     var localDrumDragging by remember { mutableStateOf(false) }
     var localScrubbing by remember { mutableStateOf(false) }
     var localScrubX by remember { mutableFloatStateOf(-1f) }
@@ -235,16 +236,42 @@ fun GlassContinuousAlphabetOverlay(
     val liveOnSelectIdx by rememberUpdatedState(onSelectIdx)
     val liveExternalScrubbing by rememberUpdatedState(isScrubbing)
 
+    fun animateDrumSmoothlyTo(targetFloat: Float, stiffness: Float = 420f) {
+        val clamped = targetFloat.coerceIn(0f, buckets.lastIndex.coerceAtLeast(0).toFloat())
+        railDrumJob?.cancel()
+        railDrumJob = azScope.launch {
+            drumPos.animateTo(
+                targetValue = clamped,
+                animationSpec = waveSpring(dampingRatio = 0.88f, stiffness = stiffness),
+            )
+        }
+    }
+
+    // Smoothly spin the 3D drum whenever selectedIdx changes (tapping letters, gliding [А-Я], or tapping ‹ / ›)!
     LaunchedEffect(safeIdx) {
-        if (!localDrumDragging) {
-            if (isScrubbing || localScrubbing) {
-                drumPos.snapTo(safeIdx.toFloat())
-            } else if (abs(drumPos.value - safeIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
-                drumPos.animateTo(
-                    safeIdx.toFloat(),
-                    waveSpring(dampingRatio = 0.96f, stiffness = 520f),
-                )
-            }
+        if (!localDrumDragging && !localScrubbing) {
+            // Always animate smoothly with velocity preservation (never 0ms snapTo, never skip if already running!)
+            drumPos.animateTo(
+                targetValue = safeIdx.toFloat(),
+                animationSpec = waveSpring(
+                    dampingRatio = 0.88f,
+                    stiffness = if (isScrubbing) 500f else 380f,
+                ),
+            )
+        }
+    }
+
+    // Even smoother sub-letter continuous 3D drum rotation while sliding thumb across [А-Я] in 1-swipe mode!
+    LaunchedEffect(isScrubbing, scrubRootX) {
+        if (isScrubbing && !localDrumDragging && !localScrubbing && scrubRootX >= 0f && railWidthPx > 20f && safeIdx >= 0) {
+            val localX = (scrubRootX - railRootLeftPx).coerceIn(0f, railWidthPx)
+            val rawContinuous = ((localX / railWidthPx) * buckets.size - 0.5f)
+                .coerceIn(0f, buckets.lastIndex.coerceAtLeast(0).toFloat())
+            // Only follow continuous X once thumb actually aligned with safeIdx (avoids jumping away from index 0 on initial touch-down)
+            val targetPos = if (abs(rawContinuous - safeIdx.toFloat()) <= 1.25f) rawContinuous else safeIdx.toFloat()
+            animateDrumSmoothlyTo(targetPos, stiffness = 520f)
+        } else if (!isScrubbing && !localScrubbing && !localDrumDragging) {
+            animateDrumSmoothlyTo(safeIdx.toFloat(), stiffness = 400f)
         }
     }
 
@@ -276,7 +303,6 @@ fun GlassContinuousAlphabetOverlay(
         }
     }
 
-    // Activate Gaussian wave arch ONLY during direct bottom A-Z bar touch scrubbing so it never moves opposite to drum swipes!
     val activeWaveScrubbing = isScrubbing || localScrubbing
     val effectiveLocalScrubX = when {
         localScrubbing -> localScrubX
@@ -297,7 +323,7 @@ fun GlassContinuousAlphabetOverlay(
         label = "glassWaveTrackReserve",
     )
 
-    Box(
+    BoxWithConstraints(
         contentAlignment = Alignment.BottomCenter,
         modifier = Modifier
             .fillMaxSize()
@@ -345,10 +371,11 @@ fun GlassContinuousAlphabetOverlay(
                                     HapticsEngine.alphabetTick(context, targetIdx)
                                     liveOnSelectIdx(targetIdx)
                                 }
-                                azScope.launch {
+                                railDrumJob?.cancel()
+                                railDrumJob = azScope.launch {
                                     drumPos.animateTo(
                                         targetIdx.toFloat(),
-                                        waveSpring(dampingRatio = 0.96f, stiffness = 520f),
+                                        waveSpring(dampingRatio = 0.94f, stiffness = 480f),
                                     ) {
                                         syncAzIdxFromDrum(value)
                                     }
@@ -373,6 +400,7 @@ fun GlassContinuousAlphabetOverlay(
                             val horizThreshold = if (startedInsideFrontCard) slop * 0.88f else slop * 0.60f
                             val ratioReq = if (startedInsideFrontCard) 1.12f else 0.78f
                             if (abs(totalDx) > horizThreshold && abs(totalDx) >= abs(totalDy) * ratioReq) {
+                                railDrumJob?.cancel()
                                 spinning = true
                                 localDrumDragging = true
                                 dragStartIdx = liveSafeIdx
@@ -403,16 +431,18 @@ fun GlassContinuousAlphabetOverlay(
             }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .padding(vertical = 14.dp)
             .testTag("glass-az-overlay"),
     ) {
+        // Inset card width slightly (leaving ~22dp on each side) so left & right 3D cylinder wings visibly peek on screen!
+        val cardWidthDp = (maxWidth - 42.dp).coerceIn(260.dp, 430.dp)
+        val cardWidthPx = with(density) { cardWidthDp.toPx() }
+        val cylinderRadiusPx = cardWidthPx * 0.90f
+
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .widthIn(max = 480.dp)
-                .fillMaxWidth()
-                .onSizeChanged { cardSlotWidthPx = it.width.toFloat().coerceAtLeast(200f) },
+            modifier = Modifier.fillMaxWidth(),
         ) {
             val cardShape = RoundedCornerShape(28.dp)
             val glassCardRimBrush = remember(isDark, accent) {
@@ -426,21 +456,13 @@ fun GlassContinuousAlphabetOverlay(
             }
             val curDrumVal = drumPos.value
             val centerRound = curDrumVal.roundToInt().coerceIn(0, buckets.lastIndex)
-            val cardWidthsPx = remember(buckets.size, cardSlotWidthPx) {
-                FloatArray(buckets.size) { cardSlotWidthPx }
-            }
-            val nonOverlappingOffsetsX = computeNonOverlappingDrumOffsets(
-                drumPos = curDrumVal,
-                cardExtentsPx = cardWidthsPx,
-                gapPx = interCardGapPx,
-            )
-            val arcRefPx = (cardSlotWidthPx * 1.15f).coerceAtLeast(240f)
             val visibleIndices = remember(centerRound, buckets.size) {
                 listOf(centerRound - 1, centerRound + 1, centerRound)
                     .distinct()
                     .filter { it in buckets.indices }
             }
 
+            // Unclipped full-width 3D Horizontal Drum Stage
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier.fillMaxWidth(),
@@ -449,13 +471,11 @@ fun GlassContinuousAlphabetOverlay(
                     key(buckets[pageIdx].letter) {
                         val bucketForPage = buckets[pageIdx]
                         val rel = pageIdx.toFloat() - curDrumVal
-                        if (abs(rel) <= 1.22f) {
+                        if (abs(rel) <= 1.28f) {
                             val isFrontCard = (pageIdx == centerRound && abs(rel) < 0.50f)
                             val signedRel = if (isRtlAz) -rel else rel
-                            val rawDeltaX = if (isRtlAz) -nonOverlappingOffsetsX[pageIdx] else nonOverlappingOffsetsX[pageIdx]
-                            val normArc = (rawDeltaX / arcRefPx).coerceIn(-1.35f, 1.35f)
-                            val curvedTx = (sin(normArc * 0.62f) / 0.62f) * arcRefPx
-                            val theta = (signedRel * 0.85f).coerceIn(-1.35f, 1.35f)
+                            val theta = (signedRel * 1.02f).coerceIn(-1.46f, 1.46f)
+                            val curvedTx = sin(theta) * cylinderRadiusPx
                             val prevB = buckets.getOrNull(pageIdx - 1)
                             val nextB = buckets.getOrNull(pageIdx + 1)
 
@@ -463,16 +483,16 @@ fun GlassContinuousAlphabetOverlay(
                                 modifier = Modifier
                                     .zIndex(if (isFrontCard) 10f else (5f - abs(rel)))
                                     .graphicsLayer {
-                                        cameraDistance = 16f * this.density
+                                        cameraDistance = 14f * this.density
                                         translationX = curvedTx
-                                        rotationY = (signedRel * 20f).coerceIn(-26f, 26f)
-                                        val cylScale = (0.86f + 0.14f * cos(theta).coerceAtLeast(0f)).coerceIn(0.84f, 1f)
+                                        rotationY = (signedRel * 32f).coerceIn(-40f, 40f)
+                                        val cylScale = (0.80f + 0.20f * cos(theta).coerceAtLeast(0f)).coerceIn(0.78f, 1f)
                                         val sc = cylScale * (1f - 0.018f * glassWaveProgress)
                                         scaleX = sc
                                         scaleY = sc
-                                        alpha = (1f - abs(rel) * 0.60f).coerceIn(0f, 1f)
+                                        alpha = (1f - abs(rel) * 0.46f).coerceIn(0f, 1f)
                                     }
-                                    .fillMaxWidth()
+                                    .width(cardWidthDp)
                                     .then(
                                         if (isFrontCard) {
                                             Modifier.onGloballyPositioned { frontCardBoundsInRoot = it.boundsInRoot() }
@@ -483,7 +503,7 @@ fun GlassContinuousAlphabetOverlay(
                                     .specularGlass(
                                         shape = cardShape,
                                         accentTint = accent,
-                                        fillAlpha = if (isDark) 0.95f else 0.97f,
+                                        fillAlpha = if (isDark) 0.96f else 0.98f,
                                         cornerRadiusDp = 28.dp,
                                         borderWidth = 0.dp,
                                     )
@@ -524,9 +544,7 @@ fun GlassContinuousAlphabetOverlay(
                                                         val target = (pageIdx - 1).coerceAtLeast(0)
                                                         HapticsEngine.alphabetTick(context, target)
                                                         onSelectIdx(target)
-                                                        azScope.launch {
-                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.96f, 520f))
-                                                        }
+                                                        animateDrumSmoothlyTo(target.toFloat(), stiffness = 380f)
                                                     }
                                                     .padding(horizontal = 8.dp),
                                             ) {
@@ -573,9 +591,7 @@ fun GlassContinuousAlphabetOverlay(
                                                         val target = (pageIdx + 1).coerceAtMost(buckets.lastIndex)
                                                         HapticsEngine.alphabetTick(context, target)
                                                         onSelectIdx(target)
-                                                        azScope.launch {
-                                                            drumPos.animateTo(target.toFloat(), waveSpring(0.96f, 520f))
-                                                        }
+                                                        animateDrumSmoothlyTo(target.toFloat(), stiffness = 380f)
                                                     }
                                                     .padding(horizontal = 8.dp),
                                             ) {
@@ -653,7 +669,7 @@ fun GlassContinuousAlphabetOverlay(
                                                     app = app,
                                                     callbacks = callbacks.copyForLibrary(),
                                                     iconSize = 46.dp,
-                                                    maxLabelWidth = 68.dp,
+                                                    maxLabelWidth = 64.dp,
                                                     labelColor = primaryText,
                                                     gridManagedGestures = !isFrontCard,
                                                     onOpened = onDismiss,
@@ -668,11 +684,13 @@ fun GlassContinuousAlphabetOverlay(
                 }
             }
 
-            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar
+            // 2. Full-Width 120Hz Horizontal Gaussian Alphabet Wave Bar (smoothly rotates the 3D drum above!)
             Box(
                 contentAlignment = Alignment.BottomCenter,
                 modifier = Modifier
+                    .widthIn(max = 480.dp)
                     .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
                     .height(waveTrackReserveHeightDp)
                     .onGloballyPositioned { waveBarBoundsInRoot = it.boundsInRoot() },
             ) {
@@ -710,11 +728,14 @@ fun GlassContinuousAlphabetOverlay(
                                     localScrubX = x
                                     val ratio = (x / railWidthPx).coerceIn(0f, 0.9999f)
                                     val idx = (ratio * buckets.size).toInt().coerceIn(0, buckets.lastIndex)
+                                    val continuousPos = (ratio * buckets.size - 0.5f)
+                                        .coerceIn(0f, buckets.lastIndex.coerceAtLeast(0).toFloat())
                                     if (idx != liveSafeIdx) {
                                         onSelectIdx(idx)
-                                        azScope.launch { drumPos.snapTo(idx.toFloat()) }
                                         HapticsEngine.alphabetTick(context, idx)
                                     }
+                                    // Smoothly rotate 3D drum continuously instead of hard-snapping!
+                                    animateDrumSmoothlyTo(continuousPos, stiffness = 460f)
                                 }
                                 updateFromX(down.position.x)
                                 while (true) {
@@ -728,6 +749,8 @@ fun GlassContinuousAlphabetOverlay(
                                     updateFromX(ptr.position.x)
                                 }
                                 localScrubbing = false
+                                // Magnetically settle onto exact integer letter center when finger lifts off A-Z bar!
+                                animateDrumSmoothlyTo(liveSafeIdx.toFloat(), stiffness = 420f)
                             }
                         },
                 ) {
@@ -884,7 +907,7 @@ fun GlassGroupOverlay(
         if (wiggling) {
             drumDragging = false
             drumPos.snapTo(safeFolderIdx.toFloat())
-        } else if (!drumDragging && abs(drumPos.value - safeFolderIdx.toFloat()) > 0.01f && !drumPos.isRunning) {
+        } else if (!drumDragging && abs(drumPos.value - safeFolderIdx.toFloat()) > 0.01f) {
             drumPos.animateTo(
                 safeFolderIdx.toFloat(),
                 waveSpring(dampingRatio = 0.96f, stiffness = 520f),

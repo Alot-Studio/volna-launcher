@@ -325,7 +325,7 @@ fun GlassDesktopFolderTile(
     }
 
     if (isEnlargedRender) {
-        val labelReserve = if (showLabel) 24.dp else 6.dp
+        val labelReserve = if (showLabel) (14.dp + with(density) { 16.sp.toDp() }) else 6.dp
         val boxSide = minOf(slotWidthDp - 14.dp, slotHeightDp - labelReserve).coerceIn(92.dp, 194.dp)
         val innerPad = (boxSide * 0.082f).coerceIn(8.dp, 13.dp)
         val quadGap = (boxSide * 0.068f).coerceIn(6.dp, 11.dp)
@@ -565,6 +565,7 @@ fun GlassDesktopFolderTile(
                     style = TextStyle(
                         color = labelColor,
                         fontSize = 12.sp,
+                        lineHeight = 15.sp,
                         fontWeight = FontWeight.Medium,
                         fontFamily = fontFamily,
                         textAlign = TextAlign.Center,
