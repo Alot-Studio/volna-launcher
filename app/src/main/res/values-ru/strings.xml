@@ -836,4 +836,10 @@
     <string name="live_ride_label">Такси</string>
     <string name="live_delivery_label">Доставка</string>
     <string name="live_pickup_code_fmt">Код %1$s</string>
+    <string name="media_feedback_like_cd">Нравится</string>
+    <string name="media_feedback_dislike_cd">Не нравится</string>
+    <string name="live_call_on_air">В эфире</string>
+    <string name="live_call_incoming">Входящий</string>
+    <string name="live_call_hold">Удержание</string>
+    <string name="live_call_mic_muted">Микрофон выкл.</string>
 </resources>

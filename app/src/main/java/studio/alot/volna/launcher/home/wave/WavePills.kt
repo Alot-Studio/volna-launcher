@@ -1838,10 +1838,11 @@ fun WaveNowPlayingPill(
         exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
     ) {
         val media = nowPlaying ?: return@AnimatedVisibility
+        val hasFeedback = media.likeControl != null || media.dislikeControl != null
         val shape = RoundedCornerShape(20.dp)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (hasFeedback) 7.dp else 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .ephemeralLiveGlass(shape, accentTint = media.accentTint, fillAlpha = 0.72f, cornerRadiusDp = 20.dp)
@@ -1853,7 +1854,7 @@ fun WaveNowPlayingPill(
                         fallbackPackage = media.packageName,
                     )
                 }
-                .padding(10.dp)
+                .padding(horizontal = 10.dp, vertical = 9.5.dp)
                 .testTag("now-playing-pill"),
         ) {
             if (media.albumArt != null) {
@@ -1895,10 +1896,24 @@ fun WaveNowPlayingPill(
                 }
             }
 
+            MediaFeedbackControlsCluster(
+                likeControl = media.likeControl,
+                dislikeControl = media.dislikeControl,
+                buttonHeight = 32.dp,
+                onLikeClick = {
+                    HapticsEngine.stage1Snap(context)
+                    LauncherNotificationHub.triggerMediaLike(context)
+                },
+                onDislikeClick = {
+                    HapticsEngine.stage1Snap(context)
+                    LauncherNotificationHub.triggerMediaDislike(context)
+                },
+            )
+
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(if (hasFeedback) 36.dp else 38.dp)
                     .clip(CircleShape)
                     .background(media.accentTint.copy(alpha = 0.24f))
                     .clickable {
@@ -1906,21 +1921,21 @@ fun WaveNowPlayingPill(
                         LauncherNotificationHub.playOrToggleMedia()
                     },
             ) {
-                PlayPauseVectorGlyph(isPlaying = media.isPlaying, size = 16.dp, color = primaryText)
+                PlayPauseVectorGlyph(isPlaying = media.isPlaying, size = 15.5.dp, color = primaryText)
             }
 
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(if (hasFeedback) 34.dp else 36.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(primaryText.copy(alpha = 0.08f))
                     .clickable {
                         HapticsEngine.stage1Snap(context)
                         LauncherNotificationHub.skipToNextTrack()
                     },
             ) {
-                SkipNextVectorGlyph(size = 15.dp, color = primaryText)
+                SkipNextVectorGlyph(size = 14.5.dp, color = primaryText)
             }
 
             if (onMinimize != null) {

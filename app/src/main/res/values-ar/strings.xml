@@ -840,4 +840,10 @@
     <string name="live_ride_label">رحلة</string>
     <string name="live_delivery_label">توصيل</string>
     <string name="live_pickup_code_fmt">الرمز %1$s</string>
+    <string name="media_feedback_like_cd">أعجبني</string>
+    <string name="media_feedback_dislike_cd">لم يعجبني</string>
+    <string name="live_call_on_air">مكالمة جارية</string>
+    <string name="live_call_incoming">مكالمة واردة</string>
+    <string name="live_call_hold">قيد الانتظار</string>
+    <string name="live_call_mic_muted">الميكروفون مكتوم</string>
 </resources>

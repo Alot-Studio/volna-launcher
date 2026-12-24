@@ -132,16 +132,24 @@ object VolnaGlassIconSynthesizer {
      */
     fun hasCoherentCentralSymbol(pixels: IntArray, width: Int, height: Int, alphaThreshold: Int = 56): Boolean {
         if (width <= 8 || height <= 8 || pixels.size < width * height) return false
+        val bounds = measureGlyphBounds(pixels, width, height, alphaThreshold) ?: return false
+
         val cx0 = (width * 0.22f).toInt().coerceIn(0, width - 1)
         val cx1 = (width * 0.78f).toInt().coerceIn(cx0 + 1, width - 1)
         val cy0 = (height * 0.22f).toInt().coerceIn(0, height - 1)
-        val cy1 = (height * 0.78f).toInt().coerceIn(cy0 + 1, height - 1)
+        // Exclude the bottom > 0.74 floor where adaptive-icon winter snowdrifts / promo banners sit
+        val cy1 = (height * 0.74f).toInt().coerceIn(cy0 + 1, height - 1)
         val cw = (cx1 - cx0 + 1).coerceAtLeast(1)
         val ch = (cy1 - cy0 + 1).coerceAtLeast(1)
         val centralArea = cw * ch
 
+        val bottomFloorStart = bounds.minY + (bounds.height * 0.72f).toInt()
+        val topCeilingEnd = bounds.minY + (bounds.height * 0.28f).toInt()
+
         var totalVisible = 0
         var centralVisible = 0
+        var bottomFloorVisible = 0
+        var topCeilingVisible = 0
         var sumY = 0.0
         for (y in 0 until height) {
             val row = y * width
@@ -154,67 +162,105 @@ object VolnaGlassIconSynthesizer {
                     if (inCY && x in cx0..cx1) {
                         centralVisible++
                     }
+                    if (y >= bottomFloorStart) bottomFloorVisible++
+                    if (y <= topCeilingEnd) topCeilingVisible++
                 }
             }
         }
         if (totalVisible < 8 || centralVisible < 4) return false
 
-        // Reject edge/bottom-heavy snowdrifts or corner ribbons where > 72% of ink sits outside the central focal square!
+        // Reject edge/bottom-heavy snowdrifts or corner ribbons where > 70% of ink sits outside the central focal window
         val centralShare = centralVisible.toFloat() / totalVisible.toFloat()
-        if (centralShare < 0.28f) return false
+        if (centralShare < 0.30f) return false
 
-        // Reject extreme bottom-weighted snowbanks (`centerOfMassY > 0.76`)
-        val comY = (sumY / totalVisible.toDouble()).toFloat() / height.toFloat()
-        if (comY !in 0.22f..0.76f) return false
+        val meanY = (sumY / totalVisible.toDouble()).toFloat()
+        val comY = meanY / height.toFloat()
+        if (comY !in 0.22f..0.74f) return false
 
-        // 8-connected BFS inside the central focal window: scattered snowflakes have tiny components (< 0.5% of window),
-        // whereas even a 1px-thin line-art icon has a connected central stroke >= 1.6% of the central focal window!
-        val visited = BooleanArray(centralArea)
-        val queue = IntArray(centralArea)
-        var largestComponent = 0
-        for (ly in 0 until ch) {
-            val gy = cy0 + ly
-            for (lx in 0 until cw) {
-                val lIdx = ly * cw + lx
-                if (visited[lIdx]) continue
-                val gx = cx0 + lx
-                if (((pixels[gy * width + gx] ushr 24) and 0xFF) < alphaThreshold) {
+        // Inside the glyph's own tight bounding box, seasonal snowglobe layers (`ЯндексGo` winter alias: bottom snowdrift
+        // + 25 tiny snowflakes above it) have `bboxComY ~ 0.82` (> 0.73), whereas every real centered symbol/triangle sits <= 0.72!
+        if (bounds.height >= (height * 0.24f).toInt()) {
+            val bboxComY = (meanY - bounds.minY.toFloat()) / bounds.height.coerceAtLeast(1).toFloat()
+            if (bboxComY !in 0.24f..0.73f) return false
+        }
+
+        fun inspectComponentsInRect(rx0: Int, ry0: Int, rx1: Int, ry1: Int): Pair<Int, Int> {
+            val rw = (rx1 - rx0 + 1).coerceAtLeast(1)
+            val rh = (ry1 - ry0 + 1).coerceAtLeast(1)
+            if (rx1 < rx0 || ry1 < ry0) return 0 to 0
+            val area = rw * rh
+            val visited = BooleanArray(area)
+            val queue = IntArray(area)
+            var best = 0
+            var count = 0
+            for (ly in 0 until rh) {
+                val gy = ry0 + ly
+                for (lx in 0 until rw) {
+                    val lIdx = ly * rw + lx
+                    if (visited[lIdx]) continue
+                    val gx = rx0 + lx
+                    if (((pixels[gy * width + gx] ushr 24) and 0xFF) < alphaThreshold) {
+                        visited[lIdx] = true
+                        continue
+                    }
+                    count++
+                    var head = 0
+                    var tail = 0
+                    queue[tail++] = lIdx
                     visited[lIdx] = true
-                    continue
-                }
-                var head = 0
-                var tail = 0
-                queue[tail++] = lIdx
-                visited[lIdx] = true
-                var compSize = 0
-                while (head < tail) {
-                    val cur = queue[head++]
-                    compSize++
-                    val curY = cur / cw
-                    val curX = cur % cw
-                    for (dy in -1..1) {
-                        val ny = curY + dy
-                        if (ny !in 0 until ch) continue
-                        for (dx in -1..1) {
-                            if (dx == 0 && dy == 0) continue
-                            val nx = curX + dx
-                            if (nx !in 0 until cw) continue
-                            val nIdx = ny * cw + nx
-                            if (!visited[nIdx]) {
-                                visited[nIdx] = true
-                                val ga = (pixels[(cy0 + ny) * width + (cx0 + nx)] ushr 24) and 0xFF
-                                if (ga >= alphaThreshold) {
-                                    queue[tail++] = nIdx
+                    var compSize = 0
+                    while (head < tail) {
+                        val cur = queue[head++]
+                        compSize++
+                        val curY = cur / rw
+                        val curX = cur % rw
+                        for (dy in -1..1) {
+                            val ny = curY + dy
+                            if (ny !in 0 until rh) continue
+                            for (dx in -1..1) {
+                                if (dx == 0 && dy == 0) continue
+                                val nx = curX + dx
+                                if (nx !in 0 until rw) continue
+                                val nIdx = ny * rw + nx
+                                if (!visited[nIdx]) {
+                                    visited[nIdx] = true
+                                    val ga = (pixels[(ry0 + ny) * width + (rx0 + nx)] ushr 24) and 0xFF
+                                    if (ga >= alphaThreshold) {
+                                        queue[tail++] = nIdx
+                                    }
                                 }
                             }
                         }
                     }
+                    if (compSize > best) best = compSize
                 }
-                if (compSize > largestComponent) largestComponent = compSize
+            }
+            return best to count
+        }
+
+        val minRequiredComp = max(6, (centralArea * 0.016f).toInt())
+        val (largestCentral, _) = inspectComponentsInRect(cx0, cy0, cx1, cy1)
+        if (largestCentral < minRequiredComp) return false
+
+        // Topological floor-drift + particle-dust guard:
+        // Preserves single connected arches/cups (`Π`, `U`, headphones) that have <= 2 connected legs,
+        // while rejecting seasonal snowdrifts / confetti where >= 45% of ink sits on the floor/ceiling
+        // AND the remaining 72% body fractures into >= 4 tiny disconnected particle islands!
+        if (bounds.height >= (height * 0.24f).toInt()) {
+            val bottomShare = bottomFloorVisible.toFloat() / totalVisible.toFloat()
+            if (bottomShare >= 0.45f) {
+                val upperBodyEnd = (bottomFloorStart - 1).coerceAtLeast(bounds.minY)
+                val (upperMaxComp, upperIslands) = inspectComponentsInRect(bounds.minX, bounds.minY, bounds.maxX, upperBodyEnd)
+                if (upperIslands >= 4 && upperMaxComp < minRequiredComp) return false
+            }
+            val topShare = topCeilingVisible.toFloat() / totalVisible.toFloat()
+            if (topShare >= 0.45f) {
+                val lowerBodyStart = (topCeilingEnd + 1).coerceAtMost(bounds.maxY)
+                val (lowerMaxComp, lowerIslands) = inspectComponentsInRect(bounds.minX, lowerBodyStart, bounds.maxX, bounds.maxY)
+                if (lowerIslands >= 4 && lowerMaxComp < minRequiredComp) return false
             }
         }
-        val minRequiredComp = max(6, (centralArea * 0.016f).toInt())
-        return largestComponent >= minRequiredComp
+        return true
     }
 
     fun isValidMonochromeMask(pixels: IntArray, width: Int, height: Int): Boolean {
@@ -854,8 +900,9 @@ object VolnaGlassIconSynthesizer {
         } else {
             0f
         }
-        // True when the icon's outer silhouette touching the glass plate is white/light (`StarLine 2` car body, `Инструменты` toolbox)
-        val hasBrightOuterSilhouette = isWhiteDominant || brightBoundaryRatio >= 0.24f
+        // True when the icon's outer silhouette touching the glass plate is white/light (`StarLine 2` car body, `Инструменты` toolbox),
+        // while requiring `medianLum >= 0.42f` so dark central glyphs with peripheral bright sparkles never invert to white-on-white!
+        val hasBrightOuterSilhouette = isWhiteDominant || (brightBoundaryRatio >= 0.24f && medianLum >= 0.42f)
 
         // Pole at t=0 (minLum) and Pole at t=1 (maxLum):
         val poleAtMin: Int
@@ -969,6 +1016,7 @@ object VolnaGlassIconSynthesizer {
         accent: Color,
         isDark: Boolean,
         resources: Resources? = null,
+        fallbackCanonicalDrawable: (() -> Drawable?)? = null,
     ): Bitmap {
         val safeSize = sizePx.coerceAtLeast(16)
         val workSize = max(safeSize, 128)
@@ -1016,6 +1064,7 @@ object VolnaGlassIconSynthesizer {
 
         // Tier 2: AdaptiveIconDrawable foreground -> dissolve white/neutral wrapper sub-plates (`CapCut`, `Цифра банк`, `МегаФон`)
         // or large full-bleed plates (`Clot Wallet`, `Дом`, `EnerGO`), while keeping floating colored badges (`VK Видео`) intact!
+        var fgRejectedAsSeasonalOverlay = false
         if (drawable is AdaptiveIconDrawable) {
             val fg = drawable.foreground
             if (fg != null) {
@@ -1034,6 +1083,45 @@ object VolnaGlassIconSynthesizer {
                         return out
                     }
                 }
+                if (!hasCoherentCentralSymbol(fgPx, workSize, workSize, alphaThreshold = 48)) {
+                    fgRejectedAsSeasonalOverlay = true
+                }
+            }
+        }
+
+        // Tier 2B: When `foreground` is a seasonal snowglobe / confetti / promo-ribbon overlay without a central symbol
+        // (`ЯндексGo` winter `<activity-alias>`), prefer the clean brand symbol from:
+        //  1) `drawable.background` alone (uncontaminated by the foreground snowbank!), OR
+        //  2) `fallbackCanonicalDrawable` (`<application android:icon>`, e.g. canonical year-round `Яндекс Go` yellow "Go")!
+        if (fgRejectedAsSeasonalOverlay && drawable is AdaptiveIconDrawable) {
+            val bg = drawable.background
+            if (bg != null) {
+                val bgOnlyBmp = Bitmap.createBitmap(workSize, workSize, Bitmap.Config.ARGB_8888)
+                val bgOnlyCanvas = Canvas(bgOnlyBmp)
+                val inset = (workSize * 0.22f).toInt()
+                drawLayerSafely(bg, bgOnlyCanvas, -inset, -inset, workSize + inset, workSize + inset, resources)
+                val bgOnlyPx = IntArray(workSize * workSize)
+                bgOnlyBmp.getPixels(bgOnlyPx, 0, workSize, 0, 0, workSize, workSize)
+                val extractedFromBgOnly = extractGlyphFromUniformPlate(
+                    pixels = bgOnlyPx,
+                    width = workSize,
+                    height = workSize,
+                    allowColoredSubPlate = true,
+                )
+                if (extractedFromBgOnly != null && drawNormalizedHarmonizedGlyph(extractedFromBgOnly, isMonochromeMask = false)) {
+                    return out
+                }
+            }
+            val canonical = fallbackCanonicalDrawable?.invoke()
+            if (canonical != null && canonical !== drawable) {
+                return synthesizeIcon(
+                    drawable = canonical,
+                    sizePx = safeSize,
+                    accent = accent,
+                    isDark = isDark,
+                    resources = resources,
+                    fallbackCanonicalDrawable = null,
+                )
             }
         }
 
@@ -1044,7 +1132,31 @@ object VolnaGlassIconSynthesizer {
         val compositeCanvas = Canvas(compositeBmp)
         if (drawable is AdaptiveIconDrawable) {
             val inset = (workSize * 0.23f).toInt()
-            listOfNotNull(drawable.background, drawable.foreground).forEach { layer ->
+            val bgHasStandaloneArtwork = if (fgRejectedAsSeasonalOverlay && drawable.background != null) {
+                val probeBmp = Bitmap.createBitmap(workSize, workSize, Bitmap.Config.ARGB_8888)
+                val probeCanvas = Canvas(probeBmp)
+                drawLayerSafely(drawable.background, probeCanvas, -inset, -inset, workSize + inset, workSize + inset, resources)
+                val probePx = IntArray(workSize * workSize)
+                probeBmp.getPixels(probePx, 0, workSize, 0, 0, workSize, workSize)
+                var minL = 1f
+                var maxL = 0f
+                for (i in probePx.indices step 4) {
+                    if (((probePx[i] ushr 24) and 0xFF) >= 180) {
+                        val l = pixelPerceptualLum(probePx[i])
+                        if (l < minL) minL = l
+                        if (l > maxL) maxL = l
+                    }
+                }
+                (maxL - minL) >= 0.18f
+            } else {
+                false
+            }
+            val layers = if (bgHasStandaloneArtwork) {
+                listOfNotNull(drawable.background)
+            } else {
+                listOfNotNull(drawable.background, drawable.foreground)
+            }
+            layers.forEach { layer ->
                 drawLayerSafely(layer, compositeCanvas, -inset, -inset, workSize + inset, workSize + inset, resources)
             }
         } else {

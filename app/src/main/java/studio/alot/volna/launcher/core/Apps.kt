@@ -143,20 +143,29 @@ private fun buildIconCacheKey(
     } else {
         ""
     }
-    return "v5:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
+    return "v6:${app.key}@$sizePx/$fullBleed/$effectivePack/$overrideKey/$dayOfMonth$glassThemeSalt"
 }
 
 /**
  * Resolves the raw unmasked `AdaptiveIconDrawable` directly from APK resources whenever OEM ROMs
  * (e.g. Xiaomi HyperOS / MIUI `IconCustomizer`) flatten `LauncherActivityInfo.getIcon` into a padded squircle bitmap.
+ * Supports `<activity-alias>` launcher components (such as `ЯндексGo`) via `queryIntentActivities` without throwing
+ * `NameNotFoundException`.
  */
 private fun loadRawUnmaskedAppDrawable(context: Context, app: AppEntry, densityDpi: Int): Drawable {
     val launcherIcon = app.info.getIcon(densityDpi)
     if (launcherIcon is AdaptiveIconDrawable) return launcherIcon
     val rawAdaptive = runCatching {
         val pm = context.packageManager
-        val actInfo = pm.getActivityInfo(app.info.componentName, 0)
-        val resId = if (actInfo.icon != 0) actInfo.icon else app.info.applicationInfo.icon
+        val resolvedAliasOrActResId = runCatching {
+            pm.getActivityInfo(app.info.componentName, 0).icon
+        }.getOrElse {
+            val probeIntent = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(app.info.componentName)
+            pm.queryIntentActivities(probeIntent, 0).firstOrNull()?.iconResource ?: 0
+        }
+        val resId = if (resolvedAliasOrActResId != 0) resolvedAliasOrActResId else app.info.applicationInfo.icon
         if (resId != 0) {
             pm.getResourcesForApplication(app.info.applicationInfo)
                 .getDrawableForDensity(resId, densityDpi, null)
@@ -166,6 +175,27 @@ private fun loadRawUnmaskedAppDrawable(context: Context, app: AppEntry, densityD
     }.getOrNull()
     return if (rawAdaptive is AdaptiveIconDrawable) rawAdaptive else launcherIcon
 }
+
+/**
+ * Loads the canonical `<application android:icon>` drawable (the clean non-seasonal icon shown in Android Settings ->
+ * "О приложении", e.g. `Яндекс Go` clean yellow "Go" when a seasonal winter `<activity-alias>` puts snow in `<foreground>`).
+ */
+private fun loadCanonicalApplicationDrawable(context: Context, app: AppEntry, densityDpi: Int): Drawable? = runCatching {
+    val pm = context.packageManager
+    val appIconRes = app.info.applicationInfo.icon
+    if (appIconRes == 0) return@runCatching null
+    val actIconRes = runCatching {
+        pm.getActivityInfo(app.info.componentName, 0).icon
+    }.getOrElse {
+        val probeIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(app.info.componentName)
+        pm.queryIntentActivities(probeIntent, 0).firstOrNull()?.iconResource ?: 0
+    }
+    if (actIconRes != 0 && actIconRes == appIconRes) return@runCatching null
+    pm.getResourcesForApplication(app.info.applicationInfo)
+        .getDrawableForDensity(appIconRes, densityDpi, null)
+}.getOrNull()
 
 private fun synthesizeBadgedVolnaGlassIcon(
     context: Context,
@@ -181,6 +211,7 @@ private fun synthesizeBadgedVolnaGlassIcon(
         accent = accent,
         isDark = isDark,
         resources = context.resources,
+        fallbackCanonicalDrawable = { loadCanonicalApplicationDrawable(context, app, densityDpi) },
     )
     return if (app.user == android.os.Process.myUserHandle()) {
         glass

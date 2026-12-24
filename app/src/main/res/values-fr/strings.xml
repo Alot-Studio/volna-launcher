@@ -832,4 +832,10 @@
     <string name="live_ride_label">Course</string>
     <string name="live_delivery_label">Livraison</string>
     <string name="live_pickup_code_fmt">Code %1$s</string>
+    <string name="media_feedback_like_cd">J’aime</string>
+    <string name="media_feedback_dislike_cd">Je n’aime pas</string>
+    <string name="live_call_on_air">En cours</string>
+    <string name="live_call_incoming">Entrant</string>
+    <string name="live_call_hold">En attente</string>
+    <string name="live_call_mic_muted">Micro coupé</string>
 </resources>

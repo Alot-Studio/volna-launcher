@@ -617,6 +617,22 @@ private fun VolnaBluetoothMusicDeckWidget(
 
             Spacer(Modifier.weight(1f))
 
+            if (nowPlaying != null) {
+                MediaFeedbackControlsCluster(
+                    likeControl = nowPlaying.likeControl,
+                    dislikeControl = nowPlaying.dislikeControl,
+                    buttonHeight = 26.dp,
+                    onLikeClick = {
+                        HapticsEngine.stage1Snap(context)
+                        LauncherNotificationHub.triggerMediaLike(context)
+                    },
+                    onDislikeClick = {
+                        HapticsEngine.stage1Snap(context)
+                        LauncherNotificationHub.triggerMediaDislike(context)
+                    },
+                )
+            }
+
             LiveAcousticEqualizerBars(
                 isPlaying = isPlaying,
                 color = cardTint,

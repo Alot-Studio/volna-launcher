@@ -161,6 +161,80 @@ data class ParsedDeviceBridgeFields(
     val sendFilesActionIndex: Int,
 )
 
+enum class MediaFeedbackKind {
+    LIKE,
+    DISLIKE,
+}
+
+data class ClassifiedMediaFeedback(
+    val kind: MediaFeedbackKind,
+    val isActive: Boolean,
+)
+
+@Immutable
+data class MediaFeedbackControl(
+    val label: String,
+    val isActive: Boolean,
+)
+
+enum class CallPhase {
+    INCOMING,
+    DIALING,
+    ACTIVE,
+    ON_HOLD,
+    SCREEN_SHARING,
+}
+
+enum class CallActionRole {
+    ANSWER,
+    HANG_UP,
+    MUTE_MIC,
+    SPEAKER_OR_AUDIO,
+    TOGGLE_VIDEO,
+    HOLD,
+    OTHER,
+}
+
+@Immutable
+data class CallControlAction(
+    val title: String,
+    val displayLabel: String,
+    val role: CallActionRole,
+    val isActiveToggle: Boolean,
+    val actionIntent: PendingIntent?,
+)
+
+@Immutable
+data class ActiveCallOrMeetingState(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val brandTint: Color,
+    val callerOrMeetingTitle: String,
+    val statusSubtitle: String,
+    val phase: CallPhase,
+    val isVideoCall: Boolean,
+    val isMutedHint: Boolean,
+    val chronometerBaseWallMs: Long?,
+    val inlineDurationBadge: String?,
+    val postTimeMs: Long,
+    val appIcon: ImageBitmap?,
+    val callerAvatar: ImageBitmap?,
+    val contentIntent: PendingIntent?,
+    val actions: List<CallControlAction> = emptyList(),
+)
+
+data class ParsedCallOrMeetingFields(
+    val defaultAppName: String,
+    val brandTintArgb: Long,
+    val callerOrMeetingTitle: String,
+    val statusSubtitle: String,
+    val phase: CallPhase,
+    val isVideoCall: Boolean,
+    val isMutedHint: Boolean,
+    val inlineDurationBadge: String?,
+)
+
 /**
  * Pure, zero-allocation-friendly & 100% JVM-unit-testable telemetry classifier and parser
  * extracting rich Turn-by-Turn Navigation (Yandex Maps, Yandex Navigator, 2GIS, Google Maps,
@@ -169,6 +243,7 @@ data class ParsedDeviceBridgeFields(
  */
 object LiveNotificationTelemetry {
 
+    const val SESSION_CALL = "call"
     const val SESSION_NAVIGATION = "nav"
     const val SESSION_RIDE_DELIVERY = "ride_delivery"
     const val SESSION_DOWNLOADS = "downloads"
@@ -1042,6 +1117,484 @@ object LiveNotificationTelemetry {
             statusLine = status,
             sendClipboardActionIndex = clipIdx,
             sendFilesActionIndex = filesIdx,
+        )
+    }
+
+    // =========================================================================
+    // Media Player Like / Dislike Classifier (Yandex Music, VK Music, YT Music,
+    // Spotify, Zvuk, MTS Music, Apple Music, Poweramp, AIMP, Media3 sessions)
+    // =========================================================================
+
+    private val CAMEL_BOUNDARY_REGEX = Regex("([a-zа-яё0-9])([A-ZА-ЯЁ])")
+
+    private val LIKE_TOKEN_REGEX = Regex(
+        "(?:^|[^a-zа-яё0-9])(like|liked|loved)(?:$|[^a-zа-яё0-9])",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val MEDIA_NON_FEEDBACK_EXCLUSIONS = listOf(
+        "shuffle", "repeat", "queue", "lyrics", "subtitle", "caption",
+        "chromecast", "airplay", "cast_button", "ic_cast", "action_cast",
+        "share", "download", "save_offline", "sleep_timer", "playback_speed",
+        "equalizer", "add_to_playlist", "open_playlist",
+        "skip_next", "skip_prev", "skip_to_", "fast_forward", "rewind",
+        "play_pause", "toggle_play", "action_play", "action_pause", "action_next",
+        "action_prev", "action_stop", "action_close", "action_dismiss",
+        "перемеш", "случайн", "повтор", "очеред", "текст песн", "субтитр",
+        "трансляц", "поделит", "скачат", "таймер", "скорост", "эквалайз",
+        "добавить в плейлист",
+    )
+
+    private val BARE_TRANSPORT_TITLES = setOf(
+        "play", "pause", "next", "previous", "prev", "stop", "close", "dismiss", "cast", "timer",
+        "воспроизвести", "играть", "пауза", "далее", "следующий", "назад", "предыдущий", "стоп", "закрыть",
+    )
+
+    private val DISLIKE_CUES = listOf(
+        "dislike", "disliked", "undislike",
+        "thumb_down", "thumbs_down", "thumbsdown", "thumbdown",
+        "not_interested", "dont_like", "don't like", "don’t like",
+        "dont_play", "don't play", "don’t play", "never_play",
+        "hide_song", "hide_track", "ban_track", "ban_song", "block_track", "block_song",
+        "heart_broken", "broken_heart", "heart_crossed", "crossed_heart", "heart_slash", "heart_off",
+        "не нравится", "дизлайк", "не рекомендовать", "не включать",
+        "пропускать трек", "скрыть трек", "больше не включать",
+    )
+
+    private val DISLIKE_ACTIVE_CUES = listOf(
+        "undislike", "remove_dislike", "cancel_dislike", "clear_dislike", "undo_dislike",
+        "убрать дизлайк", "отменить дизлайк", "отменить «не нравится»",
+    )
+
+    private val LIKE_CUES = listOf(
+        "unlike", "unfavorite", "unfavourite",
+        "heart", "favorite", "favourite",
+        "thumb_up", "thumbs_up", "thumbsup", "thumbup",
+        "add_to_collection", "remove_from_collection", "in_collection",
+        "add_to_favorites", "remove_from_favorites", "in_favorites",
+        "add_to_my_music", "remove_from_my_music",
+        "liked_songs", "add_to_library", "remove_from_library",
+        "нравится", "лайк",
+        "в избранное", "в избранном", "из избранного",
+        "моя коллекция", "в коллекцию", "в коллекции", "из коллекции",
+        "любимые треки", "в любимые", "из любимых",
+        "в мою музыку", "из моей музыки", "моей музыке",
+    )
+
+    private val LIKE_ALREADY_ACTIVE_CUES = listOf(
+        "unlike", "unfavorite", "unfavourite",
+        "remove_like", "delete_like", "clear_like", "undo_like",
+        "remove_from_", "delete_from_",
+        "in_collection", "in_favorites", "already_liked",
+        "убрать лайк", "удалить лайк",
+        "убрать из", "удалить из",
+        "из избранного", "из коллекции", "из любимых", "из моей музыки",
+        "в избранном", "в коллекции", "в моей музыке", "добавлено",
+    )
+
+    private val LIKE_INACTIVE_ADD_CUES = listOf(
+        "add_to_", "добавить в", "в избранное", "в коллекцию", "в любимые", "в мою музыку",
+    )
+
+    private fun normalizeMediaActionToken(raw: String): String =
+        CAMEL_BOUNDARY_REGEX.replace(raw.trim(), "$1_$2").lowercase(Locale.ROOT)
+
+    private fun hasFilledDrawableIconCue(iconNorm: String): Boolean {
+        if (iconNorm.isEmpty()) return false
+        val explicitlyOutlineOrOff = listOf(
+            "outline", "outlined", "border", "stroke", "unselected", "unchecked",
+            "_off", "_empty", "inactive", "disabled", "unliked",
+        ).any { iconNorm.contains(it) }
+        if (explicitlyOutlineOrOff) return false
+        return listOf(
+            "_filled", "_full", "_solid", "_active", "_selected", "_checked",
+            "_on", "_pressed", "ic_liked", "ic_disliked", "heart_red", "favorite_red",
+        ).any { iconNorm.contains(it) } || iconNorm.endsWith("filled") || iconNorm.endsWith("active")
+    }
+
+    /**
+     * Classifies a `PlaybackState.CustomAction` or media `Notification.Action` into [MediaFeedbackKind.LIKE]
+     * or [MediaFeedbackKind.DISLIKE] along with its current toggled-on (`isActive`) state, returning `null`
+     * for transport or utility controls (Shuffle, Repeat, Queue, Lyrics, Cast, Share, Download, Timer, etc.).
+     */
+    fun classifyMediaFeedbackAction(
+        actionId: String,
+        title: String,
+        iconEntryName: String = "",
+    ): ClassifiedMediaFeedback? {
+        val idNorm = normalizeMediaActionToken(actionId)
+        val titleNorm = normalizeMediaActionToken(title)
+        val iconNorm = normalizeMediaActionToken(iconEntryName)
+        if (idNorm.isEmpty() && titleNorm.isEmpty() && iconNorm.isEmpty()) return null
+        if (titleNorm in BARE_TRANSPORT_TITLES && idNorm in BARE_TRANSPORT_TITLES) return null
+
+        val combined = "$idNorm | $titleNorm | $iconNorm"
+        if (MEDIA_NON_FEEDBACK_EXCLUSIONS.any { combined.contains(it) }) return null
+
+        // 1. Check DISLIKE strictly before LIKE (`"dislike"` / `"не нравится"` contain `"like"` / `"нравится"`!)
+        val isDislike = DISLIKE_CUES.any { combined.contains(it) }
+        if (isDislike) {
+            val hasDislikedStateToken = Regex("(?:^|[^a-z0-9])disliked(?:$|[^a-z0-9])").containsMatchIn("$idNorm | $titleNorm")
+            val active = DISLIKE_ACTIVE_CUES.any { combined.contains(it) } ||
+                hasDislikedStateToken ||
+                hasFilledDrawableIconCue(iconNorm)
+            return ClassifiedMediaFeedback(MediaFeedbackKind.DISLIKE, isActive = active)
+        }
+
+        if (titleNorm in BARE_TRANSPORT_TITLES) return null
+
+        // 2. Check LIKE / Heart / Favorite / Thumbs-Up / 1-Tap Collection
+        val isLike = LIKE_CUES.any { combined.contains(it) } || LIKE_TOKEN_REGEX.containsMatchIn(combined)
+        if (isLike) {
+            val explicitActive = LIKE_ALREADY_ACTIVE_CUES.any { combined.contains(it) }
+            val explicitInactiveAdd = !explicitActive && LIKE_INACTIVE_ADD_CUES.any { "$idNorm | $titleNorm".contains(it) }
+            val hasStandaloneLikedWord = !combined.contains("liked_songs") &&
+                Regex("(?:^|[^a-z0-9])(liked|loved)(?:$|[^a-z0-9])").containsMatchIn("$idNorm | $titleNorm")
+            val active = when {
+                explicitActive -> true
+                hasFilledDrawableIconCue(iconNorm) -> true
+                explicitInactiveAdd -> false
+                hasStandaloneLikedWord -> true
+                else -> false
+            }
+            return ClassifiedMediaFeedback(MediaFeedbackKind.LIKE, isActive = active)
+        }
+
+        return null
+    }
+
+    // =========================================================================
+    // Live Phone Call, VoIP & Video Meeting Telemetry
+    // (Phone Dialers, Yandex Telemost, Google Meet, Zoom, Kontur.Talk, SaluteJazz,
+    // VK Calls, MAX, MTS Link, Teams, Discord, TrueConf, Telegram, WhatsApp)
+    // =========================================================================
+
+    private data class CallBrandSpec(
+        val defaultLabel: String,
+        val argb: Long,
+        val dedicatedDialerOrConference: Boolean,
+        val defaultVideo: Boolean,
+    )
+
+    private val KNOWN_CALL_PACKAGES: Map<String, CallBrandSpec> = mapOf(
+        // System & OEM Phone Dialers
+        "com.google.android.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.android.incallui" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.android.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.android.phone" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.android.server.telecom" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.xiaomi.incallui" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.android.contacts" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.samsung.android.incallui" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.samsung.android.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.oplus.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.oneplus.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.asus.dialer" to CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false),
+        "com.truecaller" to CallBrandSpec("Truecaller", 0xFF0087FFL, dedicatedDialerOrConference = false, defaultVideo = false),
+
+        // Video Conferencing & Workplace Platforms
+        "ru.yandex.telemost" to CallBrandSpec("Яндекс Телемост", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "com.google.android.apps.meetings" to CallBrandSpec("Google Meet", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "com.google.android.apps.tachyon" to CallBrandSpec("Google Meet", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "us.zoom.videomeetings" to CallBrandSpec("Zoom", 0xFF2D8CFFL, dedicatedDialerOrConference = true, defaultVideo = true),
+        "ru.skbkontur.talk" to CallBrandSpec("Контур.Толк", 0xFF0EA5E9L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "ru.sberbank.jazz" to CallBrandSpec("СалютДжаз", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "ru.salutejazz.app" to CallBrandSpec("СалютДжаз", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "com.vk.calls" to CallBrandSpec("ВК Звонки", 0xFF0077FFL, dedicatedDialerOrConference = true, defaultVideo = true),
+        "ru.mts.link" to CallBrandSpec("МТС Линк", 0xFFE11D48L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "ru.webinar.mobile" to CallBrandSpec("МТС Линк", 0xFFE11D48L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "com.trueconf.videochat" to CallBrandSpec("TrueConf", 0xFF0D9488L, dedicatedDialerOrConference = true, defaultVideo = true),
+        "org.jitsi.meet" to CallBrandSpec("Jitsi Meet", 0xFF2563EBL, dedicatedDialerOrConference = true, defaultVideo = true),
+        "com.cisco.wx2.android" to CallBrandSpec("Webex", 0xFF0EA5E9L, dedicatedDialerOrConference = true, defaultVideo = true),
+
+        // Messengers with VoIP & Group Calls (not dedicated: require explicit call category/style/actions!)
+        "ru.oneme.app" to CallBrandSpec("MAX", 0xFF3B82F6L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "org.telegram.messenger" to CallBrandSpec("Telegram", 0xFF2AABEE, dedicatedDialerOrConference = false, defaultVideo = false),
+        "org.telegram.messenger.web" to CallBrandSpec("Telegram", 0xFF2AABEE, dedicatedDialerOrConference = false, defaultVideo = false),
+        "org.thunderdog.challegram" to CallBrandSpec("Telegram X", 0xFF2AABEE, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.whatsapp" to CallBrandSpec("WhatsApp", 0xFF25D366L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.whatsapp.w4b" to CallBrandSpec("WhatsApp Business", 0xFF25D366L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.vkontakte.android" to CallBrandSpec("VK", 0xFF0077FFL, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.vk.im" to CallBrandSpec("VK Мессенджер", 0xFF0077FFL, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.yandex.messenger" to CallBrandSpec("Яндекс Мессенджер", 0xFF3B82F6L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.bitrix24.android" to CallBrandSpec("Битрикс24", 0xFF00AEEFL, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.microsoft.teams" to CallBrandSpec("Teams", 0xFF6366F1L, dedicatedDialerOrConference = false, defaultVideo = true),
+        "com.discord" to CallBrandSpec("Discord", 0xFF5865F2L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.viber.voip" to CallBrandSpec("Viber", 0xFF7360F2L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "org.thoughtcrime.securesms" to CallBrandSpec("Signal", 0xFF3A76F0L, dedicatedDialerOrConference = false, defaultVideo = false),
+        "com.skype.raider" to CallBrandSpec("Skype", 0xFF00AFF0L, dedicatedDialerOrConference = false, defaultVideo = true),
+    )
+
+    private val MISSED_OR_ENDED_CALL_EXCLUSIONS = listOf(
+        "пропущен", "неотвечен", "вызов завершен", "звонок завершен", "встреча завершена",
+        "вызов отклонен", "не удалось дозвониться", "абонент не отвечает",
+        "missed call", "missed video call", "call ended", "meeting ended", "call declined",
+        "wasn't answered", "no answer", "voicemail", "голосовая почта",
+    )
+
+    private val LIVE_CALL_TEXT_CUES = listOf(
+        "текущий вызов", "идет вызов", "идёт вызов", "идет звонок", "идёт звонок",
+        "активный вызов", "активный звонок", "голосовой вызов", "видеовызов", "видеозвонок",
+        "входящий вызов", "входящий звонок", "набор номера", "вызов…", "соединение…",
+        "на удержании", "вы на встрече", "идет встреча", "идёт встреча", "видеовстреча",
+        "телемост", "конференция", "в голосовом канале", "демонстрация экрана",
+        "ongoing call", "active call", "current call", "incoming call", "video call",
+        "voice call", "audio call", "in a call", "in a meeting", "ongoing meeting",
+        "dialing", "calling…", "ringing…", "on hold", "screen sharing", "presenting",
+    )
+
+    private val INLINE_CALL_CLOCK_REGEX = Regex("\\b(\\d{1,2}:\\d{2}(?::\\d{2})?)\\b")
+
+    private fun resolveCallBrand(packageName: String): CallBrandSpec? {
+        KNOWN_CALL_PACKAGES[packageName]?.let { return it }
+        return when {
+            packageName.contains(".incallui") || packageName.endsWith(".dialer") ->
+                CallBrandSpec("Телефон", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = false)
+            packageName.startsWith("ru.yandex.telemost") ->
+                CallBrandSpec("Яндекс Телемост", 0xFF10B981L, dedicatedDialerOrConference = true, defaultVideo = true)
+            packageName.startsWith("us.zoom.") ->
+                CallBrandSpec("Zoom", 0xFF2D8CFFL, dedicatedDialerOrConference = true, defaultVideo = true)
+            packageName.startsWith("ru.skbkontur.talk") ->
+                CallBrandSpec("Контур.Толк", 0xFF0EA5E9L, dedicatedDialerOrConference = true, defaultVideo = true)
+            else -> null
+        }
+    }
+
+    /**
+     * Classifies a call notification button title into a semantic [CallActionRole], compact ergonomic label,
+     * and active toggle state (e.g., `"Вкл. микрофон"` / `"Unmute"` means mic is currently muted!).
+     */
+    fun classifyCallAction(rawTitle: String): Triple<CallActionRole, String, Boolean> {
+        val clean = rawTitle.trim()
+        val lower = clean.lowercase(Locale.ROOT)
+
+        // Ringback tone auxiliary button on Xiaomi/HyperOS Dialer ("Включить звуковой сигнал вызова")
+        if (lower.contains("звуковой сигнал вызова") || lower.contains("сигнал вызова")) {
+            val isOn = lower.startsWith("выкл")
+            val shortLabel = if (isOn) "Сигнал вкл." else "Сигнал вызова"
+            return Triple(CallActionRole.OTHER, shortLabel, isOn)
+        }
+
+        // 1. Hang up / Leave meeting / Decline
+        if (listOf(
+                "заверш", "сброс", "отклон", "повесить", "выйти", "покинуть", "окончить", "отбой",
+                "hang up", "hangup", "end call", "end meeting", "leave", "decline", "reject", "disconnect",
+            ).any { lower.contains(it) }
+        ) {
+            val shortLabel = when {
+                lower.contains("выйти") || lower.contains("покинуть") -> "Выйти"
+                lower.contains("отклон") -> "Отклонить"
+                lower.contains("заверш") -> "Завершить"
+                clean.length > 16 && lower.contains("leave") -> "Leave"
+                clean.length > 16 && lower.contains("end") -> "End"
+                else -> clean.take(16)
+            }
+            return Triple(CallActionRole.HANG_UP, shortLabel, false)
+        }
+
+        // 2. Answer / Accept / Join
+        if (listOf(
+                "ответить", "принять", "подключиться",
+                "answer", "accept", "pick up",
+            ).any { lower.contains(it) }
+        ) {
+            return Triple(CallActionRole.ANSWER, clean.take(16), false)
+        }
+
+        // 3. Microphone Mute / Unmute
+        if (listOf(
+                "микрофон", "выкл. звук", "выключить звук", "вкл. звук", "включить звук", "без звука",
+                "mute", "unmute", "mic",
+            ).any { lower.contains(it) }
+        ) {
+            val currentlyMuted = lower.contains("unmute") ||
+                lower.startsWith("вкл") ||
+                lower.contains("микрофон выкл") ||
+                lower.contains("звук выкл") ||
+                lower.contains("muted")
+            val shortLabel = when {
+                currentlyMuted && (lower.contains("микрофон") || lower.contains("звук")) -> "Микрофон выкл."
+                lower.contains("микрофон") || lower.contains("звук") -> "Микрофон"
+                currentlyMuted -> "Muted"
+                else -> "Mute"
+            }
+            return Triple(CallActionRole.MUTE_MIC, shortLabel, currentlyMuted)
+        }
+
+        // 4. Speakerphone / Bluetooth / Audio route
+        if (listOf(
+                "динамик", "громк", "bluetooth", "наушник", "аудио",
+                "speaker", "earpiece", "audio",
+            ).any { lower.contains(it) }
+        ) {
+            val speakerActive = lower.startsWith("выкл") ||
+                lower.contains("динамик вкл") ||
+                lower.contains("громкая вкл") ||
+                lower.contains("speaker on") ||
+                lower.contains("speakerphone on") ||
+                lower.contains("bluetooth")
+            val shortLabel = when {
+                lower.contains("bluetooth") -> "Bluetooth"
+                lower.contains("громк") || lower.contains("динамик") -> "Динамик"
+                lower.contains("speaker") -> "Speaker"
+                else -> clean.take(16)
+            }
+            return Triple(CallActionRole.SPEAKER_OR_AUDIO, shortLabel, speakerActive)
+        }
+
+        // 5. Camera / Video toggle
+        if (listOf("камер", "видео", "camera", "video").any { lower.contains(it) }) {
+            val camOff = lower.startsWith("вкл") || lower.contains("turn on") || lower.contains("start video")
+            val shortLabel = if (lower.contains("камер") || lower.contains("видео")) "Камера" else "Video"
+            return Triple(CallActionRole.TOGGLE_VIDEO, shortLabel, !camOff)
+        }
+
+        // 6. Hold / Resume
+        if (listOf("удерж", "возобнов", "продолж", "hold", "resume").any { lower.contains(it) }) {
+            val onHold = lower.contains("возобнов") || lower.contains("продолж") || lower.contains("resume") || lower.contains("unhold")
+            return Triple(CallActionRole.HOLD, clean.take(16), onHold)
+        }
+
+        val trimmed = if (clean.length > 20) clean.take(19).trimEnd() + "…" else clean
+        return Triple(CallActionRole.OTHER, trimmed, false)
+    }
+
+    /**
+     * Detects active cellular phone calls, VoIP calls (Telegram, WhatsApp, MAX, VK, Signal, Viber),
+     * and live video meetings (Yandex Telemost, Google Meet, Zoom, Kontur.Talk, SaluteJazz, Teams, Discord)
+     * while strictly rejecting missed/ended calls and regular chat messages!
+     */
+    fun isCallOrMeetingNotification(
+        packageName: String,
+        category: String?,
+        isOngoing: Boolean,
+        isCallStyle: Boolean,
+        usesChronometer: Boolean,
+        title: String,
+        text: String,
+        subText: String = "",
+        actionTitles: List<String> = emptyList(),
+    ): Boolean {
+        val combined = "$title $text $subText".trim().lowercase(Locale.ROOT)
+        if (combined.isEmpty() && !isCallStyle) return false
+
+        if (!isCallStyle && MISSED_OR_ENDED_CALL_EXCLUSIONS.any { combined.contains(it) }) {
+            return false
+        }
+        if (isCallStyle) {
+            return true
+        }
+
+        val roles = actionTitles.map { classifyCallAction(it).first }
+        val hasHangUpAction = roles.any { it == CallActionRole.HANG_UP }
+        val hasAnswerAction = roles.any { it == CallActionRole.ANSWER }
+        val hasHangUpOrAnswerAction = hasHangUpAction || hasAnswerAction
+        val hasAudioOrMicAction = roles.any {
+            it == CallActionRole.MUTE_MIC || it == CallActionRole.SPEAKER_OR_AUDIO || it == CallActionRole.TOGGLE_VIDEO
+        }
+
+        if (category == Notification.CATEGORY_CALL && (isOngoing || hasHangUpOrAnswerAction)) {
+            return true
+        }
+
+        if (!isOngoing) return false
+
+        // Outside CATEGORY_CALL / CallStyle, require HANG_UP (or ANSWER paired with HANG_UP/DECLINE) so Russian "Ответить" (Reply) never false-triggers!
+        val hasCallTextCue = LIVE_CALL_TEXT_CUES.any { combined.contains(it) }
+        if (hasHangUpAction && (hasAudioOrMicAction || hasCallTextCue || usesChronometer || hasAnswerAction)) {
+            return true
+        }
+
+        val brand = resolveCallBrand(packageName)
+        if (brand != null && brand.dedicatedDialerOrConference) {
+            if (hasHangUpOrAnswerAction || hasAudioOrMicAction || hasCallTextCue || usesChronometer) {
+                return true
+            }
+        }
+        if (brand != null && hasCallTextCue && (usesChronometer || hasHangUpOrAnswerAction || hasAudioOrMicAction)) {
+            return true
+        }
+
+        return false
+    }
+
+    fun parseCallOrMeetingFields(
+        packageName: String,
+        fallbackAppName: String,
+        title: String,
+        text: String,
+        subText: String = "",
+        callTypeExtra: Int = 0,
+        isVideoExtra: Boolean = false,
+        actionTitles: List<String> = emptyList(),
+    ): ParsedCallOrMeetingFields {
+        val brand = resolveCallBrand(packageName)
+        val resolvedApp = brand?.defaultLabel?.takeIf { it.isNotEmpty() }
+            ?: fallbackAppName.takeIf { it.isNotBlank() }
+            ?: "Звонок"
+        val tintArgb = brand?.argb ?: 0xFF10B981L
+
+        val combinedLower = "$title $text $subText".lowercase(Locale.ROOT)
+        val classifiedActions = actionTitles.map { classifyCallAction(it) }
+        val hasAnswerBtn = classifiedActions.any { it.first == CallActionRole.ANSWER }
+
+        val phase = when {
+            callTypeExtra == 1 || hasAnswerBtn ||
+                combinedLower.contains("входящ") || combinedLower.contains("incoming") || combinedLower.contains("ringing") ->
+                CallPhase.INCOMING
+            combinedLower.contains("удержан") || combinedLower.contains("on hold") ->
+                CallPhase.ON_HOLD
+            combinedLower.contains("демонстрац") || combinedLower.contains("показ экрана") ||
+                combinedLower.contains("screen shar") || combinedLower.contains("presenting") ->
+                CallPhase.SCREEN_SHARING
+            combinedLower.contains("набор номера") || combinedLower.contains("соединени") ||
+                combinedLower.contains("вызов…") || combinedLower.contains("dialing") || combinedLower.contains("calling…") ->
+                CallPhase.DIALING
+            else -> CallPhase.ACTIVE
+        }
+
+        val isVideo = isVideoExtra ||
+            (brand?.defaultVideo == true && !combinedLower.contains("аудиозвонок") && !combinedLower.contains("голосовой")) ||
+            listOf(
+                "видео", "встреча", "телемост", "конференц", "вебинар",
+                "video", "meeting", "meet", "zoom", "conference",
+            ).any { combinedLower.contains(it) } ||
+            classifiedActions.any { it.first == CallActionRole.TOGGLE_VIDEO }
+
+        val mutedFromActions = classifiedActions.any { it.first == CallActionRole.MUTE_MIC && it.third }
+        val mutedFromText = combinedLower.contains("микрофон выкл") ||
+            combinedLower.contains("звук выкл") ||
+            combinedLower.contains("без звука") ||
+            combinedLower.contains("mic muted") ||
+            combinedLower.contains("you are muted")
+
+        val primaryCaller = listOf(title.trim(), subText.trim(), text.trim())
+            .firstOrNull { it.isNotEmpty() && !it.equals(resolvedApp, ignoreCase = true) }
+            ?: title.trim().ifEmpty { resolvedApp }
+
+        val defaultPhaseStatus = when (phase) {
+            CallPhase.INCOMING -> if (isVideo) "Входящий видеозвонок" else "Входящий вызов"
+            CallPhase.DIALING -> "Соединение…"
+            CallPhase.ON_HOLD -> "На удержании"
+            CallPhase.SCREEN_SHARING -> "Демонстрация экрана"
+            CallPhase.ACTIVE -> if (isVideo) "Видеовстреча" else "Текущий вызов"
+        }
+
+        val rawSubtitle = listOf(text.trim(), subText.trim())
+            .firstOrNull { it.isNotEmpty() && !it.equals(primaryCaller, ignoreCase = true) }
+            ?: defaultPhaseStatus
+
+        val inlineClock = INLINE_CALL_CLOCK_REGEX.find("$text $subText")?.groupValues?.getOrNull(1)
+
+        return ParsedCallOrMeetingFields(
+            defaultAppName = resolvedApp,
+            brandTintArgb = tintArgb,
+            callerOrMeetingTitle = primaryCaller,
+            statusSubtitle = rawSubtitle,
+            phase = phase,
+            isVideoCall = isVideo,
+            isMutedHint = mutedFromActions || mutedFromText,
+            inlineDurationBadge = inlineClock,
         )
     }
 }

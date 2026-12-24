@@ -16,8 +16,11 @@ import android.provider.Settings
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.UserHandle
+import android.app.Person
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.media.MediaMetadata
+import android.media.Rating
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -138,7 +141,16 @@ data class NowPlayingState(
     val accentTint: Color,
     val sessionActivity: PendingIntent?,
     val notificationIntent: PendingIntent? = null,
+    val likeControl: MediaFeedbackControl? = null,
+    val dislikeControl: MediaFeedbackControl? = null,
 )
+
+internal sealed interface MediaFeedbackDispatchTarget {
+    data class CustomActionTarget(val action: String, val extras: Bundle?) : MediaFeedbackDispatchTarget
+    data class HeartRatingTarget(val currentlyLiked: Boolean) : MediaFeedbackDispatchTarget
+    data class ThumbRatingTarget(val isThumbUp: Boolean, val currentlyActive: Boolean) : MediaFeedbackDispatchTarget
+    data class NotificationIntentTarget(val pendingIntent: PendingIntent) : MediaFeedbackDispatchTarget
+}
 
 object LauncherNotificationHub {
     private val _byPackage = MutableStateFlow<Map<String, List<InlineNotificationItem>>>(emptyMap())
@@ -149,6 +161,9 @@ object LauncherNotificationHub {
 
     private val _nowPlaying = MutableStateFlow<NowPlayingState?>(null)
     val nowPlaying: StateFlow<NowPlayingState?> = _nowPlaying
+
+    private val _activeCall = MutableStateFlow<ActiveCallOrMeetingState?>(null)
+    val activeCall: StateFlow<ActiveCallOrMeetingState?> = _activeCall
 
     private val _activeNavigation = MutableStateFlow<ActiveNavigationState?>(null)
     val activeNavigation: StateFlow<ActiveNavigationState?> = _activeNavigation
@@ -170,6 +185,9 @@ object LauncherNotificationHub {
     val connected: StateFlow<Boolean> = _connected
 
     @Volatile
+    private var lastCallPkg: String? = null
+
+    @Volatile
     private var lastNavPkg: String? = null
 
     @Volatile
@@ -180,6 +198,24 @@ object LauncherNotificationHub {
 
     @Volatile
     internal var activeMediaController: MediaController? = null
+
+    @Volatile
+    internal var activeLikeDispatch: MediaFeedbackDispatchTarget? = null
+
+    @Volatile
+    internal var activeDislikeDispatch: MediaFeedbackDispatchTarget? = null
+
+    @Volatile
+    private var optimisticTrackKey: String? = null
+
+    @Volatile
+    private var optimisticLikeOverride: Boolean? = null
+
+    @Volatile
+    private var optimisticDislikeOverride: Boolean? = null
+
+    @Volatile
+    private var optimisticUntilElapsedMs: Long = 0L
 
     fun setLiveSessionCollapsed(sessionId: String, collapsed: Boolean) {
         _collapsedLiveSessions.value = if (collapsed) {
@@ -573,12 +609,96 @@ object LauncherNotificationHub {
         }.getOrDefault(false)
     }
 
+    private fun dispatchMediaFeedbackTarget(
+        context: Context,
+        target: MediaFeedbackDispatchTarget,
+    ): Boolean {
+        val controller = activeMediaController
+        return when (target) {
+            is MediaFeedbackDispatchTarget.CustomActionTarget -> {
+                val ctrl = controller ?: return false
+                runCatching {
+                    ctrl.transportControls.sendCustomAction(target.action, target.extras)
+                    true
+                }.getOrDefault(false)
+            }
+            is MediaFeedbackDispatchTarget.HeartRatingTarget -> {
+                val ctrl = controller ?: return false
+                runCatching {
+                    val nextRating = if (target.currentlyLiked) {
+                        Rating.newUnratedRating(Rating.RATING_HEART)
+                    } else {
+                        Rating.newHeartRating(true)
+                    }
+                    ctrl.transportControls.setRating(nextRating)
+                    true
+                }.getOrDefault(false)
+            }
+            is MediaFeedbackDispatchTarget.ThumbRatingTarget -> {
+                val ctrl = controller ?: return false
+                runCatching {
+                    val nextRating = if (target.currentlyActive) {
+                        Rating.newUnratedRating(Rating.RATING_THUMB_UP_DOWN)
+                    } else {
+                        Rating.newThumbRating(target.isThumbUp)
+                    }
+                    ctrl.transportControls.setRating(nextRating)
+                    true
+                }.getOrDefault(false)
+            }
+            is MediaFeedbackDispatchTarget.NotificationIntentTarget -> {
+                fireActionClick(context, target.pendingIntent)
+            }
+        }
+    }
+
+    fun triggerMediaLike(context: Context): Boolean {
+        val cur = _nowPlaying.value ?: return false
+        val likeCtrl = cur.likeControl ?: return false
+        val target = activeLikeDispatch ?: return false
+        val nextLiked = !likeCtrl.isActive
+        optimisticTrackKey = "${cur.packageName}|${cur.title}"
+        optimisticLikeOverride = nextLiked
+        if (nextLiked && cur.dislikeControl?.isActive == true) {
+            optimisticDislikeOverride = false
+        }
+        optimisticUntilElapsedMs = SystemClock.elapsedRealtime() + 2_200L
+        _nowPlaying.value = cur.copy(
+            likeControl = likeCtrl.copy(isActive = nextLiked),
+            dislikeControl = cur.dislikeControl?.let { d ->
+                if (nextLiked && d.isActive) d.copy(isActive = false) else d
+            },
+        )
+        return dispatchMediaFeedbackTarget(context, target)
+    }
+
+    fun triggerMediaDislike(context: Context): Boolean {
+        val cur = _nowPlaying.value ?: return false
+        val dislikeCtrl = cur.dislikeControl ?: return false
+        val target = activeDislikeDispatch ?: return false
+        val nextDisliked = !dislikeCtrl.isActive
+        optimisticTrackKey = "${cur.packageName}|${cur.title}"
+        optimisticDislikeOverride = nextDisliked
+        if (nextDisliked && cur.likeControl?.isActive == true) {
+            optimisticLikeOverride = false
+        }
+        optimisticUntilElapsedMs = SystemClock.elapsedRealtime() + 2_200L
+        _nowPlaying.value = cur.copy(
+            dislikeControl = dislikeCtrl.copy(isActive = nextDisliked),
+            likeControl = cur.likeControl?.let { l ->
+                if (nextDisliked && l.isActive) l.copy(isActive = false) else l
+            },
+        )
+        return dispatchMediaFeedbackTarget(context, target)
+    }
+
     internal fun updateNotifications(
         grouped: Map<String, List<InlineNotificationItem>>,
         navigation: ActiveNavigationState?,
         downloads: List<ActiveDownloadItem>,
         deliveries: List<ActiveRideOrDeliveryState> = emptyList(),
         deviceBridge: ConnectedDeviceBridgeState? = null,
+        activeCall: ActiveCallOrMeetingState? = null,
     ) {
         latestLiveItemsByKey.clear()
         grouped.values.forEach { list ->
@@ -587,13 +707,18 @@ object LauncherNotificationHub {
         if (_byPackage.value != grouped) {
             _byPackage.value = grouped
         }
+        _activeCall.value = activeCall
         _activeNavigation.value = navigation
         _activeDownloads.value = downloads
         _activeDeliveries.value = deliveries
         _connectedDeviceBridge.value = deviceBridge
 
-        // Auto-clear collapsed flag when a session finishes or switches navigator app so the next route opens fresh!
+        // Auto-clear collapsed flag when a session finishes or switches app so the next call/route opens fresh!
         var nextCollapsed = _collapsedLiveSessions.value
+        if (activeCall == null || (lastCallPkg != null && lastCallPkg != activeCall.packageName)) {
+            nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_CALL
+        }
+        lastCallPkg = activeCall?.packageName
         if (navigation == null || (lastNavPkg != null && lastNavPkg != navigation.packageName)) {
             nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_NAVIGATION
         }
@@ -611,13 +736,56 @@ object LauncherNotificationHub {
         NotificationDots.update(grouped.keys)
     }
 
-    internal fun updateMedia(state: NowPlayingState?, controller: MediaController?) {
+    internal fun updateMedia(
+        state: NowPlayingState?,
+        controller: MediaController?,
+        likeDispatch: MediaFeedbackDispatchTarget? = null,
+        dislikeDispatch: MediaFeedbackDispatchTarget? = null,
+    ) {
         activeMediaController = controller
-        _nowPlaying.value = state
-        if (state == null || (lastMusicPkg != null && lastMusicPkg != state.packageName)) {
+        activeLikeDispatch = likeDispatch
+        activeDislikeDispatch = dislikeDispatch
+
+        val mergedState = if (state != null) {
+            val trackKey = "${state.packageName}|${state.title}"
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (trackKey == optimisticTrackKey && nowElapsed < optimisticUntilElapsedMs) {
+                val realLike = state.likeControl?.isActive
+                val realDislike = state.dislikeControl?.isActive
+                if ((optimisticLikeOverride == null || realLike == optimisticLikeOverride) &&
+                    (optimisticDislikeOverride == null || realDislike == optimisticDislikeOverride)
+                ) {
+                    optimisticUntilElapsedMs = 0L
+                    optimisticLikeOverride = null
+                    optimisticDislikeOverride = null
+                    state
+                } else {
+                    state.copy(
+                        likeControl = state.likeControl?.let { c ->
+                            optimisticLikeOverride?.let { ov -> c.copy(isActive = ov) } ?: c
+                        },
+                        dislikeControl = state.dislikeControl?.let { c ->
+                            optimisticDislikeOverride?.let { ov -> c.copy(isActive = ov) } ?: c
+                        },
+                    )
+                }
+            } else {
+                optimisticLikeOverride = null
+                optimisticDislikeOverride = null
+                state
+            }
+        } else {
+            optimisticTrackKey = null
+            optimisticLikeOverride = null
+            optimisticDislikeOverride = null
+            null
+        }
+
+        _nowPlaying.value = mergedState
+        if (mergedState == null || (lastMusicPkg != null && lastMusicPkg != mergedState.packageName)) {
             _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_MUSIC
         }
-        lastMusicPkg = state?.packageName
+        lastMusicPkg = mergedState?.packageName
     }
 
     internal fun updateConnection(isConnected: Boolean) {
@@ -626,11 +794,14 @@ object LauncherNotificationHub {
         if (!isConnected) {
             _byPackage.value = emptyMap()
             _nowPlaying.value = null
+            _activeCall.value = null
             _activeNavigation.value = null
             _activeDownloads.value = emptyList()
             _activeDeliveries.value = emptyList()
             _collapsedLiveSessions.value = emptySet()
             activeMediaController = null
+            activeLikeDispatch = null
+            activeDislikeDispatch = null
         }
     }
 
@@ -655,7 +826,16 @@ class LauncherNotificationService : NotificationListenerService() {
 
     private var mediaSessionManager: MediaSessionManager? = null
     private var trackedController: MediaController? = null
+    private data class MediaNotifFeedbackEntry(
+        val label: String,
+        val isActive: Boolean,
+        val intent: PendingIntent,
+    )
+
     private val mediaNotificationIntents = ConcurrentHashMap<String, PendingIntent>()
+    private val mediaNotifLikeByPkg = ConcurrentHashMap<String, MediaNotifFeedbackEntry>()
+    private val mediaNotifDislikeByPkg = ConcurrentHashMap<String, MediaNotifFeedbackEntry>()
+    private val appResCache = LruCache<String, Resources>(24)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastRefreshElapsedMs: Long = 0L
     private var refreshScheduled: Boolean = false
@@ -691,6 +871,20 @@ class LauncherNotificationService : NotificationListenerService() {
         }.getOrDefault("").ifEmpty { pkg.substringAfterLast('.') }
         appLabelCache.put(pkg, resolved)
         return resolved
+    }
+
+    private fun resolveCachedAppResources(pkg: String): Resources? {
+        appResCache.get(pkg)?.let { return it }
+        val res = runCatching { packageManager.getResourcesForApplication(pkg) }.getOrNull()
+        if (res != null) appResCache.put(pkg, res)
+        return res
+    }
+
+    private fun resolveDrawableEntryName(pkg: String, resId: Int): String {
+        if (resId == 0) return ""
+        return runCatching {
+            resolveCachedAppResources(pkg)?.getResourceEntryName(resId).orEmpty()
+        }.getOrDefault("")
     }
 
     private fun resolveCachedAppIcon(pkg: String): ImageBitmap? {
@@ -919,6 +1113,7 @@ class LauncherNotificationService : NotificationListenerService() {
         val items = ArrayList<InlineNotificationItem>(active.size)
         val liveDownloads = ArrayList<ActiveDownloadItem>(4)
         val liveDeliveries = ArrayList<ActiveRideOrDeliveryState>(3)
+        var bestActiveCall: ActiveCallOrMeetingState? = null
         var bestNavigation: ActiveNavigationState? = null
         var bestDeviceBridge: ConnectedDeviceBridgeState? = null
         var mediaIntentUpdated = false
@@ -930,12 +1125,53 @@ class LauncherNotificationService : NotificationListenerService() {
             val isSummary = notif.flags and Notification.FLAG_GROUP_SUMMARY != 0
             if (isSummary && (nonSummaryGroupCounts[sbn.groupKey] ?: 0) > 0) continue
 
-            // Capture original media notification contentIntent so tapping Music opens the exact player screen!
+            // Capture original media notification contentIntent + fallback Like/Dislike Notification.Actions!
             if (notif.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true) {
                 notif.contentIntent?.let { pi ->
                     if (mediaNotificationIntents.put(sbn.packageName, pi) !== pi) {
                         mediaIntentUpdated = true
                     }
+                }
+                var foundNotifLike: MediaNotifFeedbackEntry? = null
+                var foundNotifDislike: MediaNotifFeedbackEntry? = null
+                notif.actions?.forEach { act ->
+                    val actPi = act.actionIntent ?: return@forEach
+                    val actTitle = act.title?.toString()?.trim().orEmpty()
+                    val iconResId = runCatching { act.getIcon()?.resId ?: 0 }.getOrDefault(0)
+                    val iconName = resolveDrawableEntryName(sbn.packageName, iconResId)
+                    val classified = LiveNotificationTelemetry.classifyMediaFeedbackAction(
+                        actionId = "",
+                        title = actTitle,
+                        iconEntryName = iconName,
+                    )
+                    if (classified != null) {
+                        val entry = MediaNotifFeedbackEntry(
+                            label = actTitle,
+                            isActive = classified.isActive,
+                            intent = actPi,
+                        )
+                        when (classified.kind) {
+                            MediaFeedbackKind.LIKE -> if (foundNotifLike == null) foundNotifLike = entry
+                            MediaFeedbackKind.DISLIKE -> if (foundNotifDislike == null) foundNotifDislike = entry
+                        }
+                    }
+                }
+                val prevLike = if (foundNotifLike != null) {
+                    mediaNotifLikeByPkg.put(sbn.packageName, foundNotifLike)
+                } else {
+                    mediaNotifLikeByPkg.remove(sbn.packageName)
+                }
+                val prevDislike = if (foundNotifDislike != null) {
+                    mediaNotifDislikeByPkg.put(sbn.packageName, foundNotifDislike)
+                } else {
+                    mediaNotifDislikeByPkg.remove(sbn.packageName)
+                }
+                if (prevLike?.isActive != foundNotifLike?.isActive ||
+                    (prevLike == null) != (foundNotifLike == null) ||
+                    prevDislike?.isActive != foundNotifDislike?.isActive ||
+                    (prevDislike == null) != (foundNotifDislike == null)
+                ) {
+                    mediaIntentUpdated = true
                 }
                 continue
             }
@@ -969,6 +1205,160 @@ class LauncherNotificationService : NotificationListenerService() {
                         isDestructive = LiveNotificationTelemetry.isDestructiveActionTitle(actTitle),
                     )
                 }.orEmpty().take(2)
+
+            // 0. Live Phone Call, VoIP & Video Conference (Phone Dialers, Yandex Telemost, Google Meet, Zoom, Telegram/WA/MAX/VK calls)
+            val templateName = extras.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+            val isCallStyle = templateName == "android.app.Notification\$CallStyle" || extras.containsKey("android.callType")
+            val usesChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false) &&
+                !extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false)
+            val rawCallActionPairs = ArrayList<Pair<String, PendingIntent?>>(5)
+            notif.actions
+                ?.filter { it.remoteInputs.isNullOrEmpty() }
+                ?.forEach { act ->
+                    val t = act.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                    rawCallActionPairs.add(t to act.actionIntent)
+                }
+            if (isCallStyle) {
+                @Suppress("DEPRECATION")
+                fun extraPendingIntent(key: String): PendingIntent? = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        extras.getParcelable(key, PendingIntent::class.java)
+                    } else {
+                        extras.getParcelable(key) as? PendingIntent
+                    }
+                }.getOrNull()
+
+                val existingRoles = rawCallActionPairs.map { LiveNotificationTelemetry.classifyCallAction(it.first).first }
+                if (CallActionRole.ANSWER !in existingRoles) {
+                    extraPendingIntent("android.answerIntent")?.let { rawCallActionPairs.add("Ответить" to it) }
+                }
+                if (CallActionRole.HANG_UP !in existingRoles) {
+                    val declinePi = extraPendingIntent("android.declineIntent")
+                    val hangUpPi = extraPendingIntent("android.hangUpIntent")
+                    when {
+                        hangUpPi != null -> rawCallActionPairs.add("Завершить" to hangUpPi)
+                        declinePi != null -> rawCallActionPairs.add("Отклонить" to declinePi)
+                    }
+                }
+            }
+
+            val callExtraTitle = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    @Suppress("DEPRECATION")
+                    val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        extras.getParcelable(Notification.EXTRA_CALL_PERSON, Person::class.java)
+                    } else {
+                        extras.getParcelable(Notification.EXTRA_CALL_PERSON) as? Person
+                    }
+                    person?.name?.toString()?.trim()
+                } else {
+                    null
+                }
+            }.getOrNull().orEmpty()
+            val effectiveCallTitle = rawTitle.ifEmpty { callExtraTitle }
+
+            if (LiveNotificationTelemetry.isCallOrMeetingNotification(
+                    packageName = sbn.packageName,
+                    category = notif.category,
+                    isOngoing = isOngoingLike,
+                    isCallStyle = isCallStyle,
+                    usesChronometer = usesChronometer,
+                    title = effectiveCallTitle,
+                    text = plainBody,
+                    subText = subText,
+                    actionTitles = rawCallActionPairs.map { it.first },
+                )
+            ) {
+                if (bestActiveCall == null || sbn.postTime >= bestActiveCall.postTimeMs) {
+                    val appLabel = resolveCachedAppLabel(sbn.packageName)
+                    val parsedCall = LiveNotificationTelemetry.parseCallOrMeetingFields(
+                        packageName = sbn.packageName,
+                        fallbackAppName = appLabel,
+                        title = effectiveCallTitle,
+                        text = plainBody,
+                        subText = subText,
+                        callTypeExtra = extras.getInt("android.callType", 0),
+                        isVideoExtra = extras.getBoolean("android.callIsVideo", false),
+                        actionTitles = rawCallActionPairs.map { it.first },
+                    )
+                    val nowWallMs = System.currentTimeMillis()
+                    val nowElapsedMs = SystemClock.elapsedRealtime()
+                    val rawWhen = notif.`when`
+                    val resolvedChronometerWallMs: Long? = if (usesChronometer && rawWhen > 0L) {
+                        when {
+                            rawWhen in (nowWallMs - 24 * 3_600_000L)..(nowWallMs + 60_000L) -> rawWhen
+                            rawWhen in 1L..nowElapsedMs && nowElapsedMs < 100_000_000_000L -> nowWallMs - (nowElapsedMs - rawWhen)
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
+                    val personAvatar = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            @Suppress("DEPRECATION")
+                            val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                extras.getParcelable(Notification.EXTRA_CALL_PERSON, Person::class.java)
+                            } else {
+                                extras.getParcelable(Notification.EXTRA_CALL_PERSON) as? Person
+                            }
+                            person?.icon?.loadDrawable(this)?.toBitmap(96, 96)?.asImageBitmap()
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    val avatarBmp = personAvatar ?: runCatching {
+                        notif.getLargeIcon()?.loadDrawable(this)?.toBitmap(96, 96)?.asImageBitmap()
+                    }.getOrNull()
+
+                    val structuredCallActions = rawCallActionPairs
+                        .map { (actTitle, actPi) ->
+                            val (role, shortLabel, isActive) = LiveNotificationTelemetry.classifyCallAction(actTitle)
+                            CallControlAction(
+                                title = actTitle,
+                                displayLabel = shortLabel,
+                                role = role,
+                                isActiveToggle = isActive,
+                                actionIntent = actPi,
+                            )
+                        }
+                        .sortedBy { act ->
+                            when (act.role) {
+                                CallActionRole.ANSWER -> 0
+                                CallActionRole.MUTE_MIC -> 1
+                                CallActionRole.SPEAKER_OR_AUDIO -> 2
+                                CallActionRole.TOGGLE_VIDEO -> 3
+                                CallActionRole.HOLD -> 4
+                                CallActionRole.OTHER -> 5
+                                CallActionRole.HANG_UP -> 6
+                            }
+                        }
+                        .take(4)
+
+                    val primaryCallIntent = notif.contentIntent
+                        ?: notif.fullScreenIntent
+                        ?: sbn.groupKey?.let { groupSummaryIntents[it] }
+
+                    bestActiveCall = ActiveCallOrMeetingState(
+                        key = sbn.key,
+                        packageName = sbn.packageName,
+                        appName = parsedCall.defaultAppName,
+                        brandTint = Color(parsedCall.brandTintArgb),
+                        callerOrMeetingTitle = parsedCall.callerOrMeetingTitle,
+                        statusSubtitle = parsedCall.statusSubtitle,
+                        phase = parsedCall.phase,
+                        isVideoCall = parsedCall.isVideoCall,
+                        isMutedHint = parsedCall.isMutedHint,
+                        chronometerBaseWallMs = resolvedChronometerWallMs,
+                        inlineDurationBadge = parsedCall.inlineDurationBadge,
+                        postTimeMs = sbn.postTime,
+                        appIcon = resolveCachedAppIcon(sbn.packageName),
+                        callerAvatar = avatarBmp,
+                        contentIntent = primaryCallIntent,
+                        actions = structuredCallActions,
+                    )
+                }
+                continue
+            }
 
             // 1. Live File / App / Store Downloads
             if (LiveNotificationTelemetry.isDownloadNotification(
@@ -1321,6 +1711,7 @@ class LauncherNotificationService : NotificationListenerService() {
             downloads = sortedDownloads,
             deliveries = sortedDeliveries,
             deviceBridge = bestDeviceBridge,
+            activeCall = bestActiveCall,
         )
         if (mediaIntentUpdated && trackedController != null) {
             refreshMediaState()
@@ -1424,6 +1815,116 @@ class LauncherNotificationService : NotificationListenerService() {
         }
 
         val tint = extractAdaptiveAccent(scaledArt)
+
+        // Extract optional Like / Dislike controls exposed by the active music player:
+        // 1) PlaybackState.CustomAction (Yandex Music, VK Music, YouTube Music, Spotify, Zvuk, MTS Music, Media3)
+        // 2) Standard MediaSession Rating (RATING_HEART / RATING_THUMB_UP_DOWN)
+        // 3) Media Notification.Action PendingIntent fallback
+        val pbState = controller.playbackState
+        val userRating: Rating? = runCatching {
+            meta.getRating(MediaMetadata.METADATA_KEY_USER_RATING)
+        }.getOrNull()
+        val ratedHeartOn = userRating != null && userRating.ratingStyle == Rating.RATING_HEART &&
+            userRating.isRated && userRating.hasHeart()
+        val ratedThumbUp = userRating != null && userRating.ratingStyle == Rating.RATING_THUMB_UP_DOWN &&
+            userRating.isRated && userRating.isThumbUp
+        val ratedThumbDown = userRating != null && userRating.ratingStyle == Rating.RATING_THUMB_UP_DOWN &&
+            userRating.isRated && !userRating.isThumbUp
+
+        var resolvedLikeControl: MediaFeedbackControl? = null
+        var resolvedLikeDispatch: MediaFeedbackDispatchTarget? = null
+        var resolvedDislikeControl: MediaFeedbackControl? = null
+        var resolvedDislikeDispatch: MediaFeedbackDispatchTarget? = null
+
+        pbState?.customActions?.forEach { ca ->
+            val caTitle = ca.name?.toString()?.trim().orEmpty()
+            val iconName = resolveDrawableEntryName(controller.packageName, ca.icon)
+            val classified = LiveNotificationTelemetry.classifyMediaFeedbackAction(
+                actionId = ca.action.orEmpty(),
+                title = caTitle,
+                iconEntryName = iconName,
+            )
+            if (classified != null) {
+                when (classified.kind) {
+                    MediaFeedbackKind.LIKE -> if (resolvedLikeControl == null) {
+                        val active = classified.isActive || ratedHeartOn || ratedThumbUp
+                        resolvedLikeControl = MediaFeedbackControl(
+                            label = caTitle.ifEmpty { "Нравится" },
+                            isActive = active,
+                        )
+                        resolvedLikeDispatch = MediaFeedbackDispatchTarget.CustomActionTarget(ca.action, ca.extras)
+                    }
+                    MediaFeedbackKind.DISLIKE -> if (resolvedDislikeControl == null) {
+                        val active = classified.isActive || ratedThumbDown
+                        resolvedDislikeControl = MediaFeedbackControl(
+                            label = caTitle.ifEmpty { "Не нравится" },
+                            isActive = active,
+                        )
+                        resolvedDislikeDispatch = MediaFeedbackDispatchTarget.CustomActionTarget(ca.action, ca.extras)
+                    }
+                }
+            }
+        }
+
+        val sessionRatingStyle = runCatching { controller.ratingType }.getOrDefault(Rating.RATING_NONE)
+            .let { if (it != Rating.RATING_NONE) it else (userRating?.ratingStyle ?: Rating.RATING_NONE) }
+        val supportsSetRating = ((pbState?.actions ?: 0L) and PlaybackState.ACTION_SET_RATING) != 0L ||
+            sessionRatingStyle == Rating.RATING_HEART ||
+            sessionRatingStyle == Rating.RATING_THUMB_UP_DOWN
+
+        if (supportsSetRating) {
+            when (sessionRatingStyle) {
+                Rating.RATING_HEART -> if (resolvedLikeControl == null) {
+                    resolvedLikeControl = MediaFeedbackControl(
+                        label = "Нравится",
+                        isActive = ratedHeartOn,
+                    )
+                    resolvedLikeDispatch = MediaFeedbackDispatchTarget.HeartRatingTarget(currentlyLiked = ratedHeartOn)
+                }
+                Rating.RATING_THUMB_UP_DOWN -> {
+                    if (resolvedLikeControl == null) {
+                        resolvedLikeControl = MediaFeedbackControl(
+                            label = "Нравится",
+                            isActive = ratedThumbUp,
+                        )
+                        resolvedLikeDispatch = MediaFeedbackDispatchTarget.ThumbRatingTarget(
+                            isThumbUp = true,
+                            currentlyActive = ratedThumbUp,
+                        )
+                    }
+                    if (resolvedDislikeControl == null) {
+                        resolvedDislikeControl = MediaFeedbackControl(
+                            label = "Не нравится",
+                            isActive = ratedThumbDown,
+                        )
+                        resolvedDislikeDispatch = MediaFeedbackDispatchTarget.ThumbRatingTarget(
+                            isThumbUp = false,
+                            currentlyActive = ratedThumbDown,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (resolvedLikeControl == null) {
+            mediaNotifLikeByPkg[controller.packageName]?.let { fb ->
+                resolvedLikeControl = MediaFeedbackControl(
+                    label = fb.label.ifEmpty { "Нравится" },
+                    isActive = fb.isActive || ratedHeartOn || ratedThumbUp,
+                )
+                resolvedLikeDispatch = MediaFeedbackDispatchTarget.NotificationIntentTarget(fb.intent)
+            }
+        }
+        if (resolvedDislikeControl == null) {
+            mediaNotifDislikeByPkg[controller.packageName]?.let { fb ->
+                resolvedDislikeControl = MediaFeedbackControl(
+                    label = fb.label.ifEmpty { "Не нравится" },
+                    isActive = fb.isActive || ratedThumbDown,
+                )
+                resolvedDislikeDispatch = MediaFeedbackDispatchTarget.NotificationIntentTarget(fb.intent)
+            }
+        }
+
         LauncherNotificationHub.updateMedia(
             state = NowPlayingState(
                 packageName = controller.packageName,
@@ -1434,8 +1935,12 @@ class LauncherNotificationService : NotificationListenerService() {
                 accentTint = tint,
                 sessionActivity = controller.sessionActivity,
                 notificationIntent = mediaNotificationIntents[controller.packageName],
+                likeControl = resolvedLikeControl,
+                dislikeControl = resolvedDislikeControl,
             ),
             controller = controller,
+            likeDispatch = resolvedLikeDispatch,
+            dislikeDispatch = resolvedDislikeDispatch,
         )
     }
 }

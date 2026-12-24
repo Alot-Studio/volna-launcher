@@ -833,4 +833,10 @@
     <string name="live_ride_label">Ride</string>
     <string name="live_delivery_label">Delivery</string>
     <string name="live_pickup_code_fmt">Code %1$s</string>
+    <string name="media_feedback_like_cd">Like</string>
+    <string name="media_feedback_dislike_cd">Dislike</string>
+    <string name="live_call_on_air">Live</string>
+    <string name="live_call_incoming">Incoming</string>
+    <string name="live_call_hold">On hold</string>
+    <string name="live_call_mic_muted">Mic off</string>
 </resources>

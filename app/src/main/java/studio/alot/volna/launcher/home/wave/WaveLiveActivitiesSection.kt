@@ -74,9 +74,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import studio.alot.volna.launcher.R
+import studio.alot.volna.launcher.core.ActiveCallOrMeetingState
 import studio.alot.volna.launcher.core.ActiveDownloadItem
+import studio.alot.volna.launcher.core.CallActionRole
+import studio.alot.volna.launcher.core.CallPhase
 import studio.alot.volna.launcher.core.ActiveNavigationState
 import studio.alot.volna.launcher.core.ActiveRideOrDeliveryState
 import studio.alot.volna.launcher.core.RideDeliveryKind
@@ -129,6 +135,7 @@ fun WaveLiveActivitiesHub(
     modifier: Modifier = Modifier,
 ) {
     val liveEnabled = waveState.ergonomics.showLiveActivities
+    val rawCall by LauncherNotificationHub.activeCall.collectAsState()
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
     val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
@@ -137,6 +144,7 @@ fun WaveLiveActivitiesHub(
     val calendarGranted by VolnaCalendarAgendaBridge.permissionGranted.collectAsState()
     val rawCalendarEvents by VolnaCalendarAgendaBridge.upcomingEvents.collectAsState()
 
+    val activeCall = if (liveEnabled) rawCall else null
     val activeNav = if (liveEnabled) rawNav else null
     val activeDownloads = if (liveEnabled) rawDownloads else emptyList()
     val activeDeliveries = if (liveEnabled) rawDeliveries else emptyList()
@@ -145,13 +153,14 @@ fun WaveLiveActivitiesHub(
         isPinnedBluetoothMusicWidgetActive(waveState, btDevice, allApps)
     }
 
+    val callCollapsed = activeCall != null && LiveNotificationTelemetry.SESSION_CALL in collapsedSessions
     val navCollapsed = activeNav != null && LiveNotificationTelemetry.SESSION_NAVIGATION in collapsedSessions
     val rideCollapsed = activeDeliveries.isNotEmpty() && LiveNotificationTelemetry.SESSION_RIDE_DELIVERY in collapsedSessions
     val dlCollapsed = activeDownloads.isNotEmpty() && LiveNotificationTelemetry.SESSION_DOWNLOADS in collapsedSessions
     val musicCollapsed = !btMusicWidgetPinned && nowPlaying != null && LiveNotificationTelemetry.SESSION_MUSIC in collapsedSessions
     val calendarCollapsed = activeCalendarEvents.isNotEmpty() && LiveNotificationTelemetry.SESSION_CALENDAR in collapsedSessions
 
-    val hasAnyOrbitChip = navCollapsed || rideCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
+    val hasAnyOrbitChip = callCollapsed || navCollapsed || rideCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
 
     Column(
         modifier = modifier
@@ -174,6 +183,7 @@ fun WaveLiveActivitiesHub(
             exit = fadeOut(waveSpring()) + scaleOut(waveSpring(), targetScale = 0.92f) + shrinkVertically(waveSpring()),
         ) {
             WaveCollapsedLiveOrbitRow(
+                collapsedCall = if (callCollapsed) activeCall else null,
                 collapsedNav = if (navCollapsed) activeNav else null,
                 collapsedDeliveries = if (rideCollapsed) activeDeliveries else emptyList(),
                 collapsedDownloads = if (dlCollapsed) activeDownloads else emptyList(),
@@ -181,6 +191,28 @@ fun WaveLiveActivitiesHub(
                 collapsedCalendarLead = if (calendarCollapsed) activeCalendarEvents.firstOrNull() else null,
                 accent = accent,
             )
+        }
+
+        // 1b. Priority #1 Expanded Live Phone Call & Video Conference Card (Phone, Yandex Telemost, Google Meet, Zoom, Telegram/WA/MAX/VK)
+        AnimatedVisibility(
+            visible = activeCall != null && !callCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            activeCall?.let { call ->
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_CALL}:${call.key}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = { LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALL, true) },
+                ) {
+                    WaveLiveCallCard(
+                        call = call,
+                        onMinimize = {
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALL, true)
+                        },
+                    )
+                }
+            }
         }
 
         // 2. Expanded Rich Navigation Cockpit Card
@@ -380,6 +412,7 @@ private fun SwipeCollapsibleLiveContainer(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun WaveCollapsedLiveOrbitRow(
+    collapsedCall: ActiveCallOrMeetingState? = null,
     collapsedNav: ActiveNavigationState?,
     collapsedDeliveries: List<ActiveRideOrDeliveryState> = emptyList(),
     collapsedDownloads: List<ActiveDownloadItem>,
@@ -409,6 +442,67 @@ private fun WaveCollapsedLiveOrbitRow(
             .fillMaxWidth()
             .testTag("collapsed-live-orbit-row"),
     ) {
+        // 0. Minimized Active Call / Video Conference Orbit Chip (with live ticking MM:SS timer!)
+        if (collapsedCall != null) {
+            val callTint = remember(collapsedCall.brandTint, isDark) {
+                resolveAdaptiveAccent(collapsedCall.brandTint, isDarkSurface = isDark)
+            }
+            val liveTimer = rememberLiveCallTimerText(
+                chronometerBaseWallMs = collapsedCall.chronometerBaseWallMs,
+                inlineDurationBadge = collapsedCall.inlineDurationBadge,
+            )
+            val callChipText = buildString {
+                if (!liveTimer.isNullOrBlank()) {
+                    append(liveTimer)
+                    append(" · ")
+                }
+                append(collapsedCall.callerOrMeetingTitle.take(16))
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = collapsedCall.brandTint,
+                        fillAlpha = if (isDark) 0.74f else 0.88f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.95.dp, callTint.copy(alpha = 0.52f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALL, false)
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = collapsedCall.contentIntent,
+                                notificationKey = collapsedCall.key,
+                                fallbackPackage = collapsedCall.packageName,
+                            )
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("orbit-chip-call"),
+            ) {
+                if (collapsedCall.isVideoCall) {
+                    VideoCallVectorGlyph(size = 13.5.dp, color = callTint)
+                } else {
+                    PhoneVectorGlyph(size = 13.5.dp, color = callTint)
+                }
+                Text(
+                    text = callChipText,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                ExpandChevronMicroGlyph(color = callTint)
+            }
+        }
+
         // 1. Minimized Navigation Orbit Chip
         if (collapsedNav != null) {
             val navSummary = buildString {
@@ -2207,3 +2301,301 @@ internal fun RideOrDeliveryVectorGlyph(
     }
 }
 
+@Composable
+private fun rememberLiveCallTimerText(
+    chronometerBaseWallMs: Long?,
+    inlineDurationBadge: String?,
+): String? {
+    if (chronometerBaseWallMs == null) return inlineDurationBadge
+    var nowMs by remember(chronometerBaseWallMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(chronometerBaseWallMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            val remainder = 1_000L - ((nowMs - chronometerBaseWallMs).coerceAtLeast(0L) % 1_000L)
+            delay(remainder.coerceIn(200L, 1_000L))
+        }
+    }
+    return formatCallElapsedDuration(((nowMs - chronometerBaseWallMs) / 1_000L).coerceAtLeast(0L))
+}
+
+internal fun formatCallElapsedDuration(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val hrs = safe / 3_600L
+    val mins = (safe % 3_600L) / 60L
+    val secs = safe % 60L
+    return if (hrs > 0L) {
+        "%d:%02d:%02d".format(hrs, mins, secs)
+    } else {
+        "%02d:%02d".format(mins, secs)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveLiveCallCard(
+    call: ActiveCallOrMeetingState,
+    onMinimize: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val emerald = Color(0xFF10B981)
+    val amber = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val crimson = Color(0xFFEF4444)
+
+    val phaseBaseTint = when (call.phase) {
+        CallPhase.ON_HOLD -> amber
+        CallPhase.INCOMING -> emerald
+        else -> call.brandTint
+    }
+    val brandColor = remember(phaseBaseTint, isDark) {
+        resolveAdaptiveAccent(phaseBaseTint, isDarkSurface = isDark)
+    }
+
+    val liveTimerText = rememberLiveCallTimerText(
+        chronometerBaseWallMs = call.chronometerBaseWallMs,
+        inlineDurationBadge = call.inlineDurationBadge,
+    )
+
+    val pulseTransition = rememberInfiniteTransition(label = "liveCallPulse")
+    val dotPulse by pulseTransition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (call.phase == CallPhase.INCOMING) 560 else 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "liveCallDotAlpha",
+    )
+
+    val shape = RoundedCornerShape(22.dp)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = shape,
+                accentTint = brandColor,
+                fillAlpha = if (isDark) 0.73f else 0.88f,
+                cornerRadiusDp = 22.dp,
+            )
+            .border(1.dp, brandColor.copy(alpha = 0.42f), shape)
+            .clickable {
+                HapticsEngine.stage1Snap(context)
+                LauncherNotificationHub.fireNotificationClick(
+                    context = context,
+                    intent = call.contentIntent,
+                    notificationKey = call.key,
+                    fallbackPackage = call.packageName,
+                )
+            }
+            .padding(13.dp)
+            .testTag("live-call-meeting-card"),
+    ) {
+        // 1. Top Bar: App Icon + Platform Name + Optional Mic-Muted Badge + Live Ticking MM:SS Pill + Minimize
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (call.appIcon != null) {
+                Image(
+                    bitmap = call.appIcon,
+                    contentDescription = call.appName,
+                    modifier = Modifier.size(16.dp).clip(RoundedCornerShape(4.5.dp)),
+                )
+            } else if (call.isVideoCall) {
+                VideoCallVectorGlyph(size = 14.dp, color = brandColor)
+            } else {
+                PhoneVectorGlyph(size = 14.dp, color = brandColor)
+            }
+
+            Text(
+                text = call.appName,
+                color = brandColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (call.isMutedHint) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(amber.copy(alpha = if (isDark) 0.18f else 0.13f))
+                        .border(0.75.dp, amber.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.live_call_mic_muted),
+                        color = amber,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            val statusPillText = liveTimerText ?: when (call.phase) {
+                CallPhase.INCOMING -> stringResource(R.string.live_call_incoming)
+                CallPhase.ON_HOLD -> stringResource(R.string.live_call_hold)
+                else -> stringResource(R.string.live_call_on_air)
+            }
+            val pillColor = if (call.phase == CallPhase.ON_HOLD) amber else emerald
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(pillColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+                    .border(0.75.dp, pillColor.copy(alpha = 0.46f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.5.dp, vertical = 2.5.dp)
+                    .testTag("live-call-timer-pill"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.5.dp)
+                        .graphicsLayer { alpha = if (call.phase == CallPhase.ON_HOLD) 0.85f else dotPulse }
+                        .clip(CircleShape)
+                        .background(pillColor),
+                )
+                Text(
+                    text = statusPillText,
+                    color = pillColor,
+                    fontSize = 11.2.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+
+            if (onMinimize != null) {
+                MinimizeCardMicroButton(
+                    tint = brandColor,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onMinimize()
+                    },
+                )
+            }
+        }
+
+        // 2. Main Caller / Conference Room Row
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(brandColor.copy(alpha = if (isDark) 0.18f else 0.12f))
+                    .border(0.9.dp, brandColor.copy(alpha = 0.38f), RoundedCornerShape(14.dp)),
+            ) {
+                if (call.callerAvatar != null) {
+                    Image(
+                        bitmap = call.callerAvatar,
+                        contentDescription = call.callerOrMeetingTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize().clip(RoundedCornerShape(14.dp)),
+                    )
+                } else if (call.isVideoCall) {
+                    VideoCallVectorGlyph(size = 21.dp, color = brandColor)
+                } else {
+                    PhoneVectorGlyph(size = 20.dp, color = brandColor)
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.5.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = call.callerOrMeetingTitle,
+                    color = primaryText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(),
+                )
+                Text(
+                    text = call.statusSubtitle,
+                    color = MutedFrostText,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // 3. Active Call & Conference Controls (Mute, Speaker, Video, Answer, Hang Up / Leave)
+        if (call.actions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                call.actions.forEach { act ->
+                    val actTint = when {
+                        act.role == CallActionRole.HANG_UP -> crimson
+                        act.role == CallActionRole.ANSWER -> emerald
+                        act.role == CallActionRole.MUTE_MIC && act.isActiveToggle -> amber
+                        act.isActiveToggle -> brandColor
+                        else -> brandColor
+                    }
+                    val isProminent = act.role == CallActionRole.HANG_UP ||
+                        act.role == CallActionRole.ANSWER ||
+                        act.isActiveToggle
+                    val glyphTint = when {
+                        act.role == CallActionRole.HANG_UP -> crimson
+                        act.role == CallActionRole.ANSWER -> emerald
+                        act.role == CallActionRole.MUTE_MIC && act.isActiveToggle -> amber
+                        act.isActiveToggle -> brandColor
+                        else -> MutedFrostText
+                    }
+                    VolnaCompactActionPill(
+                        label = act.displayLabel,
+                        tint = actTint,
+                        prominent = isProminent,
+                        leadingGlyph = {
+                            CallActionVectorGlyph(
+                                role = act.role,
+                                isActiveToggle = act.isActiveToggle,
+                                isVideoCall = call.isVideoCall,
+                                size = 12.5.dp,
+                                color = glyphTint,
+                            )
+                        },
+                        onClick = {
+                            val sent = if (act.actionIntent != null) {
+                                LauncherNotificationHub.fireActionClick(
+                                    context = context,
+                                    actionIntent = act.actionIntent,
+                                )
+                            } else {
+                                false
+                            }
+                            if (!sent) {
+                                LauncherNotificationHub.fireNotificationClick(
+                                    context = context,
+                                    intent = call.contentIntent,
+                                    notificationKey = call.key,
+                                    fallbackPackage = call.packageName,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
