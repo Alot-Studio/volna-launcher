@@ -2376,17 +2376,19 @@ fun VolnaNotificationDetoxDialog(
                                 }
                             }
                             liveSpamPartition.allSpamItems.take(30).forEach { classified ->
-                                val app = appByPkg[classified.item.packageName]
-                                val appLabel = waveState.customNames[classified.item.packageName]
-                                    ?: app?.label
-                                    ?: classified.item.packageName.substringAfterLast('.')
-                                val bmp = app?.let { rememberAppIcon(it, iconPx) }
-                                VolnaSpamCaughtItemCard(
-                                    classified = classified,
-                                    appLabel = appLabel,
-                                    appIcon = bmp,
-                                    accent = accent,
-                                )
+                                key(classified.item.key) {
+                                    val app = appByPkg[classified.item.packageName]
+                                    val appLabel = waveState.customNames[classified.item.packageName]
+                                        ?: app?.label
+                                        ?: classified.item.packageName.substringAfterLast('.')
+                                    val bmp = app?.let { rememberAppIcon(it, iconPx) }
+                                    VolnaSpamCaughtItemCard(
+                                        classified = classified,
+                                        appLabel = appLabel,
+                                        appIcon = bmp,
+                                        accent = accent,
+                                    )
+                                }
                             }
                         }
                     } else if (activeFilter == NotifChannelFilterTab.RULES) {
@@ -2403,6 +2405,7 @@ fun VolnaNotificationDetoxDialog(
                             )
                         }
                         candidateRuleApps.forEach { pkg ->
+                            key(pkg) {
                             val app = appByPkg[pkg]
                             val appLabel = waveState.customNames[pkg] ?: app?.label ?: pkg.substringAfterLast('.')
                             val bmp = app?.let { rememberAppIcon(it, iconPx) }
@@ -2505,6 +2508,7 @@ fun VolnaNotificationDetoxDialog(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     } else if (filteredEntries.isEmpty()) {

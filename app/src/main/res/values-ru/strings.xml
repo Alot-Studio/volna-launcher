@@ -902,4 +902,12 @@
     <string name="glass_menu_spam_allow_all">Спам-фильтр: показывать всё</string>
     <string name="glass_menu_spam_to_spam">Убрать уведомления в спам-фильтр</string>
     <string name="glass_menu_spam_smart">Вернуть умный спам-фильтр</string>
+    <string name="diag_section_title">Диагностика и журнал ошибок (.txt)</string>
+    <string name="diag_section_note">Выгружает технический отчёт о версии, состоянии лаунчера и последних сбоях без личных сообщений и контактов.</string>
+    <string name="diag_save_txt_btn">Сохранить .txt</string>
+    <string name="diag_share_txt_btn">Поделиться .txt</string>
+    <string name="diag_saved_toast">Файл диагностики (.txt) сохранён</string>
+    <string name="diag_failed_toast">Не удалось сохранить файл диагностики</string>
+    <string name="diag_last_crash_label">Последний сбой (подробности в выгрузке .txt):</string>
+    <string name="safe_mode_search_hint">Быстрый поиск приложения…</string>
 </resources>

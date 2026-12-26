@@ -1933,6 +1933,16 @@ fun WaveSettingsSheet(
         }
     }
 
+    val exportDiagnosticsTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        val ok = studio.alot.volna.launcher.core.VolnaDiagnosticsExporter.writeReportToUri(context, uri)
+        Toast.makeText(
+            context,
+            if (ok) R.string.diag_saved_toast else R.string.diag_failed_toast,
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         runCatching {
@@ -4468,6 +4478,31 @@ fun WaveSettingsSheet(
                                             tone = VolnaButtonTone.Neutral,
                                             onClick = { importBackup.launch(arrayOf("application/json", "text/plain", "*/*")) },
                                             modifier = Modifier.weight(1f).testTag("backup-restore"),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    SectionHeader(stringResource(R.string.diag_section_title), primaryText)
+                                    Text(stringResource(R.string.diag_section_note), color = MutedFrostText, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        VolnaGlassButton(
+                                            text = stringResource(R.string.diag_save_txt_btn),
+                                            accent = accent,
+                                            tone = VolnaButtonTone.Tinted,
+                                            onClick = {
+                                                exportDiagnosticsTxt.launch(
+                                                    studio.alot.volna.launcher.core.VolnaDiagnosticsExporter.suggestedFileName(),
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f).testTag("diagnostics-save-txt"),
+                                        )
+                                        VolnaGlassButton(
+                                            text = stringResource(R.string.diag_share_txt_btn),
+                                            accent = accent,
+                                            tone = VolnaButtonTone.Neutral,
+                                            onClick = {
+                                                studio.alot.volna.launcher.core.VolnaDiagnosticsExporter.shareDiagnosticsTxt(context)
+                                            },
+                                            modifier = Modifier.weight(1f).testTag("diagnostics-share-txt"),
                                         )
                                     }
 

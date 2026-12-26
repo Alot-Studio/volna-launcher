@@ -898,4 +898,12 @@
     <string name="glass_menu_spam_allow_all">Anti-spam : tout afficher</string>
     <string name="glass_menu_spam_to_spam">Mettre les notifications en spam</string>
     <string name="glass_menu_spam_smart">Rétablir le filtre intelligent</string>
+    <string name="diag_section_title">Diagnostic et journal d’erreurs (.txt)</string>
+    <string name="diag_section_note">Exporte un rapport technique (version, état et erreurs) sans messages ni contacts personnels.</string>
+    <string name="diag_save_txt_btn">Enregistrer .txt</string>
+    <string name="diag_share_txt_btn">Partager .txt</string>
+    <string name="diag_saved_toast">Rapport de diagnostic (.txt) enregistré</string>
+    <string name="diag_failed_toast">Impossible d’enregistrer le diagnostic</string>
+    <string name="diag_last_crash_label">Dernière erreur (détails dans .txt) :</string>
+    <string name="safe_mode_search_hint">Rechercher une application…</string>
 </resources>

@@ -865,7 +865,7 @@
     <string name="spam_kind_manual">Muted by rule</string>
     <string name="spam_kind_manual_short">Rule</string>
     <string name="spam_capsule_title_fmt">Spam filter · %1$d</string>
-    <string name="spam_capsule_sub_safe">Kept 100%% safe in Android shade</string>
+    <string name="spam_capsule_sub_safe">Kept safe in Android shade</string>
     <string name="spam_capsule_clear_all_fmt">Clear all %1$d from shade</string>
     <string name="spam_capsule_cleared_toast">Promo noise cleared from shade</string>
     <string name="spam_capsule_inline_row_fmt">Hidden by spam filter: %1$d</string>
@@ -899,4 +899,12 @@
     <string name="glass_menu_spam_allow_all">Spam filter: show all</string>
     <string name="glass_menu_spam_to_spam">Fold notifications into spam filter</string>
     <string name="glass_menu_spam_smart">Restore smart spam filter</string>
+    <string name="diag_section_title">Diagnostics &amp; crash report (.txt)</string>
+    <string name="diag_section_note">Exports a technical report with version, health flags, and crash stacktraces without personal messages or contacts.</string>
+    <string name="diag_save_txt_btn">Save .txt</string>
+    <string name="diag_share_txt_btn">Share .txt</string>
+    <string name="diag_saved_toast">Diagnostics report (.txt) saved</string>
+    <string name="diag_failed_toast">Could not save diagnostics report</string>
+    <string name="diag_last_crash_label">Latest crash (full trace in .txt export):</string>
+    <string name="safe_mode_search_hint">Quick search app…</string>
 </resources>

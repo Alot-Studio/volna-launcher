@@ -906,4 +906,12 @@
     <string name="glass_menu_spam_allow_all">فلتر الإزعاج: إظهار الكل</string>
     <string name="glass_menu_spam_to_spam">نقل الإشعارات إلى فلتر الإزعاج</string>
     <string name="glass_menu_spam_smart">استعادة الفلتر الذكي</string>
+    <string name="diag_section_title">التشخيص وسجل الأعطال (.txt)</string>
+    <string name="diag_section_note">يُصدّر تقريراً تقنياً بالإصدار وحالة المشغّل والأعطال دون أي رسائل أو جهات اتصال شخصية.</string>
+    <string name="diag_save_txt_btn">حفظ .txt</string>
+    <string name="diag_share_txt_btn">مشاركة .txt</string>
+    <string name="diag_saved_toast">تم حفظ ملف التشخيص (.txt)</string>
+    <string name="diag_failed_toast">تعذّر حفظ ملف التشخيص</string>
+    <string name="diag_last_crash_label">آخر عطل (التفاصيل في ملف .txt):</string>
+    <string name="safe_mode_search_hint">بحث سريع عن تطبيق…</string>
 </resources>

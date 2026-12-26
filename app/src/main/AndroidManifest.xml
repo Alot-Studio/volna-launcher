@@ -311,6 +311,14 @@
             </intent-filter>
         </provider>
 
+        <!-- Zero-permission read-only FileProvider for 1-tap .txt diagnostics sharing from Safe Mode & Settings. -->
+        <provider
+            android:name=".core.VolnaDiagnosticsFileProvider"
+            android:authorities="${applicationId}.diagnostics"
+            android:enabled="true"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- Its own process, so nothing that crashed the home screen can take it down too. -->
         <activity
             android:name=".core.SafeModeActivity"

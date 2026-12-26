@@ -302,4 +302,32 @@ class VolnaSpamShieldEngineTest {
         assertTrue("ru.kinopoisk|KIND:PROMO_DEALS" in decoded.allowedSpamTypeRules)
         assertEquals(st.spamLearner.tokenWeights, decoded.spamLearner.tokenWeights)
     }
+
+    @Test
+    fun `all compiled regexes succeed and zero Android ICU incompatible inline U flags exist in main sources`() {
+        val compiled = VolnaSpamShieldEngine.allCompiledRegexes()
+        assertTrue(compiled.isNotEmpty())
+        compiled.forEachIndexed { idx, rx ->
+            assertNotNull("Compiled regex #$idx must not be null", rx)
+        }
+
+        // Guard every .kt source file under app/src/main/java against OpenJDK-only (?...U...) inline flags
+        // that throw PatternSyntaxException on Android's ICU regex engine!
+        val candidates = listOf(
+            java.io.File("src/main/java"),
+            java.io.File("app/src/main/java"),
+        )
+        val srcRoot = candidates.firstOrNull { it.isDirectory }
+        assertNotNull("Expected to locate main Kotlin source directory", srcRoot)
+        val forbiddenInlineFlag = Regex("""\(\?[a-zA-Z-]*U[a-zA-Z-]*\)""")
+        srcRoot!!.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { ktFile ->
+                val content = ktFile.readText()
+                assertFalse(
+                    "Android ICU-incompatible inline regex flag (?...U...) found in ${ktFile.path}",
+                    forbiddenInlineFlag.containsMatchIn(content),
+                )
+            }
+    }
 }

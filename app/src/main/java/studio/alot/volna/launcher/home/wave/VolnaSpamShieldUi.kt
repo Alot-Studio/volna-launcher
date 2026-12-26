@@ -146,15 +146,17 @@ fun VolnaSpamFilterCapsule(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     distinctPkgs.forEach { pkg ->
-                        val bmp = appByPkg[pkg]?.let { rememberAppIcon(it, miniIconPx) }
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(RoundedCornerShape(5.dp)),
-                            )
+                        key(pkg) {
+                            val bmp = appByPkg[pkg]?.let { rememberAppIcon(it, miniIconPx) }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(5.dp)),
+                                )
+                            }
                         }
                     }
                 }

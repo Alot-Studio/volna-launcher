@@ -33,6 +33,7 @@
 # 3. Core Android Manifest Entry Points & Isolated :safe Crash-Recovery Process
 -keep class studio.alot.volna.launcher.core.HomeActivity { *; }
 -keep class studio.alot.volna.launcher.core.SafeModeActivity { *; }
+-keep class studio.alot.volna.launcher.core.VolnaDiagnosticsFileProvider { *; }
 -keep class studio.alot.volna.launcher.core.LauncherNotificationService { *; }
 -keep class studio.alot.volna.launcher.core.LauncherAccessibilityService { *; }
 -keep class studio.alot.volna.launcher.wallpaper.VolnaAuroraLiveWallpaperService { *; }

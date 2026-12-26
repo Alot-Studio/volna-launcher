@@ -46,10 +46,7 @@ data class ChannelSpamFeedback(
 )
 
 /**
- * Ultra-compact (`~2–16 KB`) per-user sequential online learner persisted inside [WaveLauncherState] & backups:
- * - Learns per-`(packageName, channelId)` dismiss-vs-open preferences.
- * - Learns hashed character/stem n-gram weights (`2048` FNV-1a buckets, sparse map capped at 512 strongest buckets).
- * - Tracks consecutive `×` dismissals on promo-suspicious notifications to offer a 1-tap auto-hide prompt at 3×.
+ * Ultra-compact (`~2–16 KB`) per-user sequential online learner persisted inside [WaveLauncherState] & backups.
  */
 @Serializable
 data class VolnaSpamLearnerState(
@@ -97,27 +94,12 @@ data class VolnaPartitionedNotifications(
 )
 
 /**
- * 4-Layer On-Device Notification Spam Shield (`< 0.05 ms` CPU, `~16 KB` RAM, zero network calls, zero `cancelNotification` loss):
+ * 4-Layer On-Device Notification Spam Shield (`< 0.05 ms` CPU, `~16 KB` RAM, zero network calls, zero `cancelNotification` loss).
  *
- * 1. **Layer 1 — Iron Transactional & Human Immunity**:
- *    Protects `RemoteInput` live chats, conversations, calls/alarms/reminders/transport, ongoing foreground tasks,
- *    user-starred `★ Priority` channels, 4–8 digit OTP & pickup point (`ПВЗ`) codes, order/parcel/account IDs,
- *    real payment/balance transactions (`₽ / $ / € / ₸`), and courier/delivery arrival statuses.
- *    Immune notifications NEVER get hidden and NEVER poison the online learner when dismissed with `×`.
- *
- * 2. **Layer 2 — Dark-Pattern Spoofing & CTA Anatomy Detector**:
- *    Catches commercial/shopping apps mimicking missed calls or urgent messages (`"(1) пропущенный 📞"`),
- *    trailing CTA arrows (`"Посмотреть →"`, `"Заглянуть на шопинг →"`, `"… →"`), curiosity hooks that evade
- *    classic `"скидка"` stop-words (`"Специально для вас 🤗"`, `"Корзина наполнится 🛒"`, `"Их особенно хвалят 💬"`),
- *    headline marketing emojis without concrete digits, and multi-push channel bursts.
- *
- * 3. **Layer 3 — Per-User Sequential Online Learner**:
- *    Adapts from explicit user behavior (`×` dismisses on non-immune promo-suspicious items vs `-3×` rehabilitation
- *    whenever the user taps/opens a notification or pulls it onto Home).
- *
- * 4. **Layer 4 — Symmetric Two-Way User Rules (Type & Entire App)**:
- *    Lets the user pull out or push into spam either a specific semantic type (`Акции и подборки`, `Кликбейт`, `Рассылки`)
- *    or an entire application (`Показывать всё` / `Умный фильтр` / `Всё в спам`) in 1 tap.
+ * IMPORTANT ANDROID ICU NOTE:
+ * Android's ICU regex engine only supports inline flags `(?idmsux)` and throws `PatternSyntaxException` on OpenJDK-only inline uppercase-U flag.
+ * All patterns below strictly use standard `(?iu)` with explicit `[a-zа-яё0-9]` classes so behavior is 100% identical
+ * across Android ART (API 26..37) and desktop OpenJDK JUnit tests, wrapped in [safeRegex] so `<clinit>` can never throw.
  */
 object VolnaSpamShieldEngine {
 
@@ -126,6 +108,14 @@ object VolnaSpamShieldEngine {
     private const val MAX_SPARSE_WEIGHTS = 512
     private const val MIN_BASE_SUSPICION_FOR_DISMISS_LEARNING = 14
     private const val AUTO_PROMPT_CONSECUTIVE_DISMISSES = 3
+
+    private const val W = "[a-zа-яё0-9]"
+    private const val B0 = "(?:^|[^a-zа-яё0-9])"
+    private const val B1 = "(?=$|[^a-zа-яё0-9])"
+
+    private fun safeRegex(pattern: String): Regex? = runCatching { Regex(pattern) }.getOrNull()
+    private fun Regex?.matchesIn(input: CharSequence): Boolean = this?.containsMatchIn(input) == true
+    private fun Regex?.matchesFull(input: CharSequence): Boolean = this?.matches(input) == true
 
     private val HARD_SAFETY_CATEGORIES = setOf(
         Notification.CATEGORY_CALL,
@@ -158,40 +148,40 @@ object VolnaSpamShieldEngine {
     )
 
     // Layer 1: OTP, Pickup Point (ПВЗ), Order IDs, Account Balances, Real Financial Ops & Logistics
-    private val OTP_OR_PICKUP_CODE_REGEX = Regex(
-        """(?iuU)(\b(код|code|парол[ьяюе]?|pin|пин|пвз|выдач[аиеу]|получени[яею]|подтверждени[яею]|проверочн\w*|одноразов\w*|otp|cvv)\b[^\n\d]{0,28}\b\d{3,8}\b|\b\d{4,8}\b[^\n]{0,24}\b(код|code|otp|пвз|для\s+входа|для\s+подтвержд|никому\s+не\s+сообщай|выдач[аие]))""",
+    internal val OTP_OR_PICKUP_CODE_REGEX = safeRegex(
+        """(?iu)(${B0}(?:код|code|парол[ьяюе]?|pin|пин|пвз|выдач[аиеу]|получени[яею]|подтверждени[яею]|проверочн${W}*|одноразов${W}*|otp|cvv)${B1}[^\n\d]{0,28}(?:^|[^\d])\d{3,8}(?=$|[^\d])|(?:^|[^\d])\d{4,8}(?=$|[^\d])[^\n]{0,24}${B0}(?:код|code|otp|пвз|для\s+входа|для\s+подтвержд|никому\s+не\s+сообщай|выдач[аие]))""",
     )
 
-    private val ORDER_OR_ACCOUNT_ID_REGEX = Regex(
-        """(?iuU)\b(заказ\w*|отправлени\w*|посылк\w*|доставк\w*|рейс\w*|билет\w*|бронь|бронировани\w*|лицевой\s+сч[её]т|л/?с|договор\w*|сч[её]т\s+на\s+оплату|order|parcel|shipment|tracking|invoice)\b[\s:№#-]{0,8}[a-zа-я0-9-]*\d{3,}""",
+    internal val ORDER_OR_ACCOUNT_ID_REGEX = safeRegex(
+        """(?iu)${B0}(?:заказ${W}*|отправлени${W}*|посылк${W}*|доставк${W}*|рейс${W}*|билет${W}*|бронь|бронировани${W}*|лицевой\s+сч[её]т|л/?с|договор${W}*|сч[её]т\s+на\s+оплату|order|parcel|shipment|tracking|invoice)${B1}[\s:№#-]{0,8}[a-zа-яё0-9-]*\d{3,}""",
     )
 
-    private val CURRENCY_AMOUNT_REGEX = Regex(
-        """(?iuU)\b\d[\d\s.,]{0,11}\s*(₽|руб\.?|р\.|usd|\$|€|eur|₸|kzt|byn)\b""",
+    internal val CURRENCY_AMOUNT_REGEX = safeRegex(
+        """(?iu)(?:^|[^\d])\d[\d\s.,]{0,11}\s*(?:₽|руб\.?|р\.|usd|\$|€|eur|₸|kzt|byn)${B1}""",
     )
 
-    private val REAL_FINANCE_OPERATION_REGEX = Regex(
-        """(?iuU)\b(покупк\w*|оплат\w+|оплачен\w*|списан\w*|зачислен\w*|перевод\w*|баланс\w*|остаток|доступно|возврат\w*|чек\b|сняти[ея]|пополнени\w*|автоплат[её]ж\w*|выписк\w*|плат[её]ж\s+(выполнен|принят|прош[её]л)|лицевой\s+сч[её]т|charged|payment\s+received|paid|balance|refund\w*|transfer)\b""",
+    internal val REAL_FINANCE_OPERATION_REGEX = safeRegex(
+        """(?iu)${B0}(?:покупк${W}*|оплат${W}+|оплачен${W}*|списан${W}*|зачислен${W}*|перевод${W}*|баланс${W}*|остаток|доступно|возврат${W}*|чек${B1}|сняти[ея]|пополнени${W}*|автоплат[её]ж${W}*|выписк${W}*|плат[её]ж\s+(?:выполнен|принят|прош[её]л)|лицевой\s+сч[её]т|charged|payment\s+received|paid|balance|refund${W}*|transfer)${B1}""",
     )
 
-    private val PROMO_FINANCE_BAIT_REGEX = Regex(
-        """(?iuU)\b(кешбэк\s+до|кэшбэк\s+до|скидк[аиу]\s+(до|на)|выгод[аыу]\s+до|купон\s+на|промокод\s+на|дарим\s+\d|розыгрыш|выиграй\w*|приз\w*)\b""",
+    internal val PROMO_FINANCE_BAIT_REGEX = safeRegex(
+        """(?iu)${B0}(?:кешбэк\s+до|кэшбэк\s+до|скидк[аиу]\s+(?:до|на)|выгод[аыу]\s+до|купон\s+на|промокод\s+на|дарим\s+\d|розыгрыш|выиграй${W}*|приз${W}*)${B1}""",
     )
 
-    private val DELIVERY_READINESS_REGEX = Regex(
-        """(?iuU)\b(готов[аоы]?\s+к\s+выдач\w*|доставлен[аоы]?|ожидает\s+в\s+(пвз|пункт\w*)|пункт\w*\s+выдачи|срок\s+хранени\w*|хранени[ея]\s+до|курьер\s+(уже|в\s+пути|назначен|прибудет|будет|подъехал|у\s+двери)|водитель\s+(на\s+месте|в\s+пути|ожидает)|машина\s+(ожидает|подана)|выходите)\b""",
+    internal val DELIVERY_READINESS_REGEX = safeRegex(
+        """(?iu)${B0}(?:готов[аоы]?\s+к\s+выдач${W}*|доставлен[аоы]?|ожидает\s+в\s+(?:пвз|пункт${W}*)|пункт${W}*\s+выдачи|срок\s+хранени${W}*|хранени[ея]\s+до|курьер\s+(?:уже|в\s+пути|назначен|прибудет|будет|подъехал|у\s+двери)|водитель\s+(?:на\s+месте|в\s+пути|ожидает)|машина\s+(?:ожидает|подана)|выходите)${B1}""",
     )
 
     // Layer 2: Cross-category spoofing (fake missed calls / fake messages from shopping/commercial apps)
-    private val FAKE_COMM_SPOOF_TITLE_REGEX = Regex(
-        """(?iuU)(^\s*\(\d+\)\s*пропущен\w*|\bпропущенн\w+\s*(вызов|звонок)?|\bвходящий\s+вызов|\bвам\s+(новое\s+)?(сообщени\w*|письмо|голосовое)|\bнепрочитанн\w+\s+сообщ|\bmissed\s+call|\bnew\s+voicemail)""",
+    internal val FAKE_COMM_SPOOF_TITLE_REGEX = safeRegex(
+        """(?iu)(?:^\s*\(\d+\)\s*пропущен${W}*|${B0}пропущенн${W}+\s*(?:вызов|звонок)?|${B0}входящий\s+вызов|${B0}вам\s+(?:новое\s+)?(?:сообщени${W}*|письмо|голосовое)|${B0}непрочитанн${W}+\s+сообщ|${B0}missed\s+call|${B0}new\s+voicemail)""",
     )
 
     private val SPOOF_COMM_EMOJIS = listOf("📞", "📲", "☎", "💬", "📩", "📨")
 
     // Trailing CTA arrows ("Посмотреть →", "Заглянуть на шопинг →", "... →")
-    private val TRAILING_CTA_ARROW_REGEX = Regex(
-        """(?iuU)((→|➡|➔|➜|⟶|»)\s*$|(\b(посмотреть|заглянуть|открыть|выбрать|купить|забрать|перейти|успеть|жми|подробнее|смотреть|заказать|попробовать)\b[^\n]{0,22}(→|➡|➔|➜|⟶|»|›)))""",
+    internal val TRAILING_CTA_ARROW_REGEX = safeRegex(
+        """(?iu)(?:(?:→|➡|➔|➜|⟶|»)\s*$|(${B0}(?:посмотреть|заглянуть|открыть|выбрать|купить|забрать|перейти|успеть|жми|подробнее|смотреть|заказать|попробовать)${B1}[^\n]{0,22}(?:→|➡|➔|➜|⟶|»|›)))""",
     )
 
     private val EXPLICIT_PROMO_STEMS = listOf(
@@ -202,8 +192,8 @@ object VolnaSpamShieldEngine {
     )
 
     // Soft curiosity / recommendation copywriting hooks that deliberately avoid the word "скидка"
-    private val CURIOSITY_HOOK_REGEX = Regex(
-        """(?iuU)(специально\s+для\s+вас|только\s+для\s+вас|корзина\s+наполн\w*|их\s+особенно\s+хвалят|остались\s+довольны|миллион\w*\s+(товар\w*|покупател\w*)|остановиться\s+сложно|ждут\s+вас|заглянуть\s+на\s+шопинг|вам\s+особенно\s+понрав\w*|в\s+одной\s+подборке|мы\s+подобрали|собрали\s+в\s+одном\s+разделе|присмотритесь|успейте\s+(забрать|купить)|не\s+упустите|товары\s+дня|новинки\s+для\s+вас|подборк[аиеу]\s+(товар|для|дня)|персональн\w+\s+предлож)""",
+    internal val CURIOSITY_HOOK_REGEX = safeRegex(
+        """(?iu)(?:специально\s+для\s+вас|только\s+для\s+вас|корзина\s+наполн${W}*|их\s+особенно\s+хвалят|остались\s+довольны|миллион${W}*\s+(?:товар${W}*|покупател${W}*)|остановиться\s+сложно|ждут\s+вас|заглянуть\s+на\s+шопинг|вам\s+особенно\s+понрав${W}*|в\s+одной\s+подборке|мы\s+подобрали|собрали\s+в\s+одном\s+разделе|присмотритесь|успейте\s+(?:забрать|купить)|не\s+упустите|товары\s+дня|новинки\s+для\s+вас|подборк[аиеу]\s+(?:товар|для|дня)|персональн${W}+\s+предлож)""",
     )
 
     private val PROMO_CHANNEL_NAME_STEMS = listOf(
@@ -215,10 +205,27 @@ object VolnaSpamShieldEngine {
         "🤗", "🛒", "🛍", "🎁", "🔥", "✨", "💥", "🎉", "😍", "🤩", "💸", "💰", "⚡", "🥳", "😉", "😏", "👀",
     )
 
-    private val CONCRETE_DIGIT_REGEX = Regex("""\d""")
+    internal val CONCRETE_DIGIT_REGEX = safeRegex("""\d""")
 
-    private val GROUP_SUMMARY_GENERIC_REGEX = Regex(
-        """(?iuU)^\s*(\d+\s+(нов\w+\s+)?(уведомлени\w*|сообщени\w*|писем|письм\w*|new\s+messages?|notifications?|messages?))\s*$""",
+    internal val GROUP_SUMMARY_GENERIC_REGEX = safeRegex(
+        """(?iu)^\s*\d+\s+(?:нов${W}+\s+)?(?:уведомлени${W}*|сообщени${W}*|писем|письм${W}*|new\s+messages?|notifications?|messages?)\s*$""",
+    )
+
+    private val TOKEN_SPLIT_REGEX = safeRegex("""[^a-zа-я0-9→➡»]+""")
+
+    internal fun allCompiledRegexes(): List<Regex?> = listOf(
+        OTP_OR_PICKUP_CODE_REGEX,
+        ORDER_OR_ACCOUNT_ID_REGEX,
+        CURRENCY_AMOUNT_REGEX,
+        REAL_FINANCE_OPERATION_REGEX,
+        PROMO_FINANCE_BAIT_REGEX,
+        DELIVERY_READINESS_REGEX,
+        FAKE_COMM_SPOOF_TITLE_REGEX,
+        TRAILING_CTA_ARROW_REGEX,
+        CURIOSITY_HOOK_REGEX,
+        CONCRETE_DIGIT_REGEX,
+        GROUP_SUMMARY_GENERIC_REGEX,
+        TOKEN_SPLIT_REGEX,
     )
 
     fun buildTypeRuleKey(packageName: String, kind: VolnaSpamKind): String =
@@ -247,7 +254,6 @@ object VolnaSpamShieldEngine {
 
     /**
      * Checks Layer 1 Iron Transactional & Human Immunity.
-     * Any matching notification is guaranteed visible on Home (`score = 0`) and never poisons `×` dismissals.
      */
     fun hasTransactionalOrHumanImmunity(
         item: InlineNotificationItem,
@@ -259,36 +265,26 @@ object VolnaSpamShieldEngine {
         if (NotificationOverloadAnalyzer.isChannelPriority(item.packageName, item.channelId, priorityChannels)) {
             return true
         }
-        // Direct inline reply (RemoteInput) is the gold-standard Android signal of a real human chat/messenger
         if (item.actions.any { it.supportsInlineReply }) return true
 
         val combined = "${item.title} ${item.text}".trim()
-        val hasTrailingArrow = TRAILING_CTA_ARROW_REGEX.containsMatchIn(combined)
+        val hasTrailingArrow = TRAILING_CTA_ARROW_REGEX.matchesIn(combined)
 
-        // Android 11+ Ranking conversation shortcut (unless abused by a promo category / CTA arrow)
         if (item.isConversation && item.category !in PROMO_ANDROID_CATEGORIES && !hasTrailingArrow) {
             return true
         }
-
         if (combined.isEmpty()) return false
 
-        // 1. OTP / Verification / Pickup Point (ПВЗ) codes
-        if (OTP_OR_PICKUP_CODE_REGEX.containsMatchIn(combined)) return true
+        if (OTP_OR_PICKUP_CODE_REGEX.matchesIn(combined)) return true
+        if (ORDER_OR_ACCOUNT_ID_REGEX.matchesIn(combined)) return true
+        if (DELIVERY_READINESS_REGEX.matchesIn(combined)) return true
 
-        // 2. Order / Parcel / Flight / Personal Account (ЛС) numbers
-        if (ORDER_OR_ACCOUNT_ID_REGEX.containsMatchIn(combined)) return true
-
-        // 3. Courier / Pickup Point delivery readiness
-        if (DELIVERY_READINESS_REGEX.containsMatchIn(combined)) return true
-
-        // 4. Real Financial Operations & Account Balances (excluding "скидка до 500 ₽" promo bait)
-        if (CURRENCY_AMOUNT_REGEX.containsMatchIn(combined) &&
-            REAL_FINANCE_OPERATION_REGEX.containsMatchIn(combined) &&
-            !PROMO_FINANCE_BAIT_REGEX.containsMatchIn(combined)
+        if (CURRENCY_AMOUNT_REGEX.matchesIn(combined) &&
+            REAL_FINANCE_OPERATION_REGEX.matchesIn(combined) &&
+            !PROMO_FINANCE_BAIT_REGEX.matchesIn(combined)
         ) {
             return true
         }
-
         return false
     }
 
@@ -303,8 +299,26 @@ object VolnaSpamShieldEngine {
         state: WaveLauncherState,
         sameChannelNonImmuneCount: Int = 1,
         spamThreshold: Int = DEFAULT_SPAM_THRESHOLD,
+    ): VolnaSpamEvaluation = runCatching {
+        evaluateInternal(item, state, sameChannelNonImmuneCount, spamThreshold)
+    }.getOrElse {
+        VolnaSpamEvaluation(
+            isSpam = false,
+            isImmune = true,
+            score = 0,
+            baseSuspicion = 0,
+            learnedDelta = 0,
+            kind = VolnaSpamKind.PROMO_DEALS,
+            matchedRule = "FALLBACK_SAFE",
+        )
+    }
+
+    private fun evaluateInternal(
+        item: InlineNotificationItem,
+        state: WaveLauncherState,
+        sameChannelNonImmuneCount: Int,
+        spamThreshold: Int,
     ): VolnaSpamEvaluation {
-        // Hard safety floor: active calls and alarms never hide under any setting
         if (item.category in HARD_SAFETY_CATEGORIES) {
             return VolnaSpamEvaluation(
                 isSpam = false,
@@ -318,8 +332,6 @@ object VolnaSpamShieldEngine {
         }
 
         val immune = hasTransactionalOrHumanImmunity(item, state.priorityNotificationChannels)
-
-        // Compute Layer 2 semantic features & base suspicion even when overridden, so UI always knows the exact semantic type
         val title = item.title.trim()
         val body = item.text.trim()
         val combined = "$title $body".trim()
@@ -329,22 +341,22 @@ object VolnaSpamShieldEngine {
 
         var spoofingPts = 0
         if (nonSocialApp && !immune) {
-            val fakeCallOrMsgTitle = FAKE_COMM_SPOOF_TITLE_REGEX.containsMatchIn(title)
+            val fakeCallOrMsgTitle = FAKE_COMM_SPOOF_TITLE_REGEX.matchesIn(title)
             val spoofEmojiWithBait = SPOOF_COMM_EMOJIS.any { title.contains(it) } &&
-                (TRAILING_CTA_ARROW_REGEX.containsMatchIn(combined) ||
-                    CURIOSITY_HOOK_REGEX.containsMatchIn(combined) ||
+                (TRAILING_CTA_ARROW_REGEX.matchesIn(combined) ||
+                    CURIOSITY_HOOK_REGEX.matchesIn(combined) ||
                     EXPLICIT_PROMO_STEMS.any { lowCombined.contains(it) })
             if (fakeCallOrMsgTitle || spoofEmojiWithBait) {
                 spoofingPts = 48
             }
         }
 
-        val ctaPts = if (!immune && TRAILING_CTA_ARROW_REGEX.containsMatchIn(combined)) 26 else 0
+        val ctaPts = if (!immune && TRAILING_CTA_ARROW_REGEX.matchesIn(combined)) 26 else 0
 
         var promoPts = 0
         if (!immune) {
             val hasExplicitStem = EXPLICIT_PROMO_STEMS.any { lowCombined.contains(it) }
-            val hasCuriosityHook = CURIOSITY_HOOK_REGEX.containsMatchIn(combined)
+            val hasCuriosityHook = CURIOSITY_HOOK_REGEX.matchesIn(combined)
             val hasPromoCategory = item.category in PROMO_ANDROID_CATEGORIES
             val hasPromoChannelName = lowChName.isNotEmpty() && PROMO_CHANNEL_NAME_STEMS.any { lowChName.contains(it) }
 
@@ -355,7 +367,7 @@ object VolnaSpamShieldEngine {
 
             val hasDecorativeTitleEmoji = title.length in 2..42 &&
                 (HEADLINE_DECORATIVE_EMOJIS.any { title.contains(it) } || SPOOF_COMM_EMOJIS.any { title.contains(it) })
-            val hasNoConcreteDigitsInBody = !CONCRETE_DIGIT_REGEX.containsMatchIn(body)
+            val hasNoConcreteDigitsInBody = !CONCRETE_DIGIT_REGEX.matchesIn(body)
             if (hasDecorativeTitleEmoji && (hasNoConcreteDigitsInBody || ctaPts > 0 || hasCuriosityHook)) {
                 promoPts += 12
             }
@@ -376,7 +388,6 @@ object VolnaSpamShieldEngine {
         val baseSuspicion = (spoofingPts + ctaPts + promoPts + burstPts).coerceIn(0, 100)
         val learnedDelta = if (immune) 0 else computeLearnedDelta(item, state.spamLearner)
 
-        // Single-item explicit rescue / manual spam overrides
         if (item.key in state.rescuedSpamNotificationKeys) {
             return VolnaSpamEvaluation(
                 isSpam = false,
@@ -405,7 +416,6 @@ object VolnaSpamShieldEngine {
         val chRuleKey = buildChannelRuleKey(item.packageName, item.channelId)
         val legacyChKey = NotificationOverloadAnalyzer.buildChannelKey(item.packageName, item.channelId)
 
-        // App-wide SPAM_ALL folds everything except HARD_SAFETY_CATEGORIES (and explicitly re-allowed types)
         if (appMode == AppSpamFilterMode.SPAM_ALL) {
             if (typeKey in state.allowedSpamTypeRules) {
                 return VolnaSpamEvaluation(
@@ -429,7 +439,6 @@ object VolnaSpamShieldEngine {
             )
         }
 
-        // Layer 1 Iron Immunity protects orders, OTPs, payments, and live human chats across SMART and type rules!
         if (immune) {
             return VolnaSpamEvaluation(
                 isSpam = false,
@@ -442,7 +451,6 @@ object VolnaSpamShieldEngine {
             )
         }
 
-        // Explicit per-type or per-channel user rules take strict precedence over statistical scores
         if (typeKey in state.forcedSpamTypeRules ||
             (item.channelId.isNotBlank() && chRuleKey in state.forcedSpamTypeRules) ||
             legacyChKey in state.mutedNotificationChannels
@@ -515,12 +523,29 @@ object VolnaSpamShieldEngine {
 
     /**
      * Partitions the live notification stream into clean Home-visible items and caught Spam Capsule items.
-     * Also suppresses empty/generic Android `GROUP_SUMMARY` remnants when all sibling cards of a package were filtered.
      */
     fun partition(
         rawByPkg: Map<String, List<InlineNotificationItem>>,
         state: WaveLauncherState,
         excludedBridgePkg: String? = null,
+    ): VolnaPartitionedNotifications = runCatching {
+        partitionInternal(rawByPkg, state, excludedBridgePkg)
+    }.getOrElse {
+        VolnaPartitionedNotifications(
+            visibleByPkg = rawByPkg,
+            spamByPkg = emptyMap(),
+            allSpamItems = emptyList(),
+            pureSpamPackages = emptySet(),
+            totalVisibleCount = rawByPkg.values.sumOf { it.size },
+            totalSpamCount = 0,
+            autoPromptCandidate = null,
+        )
+    }
+
+    private fun partitionInternal(
+        rawByPkg: Map<String, List<InlineNotificationItem>>,
+        state: WaveLauncherState,
+        excludedBridgePkg: String?,
     ): VolnaPartitionedNotifications {
         if (rawByPkg.isEmpty()) {
             return VolnaPartitionedNotifications(
@@ -548,7 +573,6 @@ object VolnaSpamShieldEngine {
                 continue
             }
 
-            // Pre-count non-immune items per channel for burst detection
             val nonImmuneByCh = HashMap<String, Int>()
             for (it in list) {
                 if (!hasTransactionalOrHumanImmunity(it, state.priorityNotificationChannels) &&
@@ -569,19 +593,18 @@ object VolnaSpamShieldEngine {
                     sameChannelNonImmuneCount = chBurstCount,
                 )
                 if (eval.isSpam) {
-                    val classified = ClassifiedSpamNotification(
-                        item = item,
-                        evaluation = eval,
-                        typeRuleKey = buildTypeRuleKey(pkg, eval.kind),
+                    pkgSpam.add(
+                        ClassifiedSpamNotification(
+                            item = item,
+                            evaluation = eval,
+                            typeRuleKey = buildTypeRuleKey(pkg, eval.kind),
+                        ),
                     )
-                    pkgSpam.add(classified)
                 } else {
                     pkgVisible.add(item)
                 }
             }
 
-            // Protection #6: If at least 1 child notification was caught as spam and the ONLY remaining "visible"
-            // card is an empty/count-only Android group summary wrapper ("9 новых уведомлений"), tuck it into spam too!
             if (pkgSpam.isNotEmpty() && pkgVisible.isNotEmpty() && pkgVisible.all { isGenericGroupSummaryRemnant(it) }) {
                 val inheritKind = pkgSpam.first().evaluation.kind
                 for (remnant in pkgVisible) {
@@ -635,8 +658,8 @@ object VolnaSpamShieldEngine {
         val t = item.title.trim()
         val b = item.text.trim()
         if (t.isEmpty() && b.isEmpty()) return true
-        if (t.isEmpty() && GROUP_SUMMARY_GENERIC_REGEX.matches(b)) return true
-        if (b.isEmpty() && GROUP_SUMMARY_GENERIC_REGEX.matches(t)) return true
+        if (t.isEmpty() && GROUP_SUMMARY_GENERIC_REGEX.matchesFull(b)) return true
+        if (b.isEmpty() && GROUP_SUMMARY_GENERIC_REGEX.matchesFull(t)) return true
         return false
     }
 
@@ -654,7 +677,6 @@ object VolnaSpamShieldEngine {
             if (resolveAppMode(pkg, state) != AppSpamFilterMode.SMART) continue
             val promoKey = buildTypeRuleKey(pkg, VolnaSpamKind.PROMO_DEALS)
             if (promoKey in state.forcedSpamTypeRules || promoKey in state.allowedSpamTypeRules) continue
-            // Surface prompt gracefully when relevant or right after 3rd dismiss
             val sampleKind = rawByPkg[pkg]?.firstOrNull()?.let { evaluate(it, state).kind } ?: VolnaSpamKind.PROMO_DEALS
             return AutoSpamPromptCandidate(
                 packageName = pkg,
@@ -674,7 +696,8 @@ object VolnaSpamShieldEngine {
         val norm = "$title $text"
             .lowercase(Locale.ROOT)
             .replace('ё', 'е')
-        val words = norm.split(Regex("""[^a-zа-я→➡»]+"""))
+        val splitter = TOKEN_SPLIT_REGEX ?: return emptyList()
+        val words = norm.split(splitter)
             .filter { it.length >= 3 || it == "→" || it == "➡" || it == "»" }
             .take(14)
         if (words.isEmpty()) return emptyList()
@@ -725,10 +748,6 @@ object VolnaSpamShieldEngine {
         return (channelDelta + tokenDelta).coerceIn(-55, 42)
     }
 
-    /**
-     * Pure state transformer for `×` dismissal learning with Layer-1 Immunity & Low-Suspicion Guard:
-     * Closing a read bank charge, courier update, OTP, or live chat with `×` NEVER adds spam weight!
-     */
     fun applyDismissFeedback(
         state: WaveLauncherState,
         item: InlineNotificationItem,
@@ -759,9 +778,6 @@ object VolnaSpamShieldEngine {
         )
     }
 
-    /**
-     * Pure state transformer for positive notification open / rescue (`-3×` asymmetric rehabilitation).
-     */
     fun applyPositiveOpenFeedback(
         state: WaveLauncherState,
         item: InlineNotificationItem,
@@ -799,11 +815,6 @@ object VolnaSpamShieldEngine {
     // Symmetric 1-Tap Two-Way User Rule Transformers (Pull Out <-> Push To Spam)
     // =========================================================================
 
-    /**
-     * Pulls an entire application out of spam (`ALLOW_ALL`), clearing any conflicting per-type/channel blocks for it.
-     * Passing [AppSpamFilterMode.SPAM_ALL] pushes the entire application into the Spam Capsule.
-     * Passing [AppSpamFilterMode.SMART] restores the default 4-layer smart filter for the application.
-     */
     fun applyAppModeChange(
         state: WaveLauncherState,
         packageName: String,
@@ -839,9 +850,6 @@ object VolnaSpamShieldEngine {
         }
     }
 
-    /**
-     * Pulls a specific notification type (`Акции и подборки`, `Кликбейт`, `Рассылки`) of [packageName] onto Home.
-     */
     fun applyAllowTypeOnScreen(
         state: WaveLauncherState,
         packageName: String,
@@ -887,10 +895,6 @@ object VolnaSpamShieldEngine {
         return next
     }
 
-    /**
-     * Pushes a specific notification type (`Акции и подборки`, `Кликбейт`, `Рассылки`) of [packageName] into the Spam Capsule,
-     * while keeping Layer-1 transactional immunity active for orders, OTPs, payments, and live chats!
-     */
     fun applyPushTypeToSpam(
         state: WaveLauncherState,
         packageName: String,
@@ -958,10 +962,6 @@ object VolnaSpamShieldEngine {
         rescuedSpamNotificationKeys = emptySet(),
         manualSpamNotificationKeys = emptySet(),
     )
-
-    // =========================================================================
-    // Convenience Context Mutators for Compose UI Callbacks
-    // =========================================================================
 
     fun recordNotificationDismissed(context: Context, item: InlineNotificationItem) {
         WaveStateRepository.update(context) { st -> applyDismissFeedback(st, item) }
