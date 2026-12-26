@@ -324,12 +324,14 @@ fun HomeScreen(
     LaunchedEffect(visibleApps, effectiveIconPack, waveState.perAppIconOverrides, config.home.iconSize, accent, isDarkForIconPrewarm) {
         if (visibleApps.isEmpty()) return@LaunchedEffect
         val pxHome = with(density) { config.home.iconSize.dp.roundToPx() }
+        val px46 = with(density) { 46.dp.roundToPx() }
+        val px42 = with(density) { 42.dp.roundToPx() }
         val px40 = with(density) { 40.dp.roundToPx() }
         val px36 = with(density) { 36.dp.roundToPx() }
         prewarmAppIconsInBackground(
             context = context,
             apps = visibleApps,
-            sizesPx = listOf(pxHome, px40, px36).distinct(),
+            sizesPx = listOf(pxHome, px46, px42, px40, px36).distinct(),
             effectivePack = effectiveIconPack,
             overrides = waveState.perAppIconOverrides,
             accent = accent,
@@ -1504,17 +1506,16 @@ private fun CompactFlagshipHome(
 
     val compactPullProg01 = compactSearchPull.progress.coerceIn(0f, 1f)
     val compactQaPullProg01 = if (compactSearchPull.isQuickActionSession) compactPullProg01 else 0f
-    val combinedCompactRecede = maxOf(compactAlphabetRecede, compactQaPullProg01 * 0.68f)
-    val combinedCompactBlur = compactAlphabetBlur + (12f * compactQaPullProg01).dp
 
     Column(
         Modifier
             .fillMaxSize()
             .graphicsLayer {
-                val sc = 1f - 0.068f * combinedCompactRecede
+                val rec = maxOf(compactAlphabetRecede, compactQaPullProg01 * 0.68f)
+                val sc = 1f - 0.068f * rec
                 scaleX = sc
                 scaleY = sc
-                alpha = 1f - 0.16f * combinedCompactRecede
+                alpha = 1f - 0.16f * rec
                 val dir = if (waveState.ergonomics.leftHanded) 1f else -1f
                 val pullShift = if (compactSearchPull.isQuickActionSession) {
                     (compactSearchPull.signedOffsetPx * 0.14f).coerceIn(-18.dp.toPx(), 18.dp.toPx())
@@ -1526,8 +1527,13 @@ private fun CompactFlagshipHome(
                 cameraDistance = 16f * this.density
                 rotationY = -dir * 2.4f * compactAlphabetRecede
                 rotationX = 1.6f * compactQaPullProg01
+                val blurPx = (compactAlphabetBlur + (12f * compactQaPullProg01).dp).toPx()
+                renderEffect = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && blurPx > 0.45f) {
+                    androidx.compose.ui.graphics.BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
+                } else {
+                    null
+                }
             }
-            .then(if (combinedCompactBlur > 0.15.dp) Modifier.blur(combinedCompactBlur) else Modifier)
             .padding(start = compactStartPad, end = compactEndPad),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

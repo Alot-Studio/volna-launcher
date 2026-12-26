@@ -1,7 +1,14 @@
 package studio.alot.volna.launcher.theme
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Matrix
 import android.graphics.RuntimeShader
+import android.graphics.Shader as AndroidShader
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
@@ -367,4 +374,103 @@ fun Modifier.ephemeralLiveGlass(
             }
         }
         .border(width = 1.1.dp, brush = rimBrush, shape = shape)
+}
+
+/**
+ * Zero-RuntimeShader, zero-offscreen-clip frosted card surface specifically engineered for 120Hz 3D-rotated
+ * drum cards (`rotationX` / `rotationY`): draws base frosted plate, diagonal glass sheen, and front/neighbor
+ * specular border directly inside a cached `drawWithCache` pass with **zero** native shader compilations.
+ */
+@Composable
+fun Modifier.drumFrostedCardSurface(
+    cornerRadiusDp: Dp,
+    accentTint: Color,
+    isFrontCard: Boolean,
+    fillAlpha: Float = 0.96f,
+): Modifier {
+    val isDark = LocalIsDarkTheme.current
+    val baseFill = if (isDark) {
+        Color(0xFF0B101B).copy(alpha = fillAlpha.coerceIn(0.84f, 0.98f))
+    } else {
+        Color(0xFFF9FBFF).copy(alpha = fillAlpha.coerceIn(0.90f, 0.99f))
+    }
+    val topSheen = if (isDark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.56f)
+    val accentWash = accentTint.copy(alpha = if (isDark) 0.075f else 0.065f)
+    val botWash = if (isDark) ObsidianElevated.copy(alpha = 0.34f) else LightPearlSurface.copy(alpha = 0.42f)
+    val borderColor = if (isFrontCard) {
+        accentTint.copy(alpha = if (isDark) 0.52f else 0.58f)
+    } else {
+        if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.15f)
+    }
+    val strokeDp = if (isFrontCard) 1.35.dp else 0.9.dp
+
+    return this.drawWithCache {
+        val rPx = cornerRadiusDp.toPx()
+        val cr = CornerRadius(rPx, rPx)
+        val sw = strokeDp.toPx()
+        val sheenBrush = Brush.linearGradient(
+            colors = listOf(topSheen, accentWash, botWash),
+            start = Offset.Zero,
+            end = Offset(size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f)),
+        )
+        onDrawBehind {
+            drawRoundRect(color = baseFill, cornerRadius = cr)
+            drawRoundRect(brush = sheenBrush, cornerRadius = cr)
+            drawRoundRect(color = borderColor, cornerRadius = cr, style = Stroke(width = sw))
+        }
+    }
+}
+
+/**
+ * Single-node GPU rounded app icon renderer for 120Hz 3D drums:
+ * Uses a cached `BitmapShader` + `Matrix` to paint the rounded icon and jewel rim in **one** leaf draw pass,
+ * completely eliminating `Modifier.clip(RoundedCornerShape)` child `RenderNode` offscreen FBO allocations
+ * inside perspective-tilted (`rotationX` / `rotationY`) drum cards!
+ */
+@Composable
+fun DrumFastRoundedAppIcon(
+    bitmap: ImageBitmap?,
+    size: Dp,
+    cornerRadius: Dp,
+    accentTint: Color,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val pedestalFill = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f)
+    val cTop = if (isDark) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.92f)
+    val cMid = accentTint.copy(alpha = if (isDark) 0.20f else 0.28f)
+    val cBot = if (isDark) Color.White.copy(alpha = 0.10f) else Color(0xFF0F172A).copy(alpha = 0.15f)
+
+    Spacer(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val rPx = cornerRadius.toPx()
+                val cr = CornerRadius(rPx, rPx)
+                val sw = 1.5.dp.toPx()
+                val rimBrush = Brush.linearGradient(
+                    colors = listOf(cTop, cMid, cBot),
+                    start = Offset.Zero,
+                    end = Offset(this.size.width.coerceAtLeast(1f), this.size.height.coerceAtLeast(1f)),
+                )
+                val bmpBrush: ShaderBrush? = bitmap?.let { img ->
+                    val androidBmp = img.asAndroidBitmap()
+                    val bw = androidBmp.width.coerceAtLeast(1).toFloat()
+                    val bh = androidBmp.height.coerceAtLeast(1).toFloat()
+                    val shader = BitmapShader(androidBmp, AndroidShader.TileMode.CLAMP, AndroidShader.TileMode.CLAMP)
+                    val matrix = Matrix().apply {
+                        setScale(this@drawWithCache.size.width / bw, this@drawWithCache.size.height / bh)
+                    }
+                    shader.setLocalMatrix(matrix)
+                    ShaderBrush(shader)
+                }
+                onDrawBehind {
+                    drawRoundRect(color = pedestalFill, cornerRadius = cr)
+                    if (bmpBrush != null) {
+                        drawRoundRect(brush = bmpBrush, cornerRadius = cr)
+                    }
+                    drawRoundRect(brush = rimBrush, cornerRadius = cr, style = Stroke(width = sw))
+                }
+            },
+    )
 }

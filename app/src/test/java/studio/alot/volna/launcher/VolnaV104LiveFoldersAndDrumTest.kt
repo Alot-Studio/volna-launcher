@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import studio.alot.volna.launcher.home.wave.resolveDrumGridHitAppIndex
+import studio.alot.volna.launcher.home.wave.shouldDelegateFolderGestureToInnerScroll
 import studio.alot.volna.launcher.home.buildCompactBentoSpecs
 import studio.alot.volna.launcher.home.glass.GlassDesktopCell
 import studio.alot.volna.launcher.home.glass.GlassDesktopGridPacker
@@ -173,5 +175,110 @@ class VolnaV104LiveFoldersAndDrumTest {
 
         val railCenters = floatArrayOf(20f, 60f, 100f, 140f)
         assertEquals(74f, interpolateDrumCoordinate(1.35f, railCenters, count = 4, fallbackSpanPx = 160f), 0.01f)
+    }
+
+    @Test
+    fun folderScrollToDrumPriorityAndModeLockWorksDeterministically() {
+        org.junit.Assert.assertFalse(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = false,
+                scrollValuePx = 0,
+                scrollMaxPx = Int.MAX_VALUE,
+                totalDyPx = -48f,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 0,
+                scrollMaxPx = Int.MAX_VALUE,
+                totalDyPx = -48f,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 0,
+                scrollMaxPx = 420,
+                totalDyPx = -48f,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 0,
+                scrollMaxPx = 420,
+                totalDyPx = 48f,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 420,
+                scrollMaxPx = 420,
+                totalDyPx = -48f,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 200,
+                scrollMaxPx = 420,
+                totalDyPx = -48f,
+            ),
+        )
+        org.junit.Assert.assertTrue(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = false,
+                needsVerticalScroll = true,
+                scrollValuePx = 200,
+                scrollMaxPx = 420,
+                totalDyPx = 48f,
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            shouldDelegateFolderGestureToInnerScroll(
+                startedInsideFrontCard = true,
+                alreadySpinningDrum = true,
+                needsVerticalScroll = true,
+                scrollValuePx = 200,
+                scrollMaxPx = 420,
+                totalDyPx = -48f,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveDrumGridHitAppIndexResolvesExactCellAndRejectsTrailingEmptySlots() {
+        val rowsY = floatArrayOf(10f, 82f, 88f, 160f)
+        org.junit.Assert.assertEquals(
+            0,
+            resolveDrumGridHitAppIndex(localX = 40f, localY = 45f, gridWidthPx = 400f, cols = 4, rowTopBottomPx = rowsY, rowCount = 2, totalApps = 6),
+        )
+        org.junit.Assert.assertEquals(
+            3,
+            resolveDrumGridHitAppIndex(localX = 350f, localY = 45f, gridWidthPx = 400f, cols = 4, rowTopBottomPx = rowsY, rowCount = 2, totalApps = 6),
+        )
+        org.junit.Assert.assertEquals(
+            5,
+            resolveDrumGridHitAppIndex(localX = 150f, localY = 120f, gridWidthPx = 400f, cols = 4, rowTopBottomPx = rowsY, rowCount = 2, totalApps = 6),
+        )
+        org.junit.Assert.assertEquals(
+            -1,
+            resolveDrumGridHitAppIndex(localX = 350f, localY = 120f, gridWidthPx = 400f, cols = 4, rowTopBottomPx = rowsY, rowCount = 2, totalApps = 6),
+        )
     }
 }

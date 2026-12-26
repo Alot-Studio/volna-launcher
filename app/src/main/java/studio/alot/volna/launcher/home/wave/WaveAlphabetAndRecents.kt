@@ -111,13 +111,18 @@ import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import studio.alot.volna.launcher.core.AppEntry
 import studio.alot.volna.launcher.core.HapticsEngine
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.ui.unit.IntSize
 import studio.alot.volna.launcher.core.openApp
 import studio.alot.volna.launcher.core.rememberAppIcon
+import studio.alot.volna.launcher.core.rememberFastDrumIconMap
+import studio.alot.volna.launcher.theme.DrumFastRoundedAppIcon
 import studio.alot.volna.launcher.theme.LocalIsDarkTheme
 import studio.alot.volna.launcher.theme.MutedFrostText
 import studio.alot.volna.launcher.theme.ObsidianSurface
 import studio.alot.volna.launcher.theme.adaptiveIconJewelFrame
 import studio.alot.volna.launcher.theme.adaptivePrimaryTextColor
+import studio.alot.volna.launcher.theme.drumFrostedCardSurface
 import studio.alot.volna.launcher.theme.specularGlass
 import java.text.Normalizer
 import kotlin.math.abs
@@ -556,6 +561,69 @@ fun computeNonOverlappingDrumOffsets(
 /**
  * Smoothly interpolates rail pixel coordinate (`Y` on Wave's vertical rail, `X` on Glass's horizontal rail).
  */
+/**
+ * Deterministic Product-Grade Gesture Priority Solver between inner letter-folder scrolling and 3D Drum rotation:
+ * 1. Guards strictly against Compose's unmeasured `ScrollState().maxValue == Int.MAX_VALUE` default so non-scrolling
+ *    folders (`needsVerticalScroll == false`) NEVER swallow upward finger swipes (`totalDyPx < 0`, "скролл вниз")!
+ * 2. Gives priority to scrolling inside the open folder when `needsVerticalScroll == true` AND the scroll position
+ *    has not yet hit the boundary in the user's swipe direction.
+ * 3. As soon as the folder has no scroll OR is already at the bottom (`totalDyPx < 0` at `maxValue`) or top
+ *    (`totalDyPx > 0` at `0`), returns `false` so the 3D Drum spins immediately.
+ * 4. Once a gesture enters Drum Spin mode (`alreadySpinningDrum == true`), inner folder scroll is locked out (`false`)
+ *    for the entire rest of that swipe gesture so the user picks their target letter first without scroll interference.
+ */
+fun shouldDelegateFolderGestureToInnerScroll(
+    startedInsideFrontCard: Boolean,
+    alreadySpinningDrum: Boolean,
+    needsVerticalScroll: Boolean,
+    scrollValuePx: Int,
+    scrollMaxPx: Int,
+    totalDyPx: Float,
+): Boolean {
+    if (!startedInsideFrontCard || alreadySpinningDrum || !needsVerticalScroll) return false
+    if (scrollMaxPx <= 4 || scrollMaxPx >= Int.MAX_VALUE / 2) return false
+    return when {
+        // Finger moving UP (scrolling content DOWN toward bottom of folder)
+        totalDyPx < 0f -> scrollValuePx < (scrollMaxPx - 3)
+        // Finger moving DOWN (scrolling content UP toward top of folder)
+        totalDyPx > 0f -> scrollValuePx > 3
+        else -> false
+    }
+}
+
+/**
+ * Pure `O(1)` coordinate hit-tester resolving which app index (`0 until totalApps`) in a `cols`-column drum grid
+ * lies under `(localX, localY)`, eliminating 100% of per-cell `Modifier.combinedClickable` node allocations.
+ * [rowTopBottomPx] stores `[row0Top, row0Bottom, row1Top, row1Bottom, ...]`.
+ */
+fun resolveDrumGridHitAppIndex(
+    localX: Float,
+    localY: Float,
+    gridWidthPx: Float,
+    cols: Int,
+    rowTopBottomPx: FloatArray,
+    rowCount: Int,
+    totalApps: Int,
+): Int {
+    if (cols <= 0 || totalApps <= 0 || gridWidthPx <= 4f || rowCount <= 0) return -1
+    if (localX < 0f || localX > gridWidthPx) return -1
+    val colIdx = ((localX / gridWidthPx) * cols.toFloat()).toInt().coerceIn(0, cols - 1)
+    var hitRow = -1
+    for (r in 0 until rowCount) {
+        val base = r * 2
+        if (base + 1 >= rowTopBottomPx.size) break
+        val top = rowTopBottomPx[base]
+        val bot = rowTopBottomPx[base + 1]
+        if (!top.isNaN() && !bot.isNaN() && localY >= top - 4f && localY <= bot + 4f) {
+            hitRow = r
+            break
+        }
+    }
+    if (hitRow < 0) return -1
+    val appIdx = hitRow * cols + colIdx
+    return if (appIdx in 0 until totalApps) appIdx else -1
+}
+
 fun interpolateDrumCoordinate(
     drumPos: Float,
     centers: FloatArray,
@@ -647,21 +715,29 @@ fun BoxScope.WaveGaussianAlphabetRail(
     var railBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var frontCardBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     var modalRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var stageSizePx by remember { mutableStateOf(IntSize.Zero) }
 
     val letterCentersY = remember(buckets.size) { FloatArray(buckets.size) { Float.NaN } }
     val scrollStatesByIndex = remember(buckets.size) { HashMap<Int, ScrollState>() }
+    val scrollableByIndex = remember(buckets.size) { HashMap<Int, Boolean>() }
+
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubY by remember { mutableFloatStateOf(-1f) }
     var selectedBucketIndex by remember(buckets.size) { mutableStateOf<Int?>(null) }
 
-    // Synchronous 0ms 120Hz float state: updated directly on touch events with ZERO coroutine/mutex latency,
-    // and read ONLY inside RenderThread `.graphicsLayer { }` (with integer `centerRound` gated by `derivedStateOf`)!
+    // Synchronous 0ms 120Hz float state read strictly on RenderThread inside `.graphicsLayer { }`!
     var drumPosition by remember(buckets.size) { mutableFloatStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var isDrumDragging by remember { mutableStateOf(false) }
     val drumStepPx = with(density) { 92.dp.toPx() }
     val interCardGapPx = with(density) { 14.dp.toPx() }
     val jitterFloorPx = with(density) { 1.3.dp.toPx() }
+    val iconPx = with(density) { 42.dp.roundToPx() }
+
+    val allDrumApps = remember(buckets) {
+        buckets.flatMap { b -> b.apps.map { it.first } }
+    }
+    val fastIconMap = rememberFastDrumIconMap(apps = allDrumApps, sizePx = iconPx)
 
     val currentBucket = selectedBucketIndex?.let { buckets.getOrNull(it) }
     var retainedIndexForExit by remember { mutableIntStateOf(0) }
@@ -672,9 +748,11 @@ fun BoxScope.WaveGaussianAlphabetRail(
         onPopupOpenChange(currentBucket != null)
     }
 
+    val liveBuckets by rememberUpdatedState(buckets)
     val liveSelectedIdx by rememberUpdatedState(selectedBucketIndex)
     val liveBucketCount by rememberUpdatedState(buckets.size)
     val liveIsScrubbing by rememberUpdatedState(isScrubbing)
+    val liveOnLongPressApp by rememberUpdatedState(onLongPressApp)
 
     fun syncSelectedAndTickFromDrum(posVal: Float) {
         if (liveSelectedIdx == null || liveBucketCount <= 0) return
@@ -693,7 +771,6 @@ fun BoxScope.WaveGaussianAlphabetRail(
         tickAlongWay: Boolean = false,
     ) {
         settleJob?.cancel()
-        // Cap long-distance jump lead-in to 1.5 facets so jumping A -> Y never churns 23 intermediate layouts!
         val startVal = if (abs(targetIdxFloat - drumPosition) > 1.6f) {
             val dir = if (targetIdxFloat > drumPosition) 1f else -1f
             targetIdxFloat - dir * 1.45f
@@ -726,18 +803,16 @@ fun BoxScope.WaveGaussianAlphabetRail(
     val isDark = LocalIsDarkTheme.current
     val alphabetSyncSpring = waveSpring<Float>(dampingRatio = 1.0f, stiffness = 520f)
 
-    val animatedPopupClearanceDp by animateDpAsState(
-        targetValue = ((if (isScrubbing) 76 else 56) + edgeInsetDp).dp,
-        animationSpec = waveSpring(dampingRatio = 0.86f, stiffness = 520f),
-        label = "alphabetPopupClearance",
-    )
+    // GPU-only scrub clearance shift (`0f .. 1f`) — ZERO animated padding / ZERO SubcomposeLayout passes!
     val waveScrubProgress by animateFloatAsState(
         targetValue = if (isScrubbing) 1f else 0f,
         animationSpec = waveSpring(dampingRatio = 0.84f, stiffness = 540f),
         label = "alphabetWaveScrubProgress",
     )
+    val baseClearanceDp = (56 + edgeInsetDp).dp
+    val extraScrubShiftPx = with(density) { 20.dp.toPx() } * archDirection
 
-    // Layer 1 & 2 Unified (zIndex = 2f): Locked 120 FPS Zero-Recomposition 3D Vertical Drum
+    // Layer 1 & 2 Unified (zIndex = 2f): Locked 120 FPS Zero-Layout-Thrash 3D Vertical Drum
     AnimatedVisibility(
         visible = currentBucket != null,
         enter = fadeIn(alphabetSyncSpring),
@@ -776,9 +851,9 @@ fun BoxScope.WaveGaussianAlphabetRail(
                     val velTracker = DrumTouchVelocityTracker(jitterFloorPx = jitterFloorPx, pauseResetMs = 55L)
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (liveIsScrubbing) return@awaitEachGesture
                         val downRoot = modalRootOrigin + down.position
-                        if (railBoundsInRoot.inflate(6.dp.toPx()).contains(downRoot)) return@awaitEachGesture
+                        if (railBoundsInRoot.inflate(4.dp.toPx()).contains(downRoot)) return@awaitEachGesture
+                        if (liveIsScrubbing) return@awaitEachGesture
 
                         val startedInsideFrontCard = frontCardBoundsInRoot.width > 1f &&
                             frontCardBoundsInRoot.contains(downRoot)
@@ -793,99 +868,107 @@ fun BoxScope.WaveGaussianAlphabetRail(
 
                         velTracker.reset(down.uptimeMillis)
 
-                        while (true) {
-                            val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            val ptr = ev.changes.firstOrNull { it.id == down.id }
-                                ?: ev.changes.firstOrNull { it.pressed }
-                            if (ptr == null || !ptr.pressed) {
-                                if (spinningDrum) {
-                                    ev.changes.forEach { it.consume() }
-                                    isDrumDragging = false
-                                    val upTime = ptr?.uptimeMillis ?: System.currentTimeMillis()
-                                    val relVelY = velTracker.computeReleaseVelocity(upTime)
-                                    val targetIdx = resolvePredictableDrumTargetIndex(
-                                        startIndex = dragStartIdx,
-                                        dragStartPos = dragStartDrumPos,
-                                        currentDrumPos = drumPosition,
-                                        axisVelocityPx = relVelY,
-                                        stepPx = drumStepPx,
-                                        count = liveBucketCount,
-                                    )
-                                    if (liveSelectedIdx != null && targetIdx != liveSelectedIdx) {
-                                        selectedBucketIndex = targetIdx
-                                        HapticsEngine.alphabetTick(context, targetIdx)
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ptr = ev.changes.firstOrNull { it.id == down.id }
+                                    ?: ev.changes.firstOrNull { it.pressed }
+                                if (ptr == null || !ptr.pressed) {
+                                    if (spinningDrum) {
+                                        ev.changes.forEach { it.consume() }
+                                        isDrumDragging = false
+                                        val upTime = ptr?.uptimeMillis ?: System.currentTimeMillis()
+                                        val relVelY = velTracker.computeReleaseVelocity(upTime)
+                                        val targetIdx = resolvePredictableDrumTargetIndex(
+                                            startIndex = dragStartIdx,
+                                            dragStartPos = dragStartDrumPos,
+                                            currentDrumPos = drumPosition,
+                                            axisVelocityPx = relVelY,
+                                            stepPx = drumStepPx,
+                                            count = liveBucketCount,
+                                        )
+                                        if (liveSelectedIdx != null && targetIdx != liveSelectedIdx) {
+                                            selectedBucketIndex = targetIdx
+                                            HapticsEngine.alphabetTick(context, targetIdx)
+                                        }
+                                        val handoffVelSteps = -relVelY / drumStepPx
+                                        launchDrumSpring(
+                                            targetIdxFloat = targetIdx.toFloat(),
+                                            initialVelStepsPerSec = handoffVelSteps,
+                                            stiffness = 820f,
+                                            damping = 0.90f,
+                                            tickAlongWay = true,
+                                        )
+                                    } else if (!startedInsideFrontCard && maxDist < slop) {
+                                        ev.changes.forEach { it.consume() }
+                                        settleJob?.cancel()
+                                        selectedBucketIndex = null
+                                        isScrubbing = false
+                                        isDrumDragging = false
                                     }
-                                    val handoffVelSteps = -relVelY / drumStepPx
-                                    launchDrumSpring(
-                                        targetIdxFloat = targetIdx.toFloat(),
-                                        initialVelStepsPerSec = handoffVelSteps,
-                                        stiffness = 820f,
-                                        damping = 0.90f,
-                                        tickAlongWay = true,
-                                    )
-                                } else if (!startedInsideFrontCard && maxDist < slop) {
-                                    ev.changes.forEach { it.consume() }
-                                    settleJob?.cancel()
-                                    selectedBucketIndex = null
-                                    isScrubbing = false
-                                    isDrumDragging = false
-                                }
-                                break
-                            }
-                            if (delegatedToInnerScroll || liveIsScrubbing) break
-
-                            val dist = (ptr.position - startPos).getDistance()
-                            if (dist > maxDist) maxDist = dist
-                            val totalDx = ptr.position.x - startPos.x
-                            val totalDy = ptr.position.y - startPos.y
-
-                            if (!spinningDrum) {
-                                val thresh = if (startedInsideFrontCard) slop * 0.70f else slop * 0.42f
-                                if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.25f) {
-                                    delegatedToInnerScroll = true
                                     break
                                 }
-                                if (abs(totalDy) > thresh && abs(totalDy) >= abs(totalDx) * 0.78f) {
-                                    val curFrontIdx = (liveSelectedIdx ?: drumPosition.roundToInt())
-                                        .coerceIn(0, (liveBucketCount - 1).coerceAtLeast(0))
-                                    val frontScroll = scrollStatesByIndex[curFrontIdx]
-                                    val innerCanScroll = startedInsideFrontCard && frontScroll != null && frontScroll.maxValue > 4 && (
-                                        (totalDy < 0f && frontScroll.value < frontScroll.maxValue) ||
-                                            (totalDy > 0f && frontScroll.value > 0)
-                                        )
-                                    if (innerCanScroll) {
+                                if (delegatedToInnerScroll || liveIsScrubbing) break
+
+                                val dist = (ptr.position - startPos).getDistance()
+                                if (dist > maxDist) maxDist = dist
+                                val totalDx = ptr.position.x - startPos.x
+                                val totalDy = ptr.position.y - startPos.y
+
+                                if (!spinningDrum) {
+                                    val thresh = if (startedInsideFrontCard) slop * 0.58f else slop * 0.40f
+                                    if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.30f) {
                                         delegatedToInnerScroll = true
                                         break
                                     }
-                                    settleJob?.cancel()
-                                    spinningDrum = true
-                                    isDrumDragging = true
-                                    dragStartIdx = curFrontIdx
-                                    dragStartDrumPos = drumPosition
-                                    // Apply smooth half-slop catch-up immediately so response feels instant!
-                                    val initialStep = -(totalDy * 0.45f) / drumStepPx
-                                    drumPosition = applyDrumRubberBandDelta(drumPosition, initialStep, liveBucketCount)
-                                    syncSelectedAndTickFromDrum(drumPosition)
-                                    lastY = ptr.position.y
-                                    velTracker.reset(ptr.uptimeMillis)
+                                    if (abs(totalDy) > thresh && abs(totalDy) >= abs(totalDx) * 0.75f) {
+                                        val curFrontIdx = (liveSelectedIdx ?: drumPosition.roundToInt())
+                                            .coerceIn(0, (liveBucketCount - 1).coerceAtLeast(0))
+                                        val canScrollFront = scrollableByIndex[curFrontIdx] == true
+                                        val frontScroll = if (canScrollFront) scrollStatesByIndex[curFrontIdx] else null
+                                        val delegateToFolderScroll = shouldDelegateFolderGestureToInnerScroll(
+                                            startedInsideFrontCard = startedInsideFrontCard,
+                                            alreadySpinningDrum = false,
+                                            needsVerticalScroll = canScrollFront,
+                                            scrollValuePx = frontScroll?.value ?: 0,
+                                            scrollMaxPx = frontScroll?.maxValue ?: 0,
+                                            totalDyPx = totalDy,
+                                        )
+                                        if (delegateToFolderScroll) {
+                                            delegatedToInnerScroll = true
+                                            break
+                                        }
+                                        settleJob?.cancel()
+                                        spinningDrum = true
+                                        isDrumDragging = true
+                                        dragStartIdx = curFrontIdx
+                                        dragStartDrumPos = drumPosition
+                                        val initialStep = -(totalDy * 0.48f) / drumStepPx
+                                        drumPosition = applyDrumRubberBandDelta(drumPosition, initialStep, liveBucketCount)
+                                        syncSelectedAndTickFromDrum(drumPosition)
+                                        lastY = ptr.position.y
+                                        velTracker.reset(ptr.uptimeMillis)
+                                        ptr.consume()
+                                    }
+                                } else {
+                                    // Strict Drum Mode Lock: ignore inner folder scroll for the entire rest of this swipe!
                                     ptr.consume()
+                                    val dy = ptr.position.y - lastY
+                                    lastY = ptr.position.y
+                                    velTracker.recordDelta(dy, ptr.uptimeMillis)
+                                    val nextPos = applyDrumRubberBandDelta(
+                                        currentPos = drumPosition,
+                                        rawDeltaSteps = -dy / drumStepPx,
+                                        count = liveBucketCount,
+                                    )
+                                    drumPosition = nextPos
+                                    syncSelectedAndTickFromDrum(nextPos)
                                 }
-                            } else {
-                                ptr.consume()
-                                val dy = ptr.position.y - lastY
-                                lastY = ptr.position.y
-                                velTracker.recordDelta(dy, ptr.uptimeMillis)
-                                val nextPos = applyDrumRubberBandDelta(
-                                    currentPos = drumPosition,
-                                    rawDeltaSteps = -dy / drumStepPx,
-                                    count = liveBucketCount,
-                                )
-                                drumPosition = nextPos
-                                syncSelectedAndTickFromDrum(nextPos)
                             }
-                        }
-                        if (spinningDrum && isDrumDragging) {
-                            isDrumDragging = false
+                        } finally {
+                            if (spinningDrum) {
+                                isDrumDragging = false
+                            }
                         }
                     }
                 }
@@ -901,30 +984,38 @@ fun BoxScope.WaveGaussianAlphabetRail(
                 }
             }
 
-            BoxWithConstraints(
+            // Plain Box + onSizeChanged (ZERO BoxWithConstraints / ZERO SubcomposeLayout!)
+            Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .align(if (leftHanded) Alignment.CenterStart else Alignment.CenterEnd)
-                    .fillMaxHeight()
+                    .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(
-                        start = if (leftHanded) animatedPopupClearanceDp else 12.dp,
-                        end = if (leftHanded) 12.dp else animatedPopupClearanceDp,
+                        start = if (leftHanded) baseClearanceDp else 12.dp,
+                        end = if (leftHanded) 12.dp else baseClearanceDp,
                         top = 20.dp,
                         bottom = 20.dp,
-                    ),
+                    )
+                    .onSizeChanged { stageSizePx = it },
             ) {
-                val maxAllowedHeight = (maxHeight - 36.dp).coerceAtLeast(220.dp)
+                val stageHeightDp = if (stageSizePx.height > 0) {
+                    with(density) { stageSizePx.height.toDp() }
+                } else {
+                    640.dp
+                }
+                val stageWidthDp = if (stageSizePx.width > 0) {
+                    with(density) { stageSizePx.width.toDp() }
+                } else {
+                    316.dp
+                }
+                val maxAllowedHeight = (stageHeightDp - 32.dp).coerceAtLeast(220.dp)
                 val maxAllowedHeightPx = with(density) { maxAllowedHeight.toPx() }
-                val cardWidth = maxWidth.coerceAtMost(316.dp)
-                val iconPx = with(density) { 40.dp.roundToPx() }
-                val popupShape = RoundedCornerShape(26.dp)
+                val cardWidth = stageWidthDp.coerceAtMost(316.dp)
                 val arcScaleRefPx = with(density) { 360.dp.toPx() }
-                val frontBorderColor = accent.copy(alpha = if (isDark) 0.48f else 0.56f)
-                val neighborBorderColor = primaryText.copy(alpha = if (isDark) 0.14f else 0.18f)
 
-                val cardHeightsDp = remember(buckets, maxAllowedHeight) {
+                val cardNaturalHeightsDp = remember(buckets) {
                     buckets.map { b ->
                         val cols = when {
                             b.apps.size >= 7 -> 4
@@ -932,8 +1023,11 @@ fun BoxScope.WaveGaussianAlphabetRail(
                             else -> b.apps.size.coerceAtLeast(2)
                         }
                         val rows = ceil(b.apps.size.toFloat() / cols.toFloat()).toInt().coerceAtLeast(1)
-                        minOf((rows * 74 + 62).dp, maxAllowedHeight)
+                        (rows * 78 + 66).dp
                     }
+                }
+                val cardHeightsDp = remember(cardNaturalHeightsDp, maxAllowedHeight) {
+                    cardNaturalHeightsDp.map { minOf(it, maxAllowedHeight) }
                 }
                 val cumulativeCentersY = remember(cardHeightsDp, density, maxAllowedHeightPx, interCardGapPx) {
                     val heightsPx = FloatArray(cardHeightsDp.size) { i ->
@@ -942,8 +1036,10 @@ fun BoxScope.WaveGaussianAlphabetRail(
                     buildDrumCumulativeCenters(heightsPx, interCardGapPx)
                 }
 
+                // Pre-mounted 5-facet window (`centerRound - 2 .. centerRound + 2`) so incoming neighbors are
+                // already composed and uploaded to GPU BEFORE entering the visible `|rel| <= 1.28f` arc!
                 val visibleIndices = remember(centerRound, buckets.size) {
-                    listOf(centerRound - 1, centerRound + 1, centerRound)
+                    listOf(centerRound - 2, centerRound + 2, centerRound - 1, centerRound + 1, centerRound)
                         .distinct()
                         .filter { it in buckets.indices }
                 }
@@ -960,13 +1056,32 @@ fun BoxScope.WaveGaussianAlphabetRail(
                         val pageRows = remember(pageBucket.apps, pageCols) {
                             pageBucket.apps.chunked(pageCols)
                         }
+                        val needsVerticalScroll = cardNaturalHeightsDp[pageIdx] > maxAllowedHeight
                         val scrollState = rememberScrollState()
-                        scrollStatesByIndex[pageIdx] = scrollState
-                        val needsVerticalScroll = (pageRows.size * 74 + 62).dp > maxAllowedHeight
+                        scrollableByIndex[pageIdx] = needsVerticalScroll
+                        if (needsVerticalScroll) {
+                            scrollStatesByIndex[pageIdx] = scrollState
+                        } else {
+                            scrollStatesByIndex.remove(pageIdx)
+                        }
+
+                        // Reset off-center tall folder scroll back to top so entering a letter always starts cleanly at row 1
+                        LaunchedEffect(isFrontCard) {
+                            if (!isFrontCard && needsVerticalScroll && scrollState.value != 0) {
+                                scrollState.scrollTo(0)
+                            }
+                        }
+
+                        var gridWidthPx by remember { mutableFloatStateOf(1f) }
+                        val rowTopBottomPx = remember(pageBucket.letter, pageRows.size) {
+                            FloatArray(pageRows.size * 2) { Float.NaN }
+                        }
+                        var pressedAppIdx by remember(pageBucket.letter) { mutableIntStateOf(-1) }
 
                         Box(
                             modifier = Modifier
-                                .zIndex(if (isFrontCard) 10f else 4f)
+                                .align(if (leftHanded) Alignment.CenterStart else Alignment.CenterEnd)
+                                .zIndex(if (isFrontCard) 10f else if (abs(pageIdx - centerRound) == 1) 4f else 1f)
                                 .graphicsLayer {
                                     val liveDrum = if (selectedBucketIndex != null) drumPosition else retainedIndexForExit.toFloat()
                                     val rel = pageIdx.toFloat() - liveDrum
@@ -982,6 +1097,7 @@ fun BoxScope.WaveGaussianAlphabetRail(
                                         val curvedTy = (sin(normArc * 0.62f) / 0.62f) * arcScaleRefPx
                                         val theta = (rel * 0.85f).coerceIn(-1.35f, 1.35f)
                                         cameraDistance = 16f * this.density
+                                        translationX = extraScrubShiftPx * waveScrubProgress
                                         translationY = curvedTy
                                         rotationX = (-rel * 20f).coerceIn(-26f, 26f)
                                         val cylScale = (0.86f + 0.14f * cos(theta).coerceAtLeast(0f)).coerceIn(0.84f, 1f)
@@ -1003,17 +1119,11 @@ fun BoxScope.WaveGaussianAlphabetRail(
                                         Modifier
                                     },
                                 )
-                                .specularGlass(
-                                    shape = popupShape,
-                                    accentTint = accent,
-                                    fillAlpha = if (isDark) 0.96f else 0.98f,
+                                .drumFrostedCardSurface(
                                     cornerRadiusDp = 26.dp,
-                                    borderWidth = 0.dp,
-                                )
-                                .border(
-                                    width = if (isFrontCard) 1.3.dp else 0.9.dp,
-                                    color = if (isFrontCard) frontBorderColor else neighborBorderColor,
-                                    shape = popupShape,
+                                    accentTint = accent,
+                                    isFrontCard = isFrontCard,
+                                    fillAlpha = if (isDark) 0.96f else 0.98f,
                                 )
                                 .padding(horizontal = 11.dp, vertical = 10.dp),
                         ) {
@@ -1076,67 +1186,138 @@ fun BoxScope.WaveGaussianAlphabetRail(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f)
+                                        .onSizeChanged { gridWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                                         .then(
                                             if (isFrontCard && needsVerticalScroll) {
-                                                Modifier.verticalScroll(scrollState)
+                                                Modifier.verticalScroll(scrollState, enabled = !isDrumDragging)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .then(
+                                            if (isFrontCard) {
+                                                // Single grid-level tap & long-press controller (ZERO per-cell CombinedClickableNodes!)
+                                                Modifier.pointerInput(pageBucket.letter, pageCols, pageRows.size, pageBucket.apps.size) {
+                                                    val slop = viewConfiguration.touchSlop
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = true)
+                                                        val hitIdx = resolveDrumGridHitAppIndex(
+                                                            localX = down.position.x,
+                                                            localY = down.position.y,
+                                                            gridWidthPx = gridWidthPx,
+                                                            cols = pageCols,
+                                                            rowTopBottomPx = rowTopBottomPx,
+                                                            rowCount = pageRows.size,
+                                                            totalApps = pageBucket.apps.size,
+                                                        )
+                                                        if (hitIdx < 0) return@awaitEachGesture
+                                                        val startPos = down.position
+                                                        pressedAppIdx = hitIdx
+                                                        var cancelled = false
+                                                        var upClean = false
+
+                                                        try {
+                                                            val completedBeforeLongPress = withTimeoutOrNull(420L) {
+                                                                while (true) {
+                                                                    val ev = awaitPointerEvent()
+                                                                    val ch = ev.changes.firstOrNull { it.id == down.id }
+                                                                    if (ch == null || !ch.pressed) {
+                                                                        if (ch != null && !ch.isConsumed) {
+                                                                            ch.consume()
+                                                                            upClean = true
+                                                                        } else {
+                                                                            cancelled = true
+                                                                        }
+                                                                        break
+                                                                    }
+                                                                    if (ch.isConsumed || (ch.position - startPos).getDistance() > slop * 0.72f) {
+                                                                        cancelled = true
+                                                                        break
+                                                                    }
+                                                                }
+                                                                true
+                                                            } ?: false
+
+                                                            if (completedBeforeLongPress) {
+                                                                if (upClean && !cancelled) {
+                                                                    val targetApp = pageBucket.apps.getOrNull(hitIdx)?.first
+                                                                    if (targetApp != null) {
+                                                                        HapticsEngine.stage1Snap(context)
+                                                                        settleJob?.cancel()
+                                                                        selectedBucketIndex = null
+                                                                        isScrubbing = false
+                                                                        isDrumDragging = false
+                                                                        openApp(context, targetApp)
+                                                                    }
+                                                                }
+                                                            } else if (!cancelled) {
+                                                                val targetApp = pageBucket.apps.getOrNull(hitIdx)?.first
+                                                                if (targetApp != null) {
+                                                                    HapticsEngine.stage1Snap(context)
+                                                                    pressedAppIdx = -1
+                                                                    settleJob?.cancel()
+                                                                    selectedBucketIndex = null
+                                                                    isScrubbing = false
+                                                                    isDrumDragging = false
+                                                                    liveOnLongPressApp(targetApp)
+                                                                }
+                                                            }
+                                                        } finally {
+                                                            pressedAppIdx = -1
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 Modifier
                                             },
                                         )
                                         .padding(top = 6.dp, bottom = 4.dp),
                                 ) {
-                                    pageRows.forEach { rowItems ->
+                                    pageRows.forEachIndexed { rIdx, rowItems ->
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onPlaced { coords ->
+                                                    val base = rIdx * 2
+                                                    if (base + 1 < rowTopBottomPx.size) {
+                                                        val y0 = coords.positionInParent().y
+                                                        rowTopBottomPx[base] = y0
+                                                        rowTopBottomPx[base + 1] = y0 + coords.size.height
+                                                    }
+                                                },
                                         ) {
-                                            rowItems.forEach { (app, displayName) ->
-                                                val bmp = rememberAppIcon(app, iconPx)
+                                            rowItems.forEachIndexed { cIdx, (app, displayName) ->
+                                                val flatIdx = rIdx * pageCols + cIdx
+                                                val isCellPressed = isFrontCard && pressedAppIdx == flatIdx
                                                 Column(
                                                     horizontalAlignment = Alignment.CenterHorizontally,
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .clip(RoundedCornerShape(12.dp))
                                                         .then(
-                                                            if (isFrontCard) {
-                                                                Modifier.combinedClickable(
-                                                                    onClick = {
-                                                                        HapticsEngine.stage1Snap(context)
-                                                                        settleJob?.cancel()
-                                                                        selectedBucketIndex = null
-                                                                        isScrubbing = false
-                                                                        isDrumDragging = false
-                                                                        openApp(context, app)
-                                                                    },
-                                                                    onLongClick = {
-                                                                        HapticsEngine.stage1Snap(context)
-                                                                        settleJob?.cancel()
-                                                                        selectedBucketIndex = null
-                                                                        isScrubbing = false
-                                                                        isDrumDragging = false
-                                                                        onLongPressApp(app)
-                                                                    },
-                                                                )
+                                                            if (isCellPressed) {
+                                                                Modifier.graphicsLayer {
+                                                                    scaleX = 0.90f
+                                                                    scaleY = 0.90f
+                                                                }
                                                             } else {
                                                                 Modifier
                                                             },
                                                         )
                                                         .padding(horizontal = 3.dp, vertical = 3.dp),
                                                 ) {
-                                                    Box(
-                                                        Modifier
-                                                            .size(42.dp)
-                                                            .adaptiveIconJewelFrame(RoundedCornerShape(13.dp), accent),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        bmp?.let { Image(it, contentDescription = displayName, modifier = Modifier.matchParentSize()) }
-                                                    }
+                                                    DrumFastRoundedAppIcon(
+                                                        bitmap = fastIconMap[app.key],
+                                                        size = 42.dp,
+                                                        cornerRadius = 13.dp,
+                                                        accentTint = accent,
+                                                    )
                                                     Spacer(Modifier.height(4.dp))
                                                     Text(
                                                         text = displayName,
                                                         color = primaryText,
                                                         fontSize = 10.5.sp,
-                                                        lineHeight = 13.sp,
+                                                        lineHeight = 13.5.sp,
                                                         fontWeight = FontWeight.Normal,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -1160,10 +1341,11 @@ fun BoxScope.WaveGaussianAlphabetRail(
     }
 
     val effectiveRailAlpha = if (currentBucket != null || isScrubbing) 1f else railAlpha.coerceIn(0f, 1f)
+    val railHitWidthDp = if (currentBucket != null || isScrubbing) 58.dp else 44.dp
 
-    // Layer 3 (zIndex = 3f): Unified English A–Z Vertical Gaussian Alphabet Wave Rail
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // Layer 3 (zIndex = 3f): Zero-Deadlock Unified English A–Z Vertical Gaussian Alphabet Wave Rail
+    Box(
+        contentAlignment = railAlignment,
         modifier = Modifier
             .zIndex(3f)
             .align(railAlignment)
@@ -1173,136 +1355,151 @@ fun BoxScope.WaveGaussianAlphabetRail(
                 start = if (leftHanded) edgeInsetDp.dp else 0.dp,
                 end = if (leftHanded) 0.dp else edgeInsetDp.dp,
             )
-            .width(44.dp)
+            .width(railHitWidthDp)
             .systemGestureExclusion()
             .onGloballyPositioned { railBoundsInRoot = it.boundsInRoot() }
             .onSizeChanged { railHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-            .pointerInput(buckets) {
-                val dragLockSlopPx = 3.5.dp.toPx()
+            .pointerInput(buckets.size) {
+                val dragLockSlopPx = 3.0.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     HapticsEngine.resetAlphabetScrub()
-                    val wasAlreadyOpen = selectedBucketIndex != null
+                    val countNow = liveBuckets.size
+                    if (countNow <= 0) return@awaitEachGesture
+                    val wasAlreadyOpen = liveSelectedIdx != null
                     val downY = down.position.y
                     isScrubbing = true
                     isDrumDragging = false
                     scrubY = downY
 
-                    val firstIdx = resolveNearestLetterIndex(
-                        touchY = downY,
-                        letterCentersY = letterCentersY,
-                        count = buckets.size,
-                        railHeightPx = railHeightPx,
-                    )
-                    val firstContinuous = resolveContinuousLetterPosition(
-                        touchCoord = downY,
-                        letterCenters = letterCentersY,
-                        count = buckets.size,
-                        railSpanPx = railHeightPx,
-                    )
-                    selectedBucketIndex = firstIdx
-                    settleJob?.cancel()
-                    if (wasAlreadyOpen && abs(firstIdx.toFloat() - drumPosition) > 0.55f) {
-                        launchDrumSpring(firstIdx.toFloat(), stiffness = 860f, damping = 0.88f)
-                    } else {
-                        drumPosition = if (wasAlreadyOpen) firstContinuous else firstIdx.toFloat()
-                    }
-                    HapticsEngine.alphabetTick(context, firstIdx)
-
-                    var slidingOnRail = false
-                    var pressed = true
-                    while (pressed) {
-                        val event = awaitPointerEvent()
-                        val ptr = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull { it.pressed }
-                        if (ptr == null || !ptr.pressed) {
-                            pressed = false
+                    try {
+                        val firstIdx = resolveNearestLetterIndex(
+                            touchY = downY,
+                            letterCentersY = letterCentersY,
+                            count = countNow,
+                            railHeightPx = railHeightPx,
+                        )
+                        val firstContinuous = resolveContinuousLetterPosition(
+                            touchCoord = downY,
+                            letterCenters = letterCentersY,
+                            count = countNow,
+                            railSpanPx = railHeightPx,
+                        )
+                        selectedBucketIndex = firstIdx
+                        settleJob?.cancel()
+                        if (wasAlreadyOpen && abs(firstContinuous - drumPosition) > 1.25f) {
+                            launchDrumSpring(firstIdx.toFloat(), stiffness = 880f, damping = 0.89f)
                         } else {
-                            ptr.consume()
-                            scrubY = ptr.position.y
-                            if (!slidingOnRail && abs(ptr.position.y - downY) > dragLockSlopPx) {
-                                slidingOnRail = true
-                                settleJob?.cancel()
-                            }
-                            val idx = resolveNearestLetterIndex(
-                                touchY = ptr.position.y,
-                                letterCentersY = letterCentersY,
-                                count = buckets.size,
-                                railHeightPx = railHeightPx,
-                            )
-                            val contPos = resolveContinuousLetterPosition(
-                                touchCoord = ptr.position.y,
-                                letterCenters = letterCentersY,
-                                count = buckets.size,
-                                railSpanPx = railHeightPx,
-                            )
-                            if (selectedBucketIndex != idx) {
-                                selectedBucketIndex = idx
-                                HapticsEngine.alphabetTick(context, idx)
-                            }
-                            if (slidingOnRail || !wasAlreadyOpen) {
-                                // Synchronous 0.00ms same-frame update — ZERO coroutine lag!
-                                drumPosition = contPos
+                            drumPosition = if (wasAlreadyOpen) firstContinuous else firstIdx.toFloat()
+                        }
+                        HapticsEngine.alphabetTick(context, firstIdx)
+
+                        var slidingOnRail = false
+                        var pressed = true
+                        while (pressed) {
+                            val event = awaitPointerEvent()
+                            val ptr = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull { it.pressed }
+                            if (ptr == null || !ptr.pressed) {
+                                pressed = false
+                            } else {
+                                ptr.consume()
+                                scrubY = ptr.position.y
+                                if (!slidingOnRail && abs(ptr.position.y - downY) > dragLockSlopPx) {
+                                    slidingOnRail = true
+                                    settleJob?.cancel()
+                                }
+                                val cNow = liveBuckets.size.coerceAtLeast(1)
+                                val idx = resolveNearestLetterIndex(
+                                    touchY = ptr.position.y,
+                                    letterCentersY = letterCentersY,
+                                    count = cNow,
+                                    railHeightPx = railHeightPx,
+                                )
+                                val contPos = resolveContinuousLetterPosition(
+                                    touchCoord = ptr.position.y,
+                                    letterCenters = letterCentersY,
+                                    count = cNow,
+                                    railSpanPx = railHeightPx,
+                                )
+                                if (liveSelectedIdx != idx) {
+                                    selectedBucketIndex = idx
+                                    HapticsEngine.alphabetTick(context, idx)
+                                }
+                                if (slidingOnRail || !wasAlreadyOpen || settleJob?.isActive != true) {
+                                    // Synchronous 0.00ms same-frame update — ZERO coroutine lag!
+                                    drumPosition = contPos
+                                }
                             }
                         }
+                        val settledIdx = (liveSelectedIdx ?: firstIdx).coerceIn(0, (liveBuckets.size - 1).coerceAtLeast(0))
+                        launchDrumSpring(settledIdx.toFloat(), stiffness = 840f, damping = 0.92f)
+                    } finally {
+                        // Bulletproof cleanup: guarantees isScrubbing NEVER stays stuck on edge gesture cancel or recomposition!
+                        isScrubbing = false
+                        HapticsEngine.resetAlphabetScrub()
                     }
-                    isScrubbing = false
-                    val settledIdx = (selectedBucketIndex ?: firstIdx).coerceIn(0, buckets.lastIndex)
-                    launchDrumSpring(settledIdx.toFloat(), stiffness = 840f, damping = 0.92f)
-                    HapticsEngine.resetAlphabetScrub()
                 }
             }
             .testTag("alphabet-wave-rail"),
     ) {
-        buckets.forEachIndexed { index, bucket ->
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .onPlaced { coords ->
-                        letterCentersY[index] = coords.positionInParent().y + coords.size.height * 0.5f
-                    },
-            ) {
-                val isSelected = selectedBucketIndex == index
-                if (isSelected && !isScrubbing) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.18f)),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .width(44.dp)
+                .fillMaxHeight(),
+        ) {
+            buckets.forEachIndexed { index, bucket ->
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onPlaced { coords ->
+                            letterCentersY[index] = coords.positionInParent().y + coords.size.height * 0.5f
+                        },
+                ) {
+                    val isSelected = selectedBucketIndex == index
+                    if (isSelected && !isScrubbing) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = 0.18f)),
+                        )
+                    }
+                    Text(
+                        text = bucket.letter,
+                        color = if (isSelected) accent else primaryText,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.graphicsLayer {
+                            val restScale = if (isSelected) 1.22f else 1f
+                            val restAlpha = if (isSelected) 1f else 0.72f
+                            if (waveScrubProgress > 0.002f && scrubY >= 0f) {
+                                val cy = letterCentersY[index].takeUnless { it.isNaN() }
+                                    ?: (((index + 0.5f) / buckets.size) * railHeightPx)
+                                val dist = (cy - scrubY) / sigmaPx
+                                val weight = exp(-(dist * dist))
+                                val activeTx = archDirection * maxArchPx * weight
+                                val activeScale = 1f + 0.44f * weight
+                                val activeAlpha = (0.50f + 0.50f * weight).coerceIn(0.42f, 1f)
+                                translationX = activeTx * waveScrubProgress
+                                val s = restScale + (activeScale - restScale) * waveScrubProgress
+                                scaleX = s
+                                scaleY = s
+                                alpha = restAlpha + (activeAlpha - restAlpha) * waveScrubProgress
+                            } else {
+                                translationX = 0f
+                                scaleX = restScale
+                                scaleY = restScale
+                                alpha = restAlpha
+                            }
+                        },
                     )
                 }
-                Text(
-                    text = bucket.letter,
-                    color = if (isSelected) accent else primaryText,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.graphicsLayer {
-                        val restScale = if (isSelected) 1.22f else 1f
-                        val restAlpha = if (isSelected) 1f else 0.72f
-                        if (waveScrubProgress > 0.002f && scrubY >= 0f) {
-                            val cy = letterCentersY[index].takeUnless { it.isNaN() }
-                                ?: (((index + 0.5f) / buckets.size) * railHeightPx)
-                            val dist = (cy - scrubY) / sigmaPx
-                            val weight = exp(-(dist * dist))
-                            val activeTx = archDirection * maxArchPx * weight
-                            val activeScale = 1f + 0.44f * weight
-                            val activeAlpha = (0.50f + 0.50f * weight).coerceIn(0.42f, 1f)
-                            translationX = activeTx * waveScrubProgress
-                            val s = restScale + (activeScale - restScale) * waveScrubProgress
-                            scaleX = s
-                            scaleY = s
-                            alpha = restAlpha + (activeAlpha - restAlpha) * waveScrubProgress
-                        } else {
-                            translationX = 0f
-                            scaleX = restScale
-                            scaleY = restScale
-                            alpha = restAlpha
-                        }
-                    },
-                )
             }
         }
     }

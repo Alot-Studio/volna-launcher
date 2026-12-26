@@ -669,18 +669,17 @@ fun WaveHome(
         )
 
         val qaPullProg01 = if (searchPull.isQuickActionSession) searchPull.progress.coerceIn(0f, 1f) else 0f
-        val combinedWaveRecede = maxOf(alphabetRecede, qaPullProg01 * 0.68f)
-        val combinedWaveBlur = alphabetBgBlur + (12f * qaPullProg01).dp
 
         Box(
             contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val sc = 1f - 0.068f * combinedWaveRecede
+                    val rec = maxOf(alphabetRecede, qaPullProg01 * 0.68f)
+                    val sc = 1f - 0.068f * rec
                     scaleX = sc
                     scaleY = sc
-                    alpha = 1f - 0.16f * combinedWaveRecede
+                    alpha = 1f - 0.16f * rec
                     val dir = if (waveState.ergonomics.leftHanded) 1f else -1f
                     val pullShift = if (searchPull.isQuickActionSession) (searchPull.signedOffsetPx * 0.14f).coerceIn(-18.dp.toPx(), 18.dp.toPx()) else 0f
                     translationX = dir * 12.dp.toPx() * alphabetRecede
@@ -688,8 +687,13 @@ fun WaveHome(
                     cameraDistance = 16f * this.density
                     rotationY = -dir * 2.4f * alphabetRecede
                     rotationX = 1.6f * qaPullProg01
+                    val blurPx = (alphabetBgBlur + (12f * qaPullProg01).dp).toPx()
+                    renderEffect = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && blurPx > 0.45f) {
+                        androidx.compose.ui.graphics.BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
+                    } else {
+                        null
+                    }
                 }
-                .then(if (combinedWaveBlur > 0.15.dp) Modifier.blur(combinedWaveBlur) else Modifier)
                 .padding(start = sidePadStart, end = sidePadEnd),
         ) {
             val maxContainerWidth = when {

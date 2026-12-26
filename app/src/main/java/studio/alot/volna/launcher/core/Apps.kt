@@ -308,6 +308,66 @@ suspend fun prewarmAppIconsInBackground(
     }
 }
 
+/**
+ * Ultra-fast drum-wide icon resolver: subscribes to [WaveStateRepository] **once** for the entire `A–Z` drum
+ * (eliminating 36+ per-cell `collectAsState()` allocations during 120Hz scrolling), resolves all pre-warmed
+ * icons synchronously from [IconCache] in `O(1)`, and batches any cold misses into a single background pass.
+ */
+@Composable
+fun rememberFastDrumIconMap(
+    apps: List<AppEntry>,
+    sizePx: Int,
+): Map<String, ImageBitmap> {
+    val context = LocalContext.current
+    val waveState by WaveStateRepository.state.collectAsState()
+    val configIconPack = LocalIconPack.current
+    val effectivePack = waveState.iconPackPackage.ifBlank { configIconPack }
+    val overrides = waveState.perAppIconOverrides
+    val liveAccent = MaterialTheme.colorScheme.primary
+    val liveIsDark = LocalIsDarkTheme.current
+    val liveAccentArgb = liveAccent.toArgb()
+    val dayOfMonth = remember { LocalDate.now().dayOfMonth }
+
+    val syncSnapshot = remember(apps, sizePx, effectivePack, overrides, dayOfMonth, liveAccentArgb, liveIsDark) {
+        val out = HashMap<String, ImageBitmap>(apps.size * 2)
+        for (app in apps) {
+            val ov = overrides[app.packageName]
+            val key = buildIconCacheKey(app, sizePx, true, effectivePack, ov, dayOfMonth, liveAccentArgb, liveIsDark)
+            val cached = IconCache[key]
+            if (cached != null) {
+                out[app.key] = cached
+            }
+        }
+        out
+    }
+
+    var asyncExtras by remember(sizePx, effectivePack, overrides, dayOfMonth, liveAccentArgb, liveIsDark) {
+        mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+    }
+
+    if (syncSnapshot.size < apps.size) {
+        LaunchedEffect(apps, sizePx, effectivePack, overrides, dayOfMonth, liveAccentArgb, liveIsDark) {
+            val built = withContext(Dispatchers.Default) {
+                val map = HashMap<String, ImageBitmap>()
+                for (app in apps) {
+                    val ov = overrides[app.packageName]
+                    val key = buildIconCacheKey(app, sizePx, true, effectivePack, ov, dayOfMonth, liveAccentArgb, liveIsDark)
+                    val img = IconCache[key] ?: runCatching {
+                        renderAndCacheAppIcon(context, app, sizePx, true, effectivePack, ov, dayOfMonth, key, liveAccent, liveIsDark)
+                    }.getOrNull()
+                    if (img != null) {
+                        map[app.key] = img
+                    }
+                }
+                map
+            }
+            asyncExtras = built
+        }
+    }
+
+    return if (asyncExtras.isEmpty()) syncSnapshot else (syncSnapshot + asyncExtras)
+}
+
 @Composable
 fun rememberAppIcon(app: AppEntry, sizePx: Int, fullBleed: Boolean = true): ImageBitmap? {
     val context = LocalContext.current
