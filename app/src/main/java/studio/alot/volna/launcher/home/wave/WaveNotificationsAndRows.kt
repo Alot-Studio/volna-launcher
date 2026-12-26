@@ -20,6 +20,7 @@ import studio.alot.volna.launcher.core.NotificationOverloadReport
 import androidx.compose.runtime.collectAsState
 import studio.alot.volna.launcher.core.AppSpamFilterMode
 import studio.alot.volna.launcher.core.ClassifiedSpamNotification
+import studio.alot.volna.launcher.core.SpamSwipeDecisionKind
 import studio.alot.volna.launcher.core.VolnaSpamKind
 import studio.alot.volna.launcher.core.VolnaSpamShieldEngine
 import studio.alot.volna.launcher.core.WaveLauncherState
@@ -689,6 +690,11 @@ fun WaveFavoriteAppRow(
         }
         }
 
+        val recentSpamUndo by VolnaSpamShieldEngine.recentSwipeUndo.collectAsState()
+        val rowUndoSurface = "wave_row:${app.packageName}"
+        val rowSpamUndo = recentSpamUndo?.takeIf { it.surface == rowUndoSurface }
+        val cardUndoSurface = if (isEphemeralNotificationRow && notifications.size <= 1) "capsule" else rowUndoSurface
+
         // Expanded Niagara-Pro+ Inline Notification Stack
         AnimatedVisibility(
             visible = expandedNotifs && notifications.isNotEmpty(),
@@ -720,8 +726,9 @@ fun WaveFavoriteAppRow(
                         TwoStageSwipeNotificationCard(
                             item = notif,
                             accent = accent,
+                            appLabel = displayLabel,
+                            undoSurface = cardUndoSurface,
                             animateReplacementEntrance = isReplacementCard,
-                            onCollapseStack = { expandedNotifs = false },
                         )
                     }
                 }
@@ -732,6 +739,23 @@ fun WaveFavoriteAppRow(
                         accent = accent,
                     )
                 }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = rowSpamUndo != null,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(tween(120)) + shrinkVertically(waveSpring()),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 4.dp, bottom = 6.dp),
+            ) {
+                VolnaSpamSwipeUndoBanner(
+                    undo = rowSpamUndo,
+                    accent = accent,
+                )
             }
         }
     }
@@ -754,16 +778,22 @@ internal fun SideEffectRecordStackKeys(
 }
 
 /**
- * Two-Stage Inline Notification Card:
- * - Half Left Swipe (Stage 1 + snap, Clock icon) -> Snooze (`15 мин / 1 ч / Вечером`, 1h default)
- * - Full Left Swipe to End (Stage 2 + deep snap, morphing Clock -> Checkmark ✓) -> Dismiss (`cancelNotification(sbn.key)`)
- * - Inline `RemoteInput` quick reply directly inside the card!
+ * Two-Axis Inline Notification Card across `Волна`, `Стекло`, and Foldables:
+ * - Half Left Swipe (`68 dp`, Clock icon) -> Snooze (`15 мин / 1 ч / Вечером`, 1h default)
+ * - Full Left Swipe (`140 dp`, Checkmark ✓) -> Dismiss (`cancelNotification(sbn.key)`)
+ * - Right Swipe (`108 dp`, Shield 🛡) -> Reputation-Adaptive Spam Shield:
+ *     * Layer 1 immune (chats, OTPs, pickup codes, orders, real charges) -> damped `56 dp` rubber-band bounce + inline hint
+ *     * Trusted (`opens >= 2`), onboarding (`< 2` swipes), or neutral (`baseSuspicion < 24`) -> in-place morph (`Только это` / `Все «...»` / `×`, 6s safe auto-cancel)
+ *     * Obvious promo (`baseSuspicion >= 24`, `opens == 0`, familiar gesture) -> instant fold into Spam Capsule + 1-tap `Отменить`
+ * - Instant `0 ms` directional horizontal lock (no `210 ms` hold delay inside Glass `HorizontalPager`)!
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TwoStageSwipeNotificationCard(
     item: InlineNotificationItem,
     accent: Color,
+    appLabel: String = "",
+    undoSurface: String = "capsule",
     insideHorizontalPager: Boolean = false,
     animateReplacementEntrance: Boolean = false,
     onSwipeLockChanged: ((Boolean) -> Unit)? = null,
@@ -773,6 +803,24 @@ internal fun TwoStageSwipeNotificationCard(
     val primaryText = adaptivePrimaryTextColor()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val shieldAmber = Color(0xFFF59E0B)
+
+    val curWaveState by WaveStateRepository.state.collectAsState()
+    val spamSwipeEnabled = curWaveState.spamShieldEnabled
+    val swipeAssessment = remember(
+        item,
+        curWaveState.spamShieldEnabled,
+        curWaveState.appSpamFilterModes,
+        curWaveState.allowedSpamTypeRules,
+        curWaveState.forcedSpamTypeRules,
+        curWaveState.priorityNotificationChannels,
+        curWaveState.spamLearner,
+    ) {
+        VolnaSpamShieldEngine.assessRightSwipeToSpam(item, curWaveState)
+    }
+    val resolvedAppLabel = remember(appLabel, item.packageName) {
+        appLabel.ifBlank { item.packageName.substringAfterLast('.') }
+    }
 
     val offsetX = remember(item.key) { Animatable(0f) }
     val exitAlpha = remember(item.key) { Animatable(1f) }
@@ -794,23 +842,39 @@ internal fun TwoStageSwipeNotificationCard(
 
     val stage1Px = with(density) { 68.dp.toPx() }
     val stage2Px = with(density) { 140.dp.toPx() }
-    val rightCollapsePx = with(density) { 60.dp.toPx() }
+    val rightSpamCommitPx = with(density) { 108.dp.toPx() }
+    val immuneRubberCapPx = with(density) { 56.dp.toPx() }
     val liveItem by rememberUpdatedState(item)
-    val liveOnCollapse by rememberUpdatedState(onCollapseStack)
+    val liveSwipeAssessment by rememberUpdatedState(swipeAssessment)
+    val liveSpamSwipeEnabled by rememberUpdatedState(spamSwipeEnabled)
+    val liveResolvedAppLabel by rememberUpdatedState(resolvedAppLabel)
+    val liveUndoSurface by rememberUpdatedState(undoSurface)
 
-    var swipeStage by remember { mutableIntStateOf(0) } // -1 = collapse right, 0 = rest, 1 = snooze (half), 2 = dismiss (full)
+    // -2 = immune rubber-band stop, -1 = spam armed right, 0 = rest, 1 = snooze half-left, 2 = dismiss full-left
+    var swipeStage by remember { mutableIntStateOf(0) }
     var tensionFired by remember { mutableStateOf(false) }
     var holdUnlocked by remember { mutableStateOf(false) }
     var pendingSnoozePicker by remember { mutableStateOf(false) }
+    var pendingSpamConfirm by remember(item.key) { mutableStateOf(false) }
+    var showImmuneHint by remember(item.key) { mutableStateOf(false) }
     var showChannelQuickStrip by remember { mutableStateOf(false) }
     var activeReplyAction by remember { mutableStateOf<InlineNotificationAction?>(null) }
     var replyDraft by remember { mutableStateOf("") }
     var autoSnoozeJob by remember { mutableStateOf<Job?>(null) }
+    var autoSpamCancelJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(showImmuneHint) {
+        if (showImmuneHint) {
+            kotlinx.coroutines.delay(2800L)
+            showImmuneHint = false
+        }
+    }
 
     fun animateExitAndCommit(isSnooze: Boolean, snoozeDurationMs: Long = 0L) {
         if (exitPhase != 0) return
         exitPhase = 1
         autoSnoozeJob?.cancel()
+        autoSpamCancelJob?.cancel()
         val targetKey = liveItem.key
         scope.launch {
             val flyTargetX = if (isSnooze) -cardWidthPx * 0.48f else -cardWidthPx * 1.06f
@@ -848,6 +912,49 @@ internal fun TwoStageSwipeNotificationCard(
         }
     }
 
+    fun animateSpamRightExitAndCommit(singleOnly: Boolean, kind: VolnaSpamKind) {
+        if (exitPhase != 0) return
+        exitPhase = 1
+        autoSnoozeJob?.cancel()
+        autoSpamCancelJob?.cancel()
+        val targetItem = liveItem
+        val targetLabel = liveResolvedAppLabel
+        val targetSurface = liveUndoSurface
+        scope.launch {
+            val flyJob = launch {
+                offsetX.animateTo(
+                    targetValue = cardWidthPx * 1.06f,
+                    animationSpec = tween(durationMillis = 165, easing = FastOutLinearInEasing),
+                )
+            }
+            val fadeJob = launch {
+                exitAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 155, easing = FastOutLinearInEasing),
+                )
+            }
+            val scaleJob = launch {
+                exitScale.animateTo(
+                    targetValue = 0.94f,
+                    animationSpec = tween(durationMillis = 160),
+                )
+            }
+            flyJob.join()
+            fadeJob.join()
+            scaleJob.join()
+            exitPhase = 2
+            kotlinx.coroutines.delay(150L)
+            VolnaSpamShieldEngine.commitSwipeToSpam(
+                context = context,
+                item = targetItem,
+                appLabel = targetLabel,
+                kind = kind,
+                singleOnly = singleOnly,
+                surface = targetSurface,
+            )
+        }
+    }
+
     DisposableEffect(item.key) {
         onDispose { onSwipeLockChanged?.invoke(false) }
     }
@@ -858,21 +965,44 @@ internal fun TwoStageSwipeNotificationCard(
 
     fun applyHorizontalStep(dragDeltaX: Float): Boolean {
         if (exitPhase != 0) return false
-        val maxRight = if (liveOnCollapse != null) rightCollapsePx * 1.35f else 0f
-        val next = (offsetX.value + dragDeltaX).coerceIn(-stage2Px * 1.35f, maxRight)
-        if (next > 0f && liveOnCollapse != null) {
-            if (!tensionFired && next >= rightCollapsePx * 0.5f) {
-                tensionFired = true
-                HapticsEngine.swipeTensionTick(context)
+        val curOffset = offsetX.value
+        val movingRightZone = curOffset > 0f || (curOffset == 0f && dragDeltaX > 0f)
+        if (movingRightZone) {
+            if (!liveSpamSwipeEnabled) {
+                scope.launch { offsetX.snapTo(0f) }
+                return false
             }
-            val newStage = if (next >= rightCollapsePx) -1 else 0
-            if (newStage != swipeStage) {
-                if (newStage == -1) HapticsEngine.stage1Snap(context)
-                swipeStage = newStage
+            val assessment = liveSwipeAssessment
+            if (assessment.decision == SpamSwipeDecisionKind.BLOCKED_IMMUNE) {
+                val dampedNext = (curOffset + dragDeltaX * 0.36f).coerceIn(0f, immuneRubberCapPx)
+                val newStage = if (dampedNext >= immuneRubberCapPx * 0.65f) -2 else 0
+                if (newStage != swipeStage) {
+                    if (newStage == -2) HapticsEngine.swipeTensionTick(context)
+                    swipeStage = newStage
+                }
+                scope.launch { offsetX.snapTo(dampedNext) }
+                return dampedNext > 2f
+            } else {
+                val rightNext = (curOffset + dragDeltaX * 0.88f).coerceIn(0f, rightSpamCommitPx * 1.32f)
+                if (!tensionFired && rightNext >= rightSpamCommitPx * 0.5f) {
+                    tensionFired = true
+                    HapticsEngine.swipeTensionTick(context)
+                }
+                val newStage = if (rightNext >= rightSpamCommitPx) -1 else 0
+                if (newStage != swipeStage) {
+                    if (newStage == -1) {
+                        HapticsEngine.stage2DeepSnoozeSnap(context)
+                    } else {
+                        HapticsEngine.swipeTensionTick(context)
+                    }
+                    swipeStage = newStage
+                }
+                scope.launch { offsetX.snapTo(rightNext) }
+                return rightNext > 2f
             }
-            scope.launch { offsetX.snapTo(next) }
-            return next > 3f
         }
+
+        val next = (curOffset + dragDeltaX).coerceIn(-stage2Px * 1.35f, 0f)
         val absDrag = (-next).coerceAtLeast(0f)
         if (!tensionFired && absDrag >= stage1Px * 0.5f) {
             tensionFired = true
@@ -892,15 +1022,28 @@ internal fun TwoStageSwipeNotificationCard(
             swipeStage = newStage
         }
         scope.launch { offsetX.snapTo(next) }
-        return kotlin.math.abs(next) > 3f
+        return kotlin.math.abs(next) > 2f
     }
 
     fun commitOrResetSwipe() {
         when (swipeStage) {
+            -2 -> {
+                swipeStage = 0
+                showImmuneHint = true
+                scope.launch { offsetX.animateTo(0f, waveSpring()) }
+            }
             -1 -> {
                 swipeStage = 0
-                scope.launch { offsetX.animateTo(0f, waveSpring()) }
-                liveOnCollapse?.invoke()
+                val assessment = liveSwipeAssessment
+                if (assessment.decision == SpamSwipeDecisionKind.INSTANT_FOLD) {
+                    animateSpamRightExitAndCommit(
+                        singleOnly = false,
+                        kind = assessment.effectiveKind,
+                    )
+                } else {
+                    scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                    pendingSpamConfirm = true
+                }
             }
             2 -> {
                 swipeStage = 0
@@ -926,7 +1069,123 @@ internal fun TwoStageSwipeNotificationCard(
         ) + fadeOut(tween(115)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        if (pendingSnoozePicker) {
+        if (pendingSpamConfirm) {
+            // Safe 6-second auto-cancel timeout: when in doubt, doing nothing returns the card untouched!
+            LaunchedEffect(item.key) {
+                autoSpamCancelJob = launch {
+                    delay(6000L)
+                    pendingSpamConfirm = false
+                }
+            }
+            val confirmPromptText = when {
+                swipeAssessment.decision == SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL && swipeAssessment.channelOpenCount >= 2 ->
+                    stringResource(R.string.spam_swipe_confirm_trusted_count_fmt, swipeAssessment.channelOpenCount)
+                swipeAssessment.decision == SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL ->
+                    stringResource(R.string.spam_swipe_confirm_trusted_app_fmt, resolvedAppLabel)
+                else ->
+                    stringResource(R.string.spam_swipe_confirm_generic_fmt, resolvedAppLabel)
+            }
+            val shortKindLabel = stringResource(swipeAssessment.effectiveKind.shortChipRes)
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() }
+                    .graphicsLayer {
+                        translationX = offsetX.value
+                        alpha = exitAlpha.value
+                        scaleX = exitScale.value
+                        scaleY = exitScale.value
+                    }
+                    .specularGlass(RoundedCornerShape(16.dp), accentTint = shieldAmber, fillAlpha = 0.74f, cornerRadiusDp = 16.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    ShieldPrivateGlyph(size = 14.dp, color = shieldAmber)
+                    Text(
+                        text = confirmPromptText,
+                        color = primaryText,
+                        fontSize = 12.3.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(primaryText.copy(alpha = 0.08f))
+                            .clickable(enabled = exitPhase == 0) {
+                                autoSpamCancelJob?.cancel()
+                                HapticsEngine.stage1Snap(context)
+                                pendingSpamConfirm = false
+                            },
+                    ) {
+                        VolnaCloseCrossGlyph(size = 9.dp, color = MutedFrostText)
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(primaryText.copy(alpha = 0.10f))
+                            .border(0.75.dp, primaryText.copy(alpha = 0.20f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = exitPhase == 0) {
+                                autoSpamCancelJob?.cancel()
+                                HapticsEngine.stage1Snap(context)
+                                animateSpamRightExitAndCommit(
+                                    singleOnly = true,
+                                    kind = swipeAssessment.effectiveKind,
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.spam_swipe_only_this_btn),
+                            color = primaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(shieldAmber.copy(alpha = 0.22f))
+                            .border(0.8.dp, shieldAmber.copy(alpha = 0.52f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = exitPhase == 0) {
+                                autoSpamCancelJob?.cancel()
+                                HapticsEngine.stage1Snap(context)
+                                animateSpamRightExitAndCommit(
+                                    singleOnly = false,
+                                    kind = swipeAssessment.effectiveKind,
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.spam_swipe_all_kind_fmt, shortKindLabel),
+                            color = shieldAmber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        } else if (pendingSnoozePicker) {
             // Quick Snooze Duration Bar (15 мин / 1 ч / Вечером + Отмена ×)
             LaunchedEffect(item.key) {
                 autoSnoozeJob = launch {
@@ -991,6 +1250,40 @@ internal fun TwoStageSwipeNotificationCard(
                     .fillMaxWidth()
                     .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() },
             ) {
+                // Right-Swipe Background Cue: Spam Shield (amber) vs Protected Transactional/Chat Immunity (cyan)
+                if (offsetX.value > 8f) {
+                    val isImmuneGuard = swipeAssessment.decision == SpamSwipeDecisionKind.BLOCKED_IMMUNE
+                    val isSpamArmed = !isImmuneGuard && (swipeStage == -1 || exitPhase != 0)
+                    val cueTint = if (isImmuneGuard) accent else shieldAmber
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 12.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(cueTint.copy(alpha = if (isSpamArmed || isImmuneGuard) 0.24f else 0.12f))
+                            .border(
+                                0.85.dp,
+                                cueTint.copy(alpha = if (isSpamArmed || isImmuneGuard) 0.65f else 0.34f),
+                                RoundedCornerShape(50),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        ShieldPrivateGlyph(size = 13.5.dp, color = cueTint)
+                        Text(
+                            text = stringResource(
+                                if (isImmuneGuard) R.string.spam_swipe_immune_cue else R.string.spam_swipe_cue,
+                            ),
+                            color = if (isSpamArmed || isImmuneGuard) cueTint else MutedFrostText,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
                 // Background Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
                 if (offsetX.value < -8f) {
                     val isDismissFullStage = swipeStage >= 2 || exitPhase != 0
@@ -1029,79 +1322,61 @@ internal fun TwoStageSwipeNotificationCard(
             }
         }
 
-        val swipeGestureModifier = if (insideHorizontalPager) {
-            // Pager-safe interaction: immediate horizontal swipes pass 100% freely to HorizontalPager
-            // so turning desktop screens NEVER snoozes or dismisses notifications by accident!
-            // Resting your thumb for 210ms unlocks the tactile 2-stage left-swipe rail.
-            Modifier.pointerInput(item.key) {
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = true)
-                    val startPos = down.position
-                    var abortedBeforeHold = false
-                    val held = withTimeoutOrNull(210L) {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: run {
-                                abortedBeforeHold = true
-                                break
-                            }
-                            if (!ptr.pressed || ptr.isConsumed || (ptr.position - startPos).getDistance() > slop * 0.72f) {
-                                abortedBeforeHold = true
-                                break
-                            }
+        // Unified 0ms directional horizontal drag recognizer across Wave, Glass HorizontalPager, and Foldables:
+        // claims horizontal swipes starting directly on the message card before HorizontalPager's slop,
+        // while letting vertical scrolls and taps pass straight through with zero delay!
+        val swipeGestureModifier = Modifier.pointerInput(item.key) {
+            val slop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val startPos = down.position
+                var lastX = startPos.x
+                var lockedHorizontal = false
+                try {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ptr.pressed) {
+                            if (lockedHorizontal) ptr.consume()
+                            break
                         }
-                    } == null
-
-                    if (held && !abortedBeforeHold) {
-                        tensionFired = false
-                        swipeStage = 0
-                        holdUnlocked = true
-                        onSwipeLockChanged?.invoke(true)
-                        HapticsEngine.swipeTensionTick(context)
-                        var lastX = startPos.x
-                        var draggedHorizontally = false
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!ptr.pressed) {
-                                if (draggedHorizontally) ptr.consume()
+                        if (!lockedHorizontal) {
+                            if (ptr.isConsumed) break
+                            val totalDx = ptr.position.x - startPos.x
+                            val totalDy = ptr.position.y - startPos.y
+                            val absDx = kotlin.math.abs(totalDx)
+                            val absDy = kotlin.math.abs(totalDy)
+                            if (absDy > slop * 0.78f && absDy >= absDx) {
                                 break
                             }
+                            if (absDx > slop * 0.55f && absDx > absDy * 1.15f) {
+                                lockedHorizontal = true
+                                tensionFired = false
+                                swipeStage = 0
+                                holdUnlocked = true
+                                onSwipeLockChanged?.invoke(true)
+                                lastX = ptr.position.x
+                                ptr.consume()
+                                applyHorizontalStep(totalDx * 0.65f)
+                            }
+                        } else {
                             val dx = ptr.position.x - lastX
                             lastX = ptr.position.x
-                            if (kotlin.math.abs(ptr.position.x - startPos.x) > slop * 0.45f) {
-                                draggedHorizontally = true
-                            }
-                            if (draggedHorizontally) {
-                                ptr.consume()
-                                applyHorizontalStep(dx)
-                            }
-                        }
-                        holdUnlocked = false
-                        onSwipeLockChanged?.invoke(false)
-                        if (draggedHorizontally) {
-                            commitOrResetSwipe()
-                        } else {
-                            scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                            ptr.consume()
+                            applyHorizontalStep(dx)
                         }
                     }
+                } finally {
+                    val wasLocked = lockedHorizontal
+                    holdUnlocked = false
+                    if (wasLocked) {
+                        onSwipeLockChanged?.invoke(false)
+                    }
                 }
-            }
-        } else {
-            Modifier.pointerInput(item.key) {
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        tensionFired = false
-                        swipeStage = 0
-                    },
-                    onDragEnd = { commitOrResetSwipe() },
-                    onDragCancel = {
-                        swipeStage = 0
-                        scope.launch { offsetX.animateTo(0f, waveSpring()) }
-                    },
-                ) { change, dragAmount ->
-                    if (applyHorizontalStep(dragAmount)) change.consume()
+                if (lockedHorizontal) {
+                    commitOrResetSwipe()
+                } else if (offsetX.value != 0f && exitPhase == 0) {
+                    scope.launch { offsetX.animateTo(0f, waveSpring()) }
                 }
             }
         }
@@ -1213,6 +1488,28 @@ internal fun TwoStageSwipeNotificationCard(
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            if (showImmuneHint) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(accent.copy(alpha = 0.13f))
+                        .padding(horizontal = 8.dp, vertical = 4.5.dp),
+                ) {
+                    ShieldPrivateGlyph(size = 11.5.dp, color = accent)
+                    Text(
+                        text = stringResource(R.string.spam_swipe_immune_hint),
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             if (showChannelQuickStrip) {

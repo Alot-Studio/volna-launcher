@@ -2728,9 +2728,14 @@ private fun GlassSmartHubNotificationsPanel(
         ) {
             heroItems.forEach { heroItem ->
                 key(heroItem.key) {
+                    val heroAppLabel = waveState.customNames[heroItem.packageName]
+                        ?: allApps.firstOrNull { it.packageName == heroItem.packageName }?.label
+                        ?: heroItem.packageName.substringAfterLast('.')
                     TwoStageSwipeNotificationCard(
                         item = heroItem,
                         accent = accent,
+                        appLabel = heroAppLabel,
+                        undoSurface = "capsule",
                         insideHorizontalPager = true,
                         onSwipeLockChanged = onSwipeLockChanged,
                     )
@@ -2992,9 +2997,14 @@ private fun GlassSmartHubNotificationsPanel(
             activeItems.forEach { notifItem ->
                 key(notifItem.key) {
                     val isReplacement = hubNotifsSeeded && notifItem.key !in seenHubNotifKeys
+                    val notifAppLabel = waveState.customNames[notifItem.packageName]
+                        ?: allApps.firstOrNull { it.packageName == notifItem.packageName }?.label
+                        ?: notifItem.packageName.substringAfterLast('.')
                     TwoStageSwipeNotificationCard(
                         item = notifItem,
                         accent = accent,
+                        appLabel = notifAppLabel,
+                        undoSurface = "capsule",
                         insideHorizontalPager = true,
                         animateReplacementEntrance = isReplacement,
                         onSwipeLockChanged = onSwipeLockChanged,

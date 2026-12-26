@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.UserManager
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.luminance
 import android.service.wallpaper.WallpaperService
@@ -54,8 +55,8 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
     private inner class AuroraEngine : Engine(), Choreographer.FrameCallback {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val pearlPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val agslShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runCatching { RuntimeShader(GEMINI_LIVING_HORIZON_AGSL) }.getOrNull()
+        private val agslShaderRef: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Api33WallpaperAgslHelper.createShader()
         } else {
             null
         }
@@ -362,24 +363,26 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
                 val tiltX = (xOffsetNorm - 0.5f) * 1.6f
                 val tiltY = 0.18f
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null && usedHardware) {
-                    agslShader.setFloatUniform("uResolution", w, h)
-                    agslShader.setFloatUniform("uPhase", phase)
-                    agslShader.setFloatUniform("uSunPos", sunX, sunY)
-                    agslShader.setFloatUniform("uTiltOffset", tiltX, tiltY)
-                    agslShader.setFloatUniform("uBattery", battFrac)
-                    agslShader.setFloatUniform("uCharging", if (cachedIsCharging) 1f else 0f)
-                    agslShader.setFloatUniform("uRadioHarmony", 0.78f)
-                    agslShader.setFloatUniform("uLowBattEmber", lowEmber)
-                    agslShader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
-
-                    agslShader.setFloatUniform("uBase", palette.base.red, palette.base.green, palette.base.blue, 1f)
-                    agslShader.setFloatUniform("uDeep", palette.deep.red, palette.deep.green, palette.deep.blue, 1f)
-                    agslShader.setFloatUniform("uPrimary", palette.primary.red, palette.primary.green, palette.primary.blue, 1f)
-                    agslShader.setFloatUniform("uSecondary", palette.secondary.red, palette.secondary.green, palette.secondary.blue, 1f)
-                    agslShader.setFloatUniform("uTertiary", palette.tertiary.red, palette.tertiary.green, palette.tertiary.blue, 1f)
-
-                    paint.shader = agslShader
+                val agslBound = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    agslShaderRef != null &&
+                    usedHardware &&
+                    Api33WallpaperAgslHelper.bindShaderToPaint(
+                        shaderRef = agslShaderRef,
+                        paint = paint,
+                        w = w,
+                        h = h,
+                        phase = phase,
+                        sunX = sunX,
+                        sunY = sunY,
+                        tiltX = tiltX,
+                        tiltY = tiltY,
+                        battFrac = battFrac,
+                        charging = if (cachedIsCharging) 1f else 0f,
+                        lowEmber = lowEmber,
+                        isDark = if (isDark) 1f else 0f,
+                        palette = palette,
+                    )
+                if (agslBound) {
                     c.drawRect(0f, 0f, w, h, paint)
                 } else {
                     paint.shader = LinearGradient(
@@ -606,4 +609,48 @@ class VolnaAuroraLiveWallpaperService : WallpaperService() {
                 .onFailure { Toast.makeText(context, R.string.not_available, Toast.LENGTH_SHORT).show() }
         }
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal object Api33WallpaperAgslHelper {
+    @DoNotInline
+    fun createShader(): Any? = runCatching { RuntimeShader(GEMINI_LIVING_HORIZON_AGSL) }.getOrNull()
+
+    @DoNotInline
+    fun bindShaderToPaint(
+        shaderRef: Any,
+        paint: Paint,
+        w: Float,
+        h: Float,
+        phase: Float,
+        sunX: Float,
+        sunY: Float,
+        tiltX: Float,
+        tiltY: Float,
+        battFrac: Float,
+        charging: Float,
+        lowEmber: Float,
+        isDark: Float,
+        palette: studio.alot.volna.launcher.theme.CircadianAuroraPalette,
+    ): Boolean = runCatching {
+        val agslShader = shaderRef as? RuntimeShader ?: return false
+        agslShader.setFloatUniform("uResolution", w, h)
+        agslShader.setFloatUniform("uPhase", phase)
+        agslShader.setFloatUniform("uSunPos", sunX, sunY)
+        agslShader.setFloatUniform("uTiltOffset", tiltX, tiltY)
+        agslShader.setFloatUniform("uBattery", battFrac)
+        agslShader.setFloatUniform("uCharging", charging)
+        agslShader.setFloatUniform("uRadioHarmony", 0.78f)
+        agslShader.setFloatUniform("uLowBattEmber", lowEmber)
+        agslShader.setFloatUniform("uIsDark", isDark)
+
+        agslShader.setFloatUniform("uBase", palette.base.red, palette.base.green, palette.base.blue, 1f)
+        agslShader.setFloatUniform("uDeep", palette.deep.red, palette.deep.green, palette.deep.blue, 1f)
+        agslShader.setFloatUniform("uPrimary", palette.primary.red, palette.primary.green, palette.primary.blue, 1f)
+        agslShader.setFloatUniform("uSecondary", palette.secondary.red, palette.secondary.green, palette.secondary.blue, 1f)
+        agslShader.setFloatUniform("uTertiary", palette.tertiary.red, palette.tertiary.green, palette.tertiary.blue, 1f)
+
+        paint.shader = agslShader
+        true
+    }.getOrDefault(false)
 }

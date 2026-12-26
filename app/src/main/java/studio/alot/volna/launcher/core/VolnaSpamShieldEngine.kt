@@ -6,6 +6,9 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import studio.alot.volna.launcher.R
 import java.util.Locale
@@ -54,6 +57,7 @@ data class VolnaSpamLearnerState(
     val tokenWeights: Map<Int, Int> = emptyMap(),
     val consecutivePromoDismisses: Map<String, Int> = emptyMap(),
     val promptedChannels: Set<String> = emptySet(),
+    val completedSpamSwipeCount: Int = 0,
 )
 
 @Immutable
@@ -82,6 +86,45 @@ data class AutoSpamPromptCandidate(
     val kind: VolnaSpamKind,
 )
 
+enum class SpamSwipeDecisionKind {
+    /** Layer 1 Iron Immunity (chat reply, OTP, parcel code, order ID, banking op, courier, ★ priority). */
+    BLOCKED_IMMUNE,
+    /** Positive internal channel reputation (`opens >= 2` or `learnedDelta <= -15`). */
+    CONFIRM_TRUSTED_CHANNEL,
+    /** First 2 right-swipes ever, messaging/social app, or neutral low-suspicion push (`baseSuspicion < 24`). */
+    CONFIRM_DOUBTFUL_OR_ONBOARDING,
+    /** Commercial app with obvious promo suspicion (`baseSuspicion >= 24`), `opens < 2`, familiar gesture. */
+    INSTANT_FOLD,
+}
+
+@Immutable
+data class SpamSwipeAssessment(
+    val decision: SpamSwipeDecisionKind,
+    val evaluation: VolnaSpamEvaluation,
+    val effectiveKind: VolnaSpamKind,
+    val channelOpenCount: Int,
+)
+
+@Immutable
+data class SpamRulesUndoSnapshot(
+    val appSpamFilterModes: Map<String, AppSpamFilterMode>,
+    val allowedSpamTypeRules: Set<String>,
+    val forcedSpamTypeRules: Set<String>,
+    val rescuedSpamNotificationKeys: Set<String>,
+    val manualSpamNotificationKeys: Set<String>,
+    val spamLearner: VolnaSpamLearnerState,
+)
+
+@Immutable
+data class RecentSpamSwipeUndo(
+    val actionId: Long,
+    val itemKey: String,
+    val packageName: String,
+    val appLabel: String,
+    val surface: String,
+    val snapshot: SpamRulesUndoSnapshot,
+)
+
 @Immutable
 data class VolnaPartitionedNotifications(
     val visibleByPkg: Map<String, List<InlineNotificationItem>>,
@@ -104,10 +147,15 @@ data class VolnaPartitionedNotifications(
 object VolnaSpamShieldEngine {
 
     const val DEFAULT_SPAM_THRESHOLD = 52
+    const val MIN_BASE_SUSPICION_FOR_INSTANT_SWIPE = 24
+    const val ONBOARDING_SWIPE_CONFIRM_LIMIT = 2
     private const val HASH_BUCKETS = 2048
     private const val MAX_SPARSE_WEIGHTS = 512
     private const val MIN_BASE_SUSPICION_FOR_DISMISS_LEARNING = 14
     private const val AUTO_PROMPT_CONSECUTIVE_DISMISSES = 3
+
+    private val _recentSwipeUndo = MutableStateFlow<RecentSpamSwipeUndo?>(null)
+    val recentSwipeUndo: StateFlow<RecentSpamSwipeUndo?> = _recentSwipeUndo.asStateFlow()
 
     private const val W = "[a-zа-яё0-9]"
     private const val B0 = "(?:^|[^a-zа-яё0-9])"
@@ -1004,6 +1052,174 @@ object VolnaSpamShieldEngine {
                 item,
             )
         }
+    }
+
+    // =========================================================================
+    // Reputation-Adaptive Right-Swipe ("To Spam Filter") Assessment & Undo
+    // =========================================================================
+
+    fun assessRightSwipeToSpam(
+        item: InlineNotificationItem,
+        state: WaveLauncherState,
+    ): SpamSwipeAssessment {
+        val eval = evaluate(item, state)
+        val effectiveKind = if (eval.kind == VolnaSpamKind.MANUAL_RULE) VolnaSpamKind.BULK_DIGEST else eval.kind
+        val chKey = NotificationOverloadAnalyzer.buildChannelKey(item.packageName, item.channelId)
+        val opens = state.spamLearner.channelStats[chKey]?.opens ?: 0
+
+        if (eval.isImmune) {
+            return SpamSwipeAssessment(
+                decision = SpamSwipeDecisionKind.BLOCKED_IMMUNE,
+                evaluation = eval,
+                effectiveKind = effectiveKind,
+                channelOpenCount = opens,
+            )
+        }
+
+        if (opens >= 2 || eval.learnedDelta <= -15) {
+            return SpamSwipeAssessment(
+                decision = SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL,
+                evaluation = eval,
+                effectiveKind = effectiveKind,
+                channelOpenCount = opens,
+            )
+        }
+
+        val isOnboarding = state.spamLearner.completedSpamSwipeCount < ONBOARDING_SWIPE_CONFIRM_LIMIT
+        val isMessagingOrSocial = SmartAppCategorizer.isSocialOrMessagingPackage(item.packageName)
+        val isLowSuspicion = eval.baseSuspicion < MIN_BASE_SUSPICION_FOR_INSTANT_SWIPE
+
+        val decision = if (isOnboarding || isMessagingOrSocial || isLowSuspicion) {
+            SpamSwipeDecisionKind.CONFIRM_DOUBTFUL_OR_ONBOARDING
+        } else {
+            SpamSwipeDecisionKind.INSTANT_FOLD
+        }
+
+        return SpamSwipeAssessment(
+            decision = decision,
+            evaluation = eval,
+            effectiveKind = effectiveKind,
+            channelOpenCount = opens,
+        )
+    }
+
+    fun captureUndoSnapshot(state: WaveLauncherState): SpamRulesUndoSnapshot = SpamRulesUndoSnapshot(
+        appSpamFilterModes = state.appSpamFilterModes,
+        allowedSpamTypeRules = state.allowedSpamTypeRules,
+        forcedSpamTypeRules = state.forcedSpamTypeRules,
+        rescuedSpamNotificationKeys = state.rescuedSpamNotificationKeys,
+        manualSpamNotificationKeys = state.manualSpamNotificationKeys,
+        spamLearner = state.spamLearner,
+    )
+
+    fun applyRestoreUndoSnapshot(
+        state: WaveLauncherState,
+        snapshot: SpamRulesUndoSnapshot,
+    ): WaveLauncherState = state.copy(
+        appSpamFilterModes = snapshot.appSpamFilterModes,
+        allowedSpamTypeRules = snapshot.allowedSpamTypeRules,
+        forcedSpamTypeRules = snapshot.forcedSpamTypeRules,
+        rescuedSpamNotificationKeys = snapshot.rescuedSpamNotificationKeys,
+        manualSpamNotificationKeys = snapshot.manualSpamNotificationKeys,
+        spamLearner = snapshot.spamLearner,
+    )
+
+    fun applyFoldSingleNotificationToSpam(
+        state: WaveLauncherState,
+        item: InlineNotificationItem,
+        incrementSwipeCount: Boolean = true,
+    ): WaveLauncherState {
+        if (hasTransactionalOrHumanImmunity(item, state.priorityNotificationChannels)) return state
+        val trimmedManual = (state.manualSpamNotificationKeys + item.key).toList().takeLast(64).toSet()
+        val nextLearner = if (incrementSwipeCount) {
+            state.spamLearner.copy(
+                completedSpamSwipeCount = (state.spamLearner.completedSpamSwipeCount + 1).coerceAtMost(10_000),
+            )
+        } else {
+            state.spamLearner
+        }
+        return state.copy(
+            manualSpamNotificationKeys = trimmedManual,
+            rescuedSpamNotificationKeys = state.rescuedSpamNotificationKeys - item.key,
+            spamLearner = nextLearner,
+        )
+    }
+
+    fun applySwipeTypeToSpamWithTraining(
+        state: WaveLauncherState,
+        item: InlineNotificationItem,
+        kind: VolnaSpamKind? = null,
+    ): WaveLauncherState {
+        val eval = evaluate(item, state)
+        if (eval.isImmune) return state
+        val effectiveKind = kind?.takeIf { it != VolnaSpamKind.MANUAL_RULE }
+            ?: if (eval.kind == VolnaSpamKind.MANUAL_RULE) VolnaSpamKind.BULK_DIGEST else eval.kind
+        val withRule = applyPushTypeToSpam(state, item.packageName, effectiveKind, sampleItem = item)
+        val trimmedManual = (withRule.manualSpamNotificationKeys + item.key).toList().takeLast(64).toSet()
+
+        val chKey = NotificationOverloadAnalyzer.buildChannelKey(item.packageName, item.channelId)
+        val prev = withRule.spamLearner
+        val curStats = prev.channelStats[chKey] ?: ChannelSpamFeedback()
+        val nextStats = curStats.copy(dismisses = (curStats.dismisses + 2).coerceAtMost(12))
+
+        val nextWeights = HashMap(prev.tokenWeights)
+        for (b in extractFeatureBuckets(item.packageName, item.title, item.text)) {
+            val updated = ((nextWeights[b] ?: 0) + 10).coerceIn(-60, 60)
+            if (updated == 0) nextWeights.remove(b) else nextWeights[b] = updated
+        }
+        val trimmedWeights = trimSparseWeights(nextWeights)
+
+        return withRule.copy(
+            manualSpamNotificationKeys = trimmedManual,
+            spamLearner = prev.copy(
+                channelStats = prev.channelStats + (chKey to nextStats),
+                tokenWeights = trimmedWeights,
+                completedSpamSwipeCount = (prev.completedSpamSwipeCount + 1).coerceAtMost(10_000),
+            ),
+        )
+    }
+
+    fun commitSwipeToSpam(
+        context: Context,
+        item: InlineNotificationItem,
+        appLabel: String,
+        kind: VolnaSpamKind,
+        singleOnly: Boolean,
+        surface: String = "capsule",
+    ) {
+        var capturedSnapshot: SpamRulesUndoSnapshot? = null
+        WaveStateRepository.update(context) { st ->
+            capturedSnapshot = captureUndoSnapshot(st)
+            if (singleOnly) {
+                applyFoldSingleNotificationToSpam(st, item, incrementSwipeCount = true)
+            } else {
+                applySwipeTypeToSpamWithTraining(st, item, kind)
+            }
+        }
+        val snap = capturedSnapshot ?: return
+        _recentSwipeUndo.value = RecentSpamSwipeUndo(
+            actionId = System.nanoTime(),
+            itemKey = item.key,
+            packageName = item.packageName,
+            appLabel = appLabel.ifBlank { item.packageName.substringAfterLast('.') },
+            surface = surface,
+            snapshot = snap,
+        )
+    }
+
+    fun undoRecentSpamSwipe(context: Context, expectedActionId: Long? = null) {
+        val current = _recentSwipeUndo.value ?: return
+        if (expectedActionId != null && current.actionId != expectedActionId) return
+        _recentSwipeUndo.value = null
+        WaveStateRepository.update(context) { st ->
+            applyRestoreUndoSnapshot(st, current.snapshot)
+        }
+    }
+
+    fun dismissRecentSpamSwipeUndo(expectedActionId: Long? = null) {
+        val current = _recentSwipeUndo.value ?: return
+        if (expectedActionId != null && current.actionId != expectedActionId) return
+        _recentSwipeUndo.value = null
     }
 }
 

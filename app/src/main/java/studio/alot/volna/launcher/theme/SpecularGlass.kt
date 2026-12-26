@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import android.os.Build
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -185,7 +186,7 @@ fun Modifier.specularGlass(
     }
 
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        this
+        val baseMod = this
             .clip(shape)
             .background(baseFill, shape)
             .background(
@@ -196,7 +197,14 @@ fun Modifier.specularGlass(
                 ),
                 shape = shape,
             )
-            .agslSpecularBorder(tiltAngle, accentTint, isDark, cornerRadiusDp, borderWidth)
+        Api33SpecularGlassHelper.applySpecularBorder(
+            modifier = baseMod,
+            tiltAngle = tiltAngle,
+            accentTint = accentTint,
+            isDark = isDark,
+            cornerRadiusDp = cornerRadiusDp,
+            borderWidth = borderWidth,
+        )
     } else {
         val dx = cos(tiltAngle)
         val dy = sin(tiltAngle)
@@ -220,40 +228,48 @@ fun Modifier.specularGlass(
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun Modifier.agslSpecularBorder(
-    tiltAngle: Float,
-    accentTint: Color,
-    isDark: Boolean,
-    cornerRadiusDp: Dp,
-    borderWidth: Dp,
-): Modifier = drawWithCache {
-    val shader = RuntimeShader(SPECULAR_BORDER_AGSL)
-    shader.setFloatUniform("uResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-    shader.setFloatUniform("uAngle", tiltAngle)
-    shader.setFloatUniform(
-        "uAccent",
-        accentTint.red,
-        accentTint.green,
-        accentTint.blue,
-        if (isDark) 0.58f else 0.50f,
-    )
-    if (isDark) {
-        shader.setFloatUniform("uBaseRim", 1f, 1f, 1f, 0.12f)
-        shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.64f)
-    } else {
-        shader.setFloatUniform("uBaseRim", 0.06f, 0.09f, 0.16f, 0.13f)
-        shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.92f)
-    }
-    val brush = ShaderBrush(shader)
-    val strokePx = borderWidth.toPx()
-    val rPx = cornerRadiusDp.toPx()
-    onDrawWithContent {
-        drawContent()
-        drawRoundRect(
-            brush = brush,
-            cornerRadius = CornerRadius(rPx, rPx),
-            style = Stroke(width = strokePx),
-        )
+internal object Api33SpecularGlassHelper {
+    @DoNotInline
+    fun applySpecularBorder(
+        modifier: Modifier,
+        tiltAngle: Float,
+        accentTint: Color,
+        isDark: Boolean,
+        cornerRadiusDp: Dp,
+        borderWidth: Dp,
+    ): Modifier = modifier.drawWithCache {
+        val brush: Brush? = runCatching {
+            val shader = RuntimeShader(SPECULAR_BORDER_AGSL)
+            shader.setFloatUniform("uResolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+            shader.setFloatUniform("uAngle", tiltAngle)
+            shader.setFloatUniform(
+                "uAccent",
+                accentTint.red,
+                accentTint.green,
+                accentTint.blue,
+                if (isDark) 0.58f else 0.50f,
+            )
+            if (isDark) {
+                shader.setFloatUniform("uBaseRim", 1f, 1f, 1f, 0.12f)
+                shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.64f)
+            } else {
+                shader.setFloatUniform("uBaseRim", 0.06f, 0.09f, 0.16f, 0.13f)
+                shader.setFloatUniform("uPeakRim", 1f, 1f, 1f, 0.92f)
+            }
+            ShaderBrush(shader)
+        }.getOrNull()
+        val strokePx = borderWidth.toPx()
+        val rPx = cornerRadiusDp.toPx()
+        onDrawWithContent {
+            drawContent()
+            if (brush != null) {
+                drawRoundRect(
+                    brush = brush,
+                    cornerRadius = CornerRadius(rPx, rPx),
+                    style = Stroke(width = strokePx),
+                )
+            }
+        }
     }
 }
 

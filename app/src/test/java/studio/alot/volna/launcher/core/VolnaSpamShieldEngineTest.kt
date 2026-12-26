@@ -311,6 +311,8 @@ class VolnaSpamShieldEngineTest {
             assertNotNull("Compiled regex #$idx must not be null", rx)
         }
 
+        assertRightSwipeReputationTiersAndUndoRoundTrip()
+
         // Guard every .kt source file under app/src/main/java against OpenJDK-only (?...U...) inline flags
         // that throw PatternSyntaxException on Android's ICU regex engine!
         val candidates = listOf(
@@ -328,6 +330,133 @@ class VolnaSpamShieldEngineTest {
                     "Android ICU-incompatible inline regex flag (?...U...) found in ${ktFile.path}",
                     forbiddenInlineFlag.containsMatchIn(content),
                 )
+                // Guard against pre-Android 13 (API 26–32, e.g. Android 10 SDK 29) NoClassDefFoundError:
+                // `RuntimeShader(` and `: RuntimeShader` MUST strictly live inside `@RequiresApi(TIRAMISU) object Api33*Helper`!
+                if ("RuntimeShader(" in content || ": RuntimeShader" in content) {
+                    val beforeHelper = content.substringBefore("object Api33")
+                    assertFalse(
+                        "RuntimeShader instantiation or typed field found outside Api33*Helper in ${ktFile.path} (breaks Android 8–12 ART class verification!)",
+                        "RuntimeShader(" in beforeHelper || ": RuntimeShader" in beforeHelper,
+                    )
+                }
             }
+    }
+
+    @Test
+    fun `right-swipe reputation assessment enforces immunity, trusted-channel confirmation, onboarding confirmation, instant fold, and 1-tap undo`() {
+        assertRightSwipeReputationTiersAndUndoRoundTrip()
+    }
+
+    private fun assertRightSwipeReputationTiersAndUndoRoundTrip() {
+        // 1. Layer 1 Immune (OTP, parcel pickup code, live conversation) -> BLOCKED_IMMUNE
+        val otpCard = notif(
+            key = "otp_1",
+            pkg = "ru.sberbankmobile",
+            title = "СберБанк",
+            text = "Никому не сообщайте код подтверждения 5914",
+        )
+        val chatCard = notif(
+            key = "tg_1",
+            pkg = "org.telegram.messenger",
+            title = "Борис",
+            text = "Привет, глянь свайп вправо",
+            isConversation = true,
+        )
+        var state = WaveLauncherState()
+        assertEquals(
+            SpamSwipeDecisionKind.BLOCKED_IMMUNE,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(otpCard, state).decision,
+        )
+        assertEquals(
+            SpamSwipeDecisionKind.BLOCKED_IMMUNE,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(chatCard, state).decision,
+        )
+
+        // 2. Commercial borderline promo (`baseSuspicion >= 24`, e.g. promo channel name +24 + decorative emoji +12 = 36):
+        //    First 2 swipes EVER (`completedSpamSwipeCount < 2`) MUST ask inline (`CONFIRM_DOUBTFUL_OR_ONBOARDING`)!
+        val promoA = notif(
+            key = "ozon_a",
+            pkg = "ru.ozon.app.android",
+            title = "Новинки сезона ✨",
+            text = "Свежая витрина товаров для дома и кухни",
+            channelId = "catalog_promo",
+            channelName = "Рекомендации",
+        )
+        val promoB = notif(
+            key = "ozon_b",
+            pkg = "ru.ozon.app.android",
+            title = "Вечерний обзор ✨",
+            text = "Новое поступление техники и аксессуаров",
+            channelId = "catalog_promo",
+            channelName = "Рекомендации",
+        )
+        val firstAssessment = VolnaSpamShieldEngine.assessRightSwipeToSpam(promoA, state)
+        assertTrue(firstAssessment.evaluation.baseSuspicion >= VolnaSpamShieldEngine.MIN_BASE_SUSPICION_FOR_INSTANT_SWIPE)
+        assertEquals(SpamSwipeDecisionKind.CONFIRM_DOUBTFUL_OR_ONBOARDING, firstAssessment.decision)
+
+        // 3. Choosing "Только это" (`applyFoldSingleNotificationToSpam`) folds ONLY `promoA`, keeping `promoB` visible!
+        val snapshotBeforeSingle = VolnaSpamShieldEngine.captureUndoSnapshot(state)
+        state = VolnaSpamShieldEngine.applyFoldSingleNotificationToSpam(state, promoA)
+        assertEquals(1, state.spamLearner.completedSpamSwipeCount)
+        val partAfterSingle = VolnaSpamShieldEngine.partition(mapOf(promoA.packageName to listOf(promoA, promoB)), state)
+        assertEquals(listOf("ozon_b"), partAfterSingle.visibleByPkg[promoA.packageName]?.map { it.key })
+        assertEquals(listOf("ozon_a"), partAfterSingle.allSpamItems.map { it.item.key })
+
+        // Undo restores `promoA` back onto Home cleanly!
+        val undoneSingle = VolnaSpamShieldEngine.applyRestoreUndoSnapshot(state, snapshotBeforeSingle)
+        assertEquals(0, undoneSingle.spamLearner.completedSpamSwipeCount)
+        assertEquals(
+            2,
+            VolnaSpamShieldEngine.partition(mapOf(promoA.packageName to listOf(promoA, promoB)), undoneSingle).totalVisibleCount,
+        )
+
+        // 4. Complete 2 swipes so onboarding finishes (`completedSpamSwipeCount == 2`):
+        state = VolnaSpamShieldEngine.applyFoldSingleNotificationToSpam(state, promoB)
+        assertEquals(2, state.spamLearner.completedSpamSwipeCount)
+
+        // Now a fresh obvious promo (`baseSuspicion >= 24`, `opens == 0`) triggers INSTANT_FOLD!
+        val freshPromo = notif(
+            key = "ym_promo",
+            pkg = "ru.beru.android",
+            title = "Идеи подарков 🎁",
+            text = "Загляните в каталог сезонных находок",
+            channelId = "market_rec",
+            channelName = "Подборки",
+        )
+        assertEquals(
+            SpamSwipeDecisionKind.INSTANT_FOLD,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(freshPromo, state).decision,
+        )
+
+        // Neutral notification without promo markers (`baseSuspicion < 24`) STILL requires confirmation!
+        val neutralNotice = notif(
+            key = "neutral_1",
+            pkg = "ru.gosuslugi.pos",
+            title = "Обновление статуса",
+            text = "Документ зарегистрирован в ведомстве",
+            channelId = "status_updates",
+            channelName = "Статусы",
+        )
+        assertEquals(
+            SpamSwipeDecisionKind.CONFIRM_DOUBTFUL_OR_ONBOARDING,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(neutralNotice, state).decision,
+        )
+
+        // 5. Channel with positive open reputation (`opens >= 2`) ALWAYS triggers CONFIRM_TRUSTED_CHANNEL with open count!
+        var trustedState = state
+        repeat(3) {
+            trustedState = VolnaSpamShieldEngine.applyPositiveOpenFeedback(trustedState, freshPromo)
+        }
+        val trustedAssessment = VolnaSpamShieldEngine.assessRightSwipeToSpam(freshPromo, trustedState)
+        assertEquals(SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL, trustedAssessment.decision)
+        assertEquals(3, trustedAssessment.channelOpenCount)
+
+        // 6. Full type-swipe commit + Undo snapshot restores exact rules & learner weights 1-to-1!
+        val snapBeforeType = VolnaSpamShieldEngine.captureUndoSnapshot(state)
+        val afterTypeCommit = VolnaSpamShieldEngine.applySwipeTypeToSpamWithTraining(state, freshPromo, VolnaSpamKind.PROMO_DEALS)
+        assertTrue(VolnaSpamShieldEngine.evaluate(freshPromo, afterTypeCommit).isSpam)
+        val restoredAfterType = VolnaSpamShieldEngine.applyRestoreUndoSnapshot(afterTypeCommit, snapBeforeType)
+        assertEquals(state.forcedSpamTypeRules, restoredAfterType.forcedSpamTypeRules)
+        assertEquals(state.spamLearner, restoredAfterType.spamLearner)
     }
 }

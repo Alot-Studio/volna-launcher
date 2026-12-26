@@ -907,4 +907,14 @@
     <string name="diag_failed_toast">Could not save diagnostics report</string>
     <string name="diag_last_crash_label">Latest crash (full trace in .txt export):</string>
     <string name="safe_mode_search_hint">Quick search app…</string>
+    <string name="spam_swipe_cue">To spam filter</string>
+    <string name="spam_swipe_immune_cue">Important (chat / code)</string>
+    <string name="spam_swipe_immune_hint">Codes, orders, and personal chats are protected from the spam filter</string>
+    <string name="spam_swipe_confirm_trusted_count_fmt">You opened this channel (%1$d×). Move to spam?</string>
+    <string name="spam_swipe_confirm_trusted_app_fmt">%1$s channel looks useful. Move to spam?</string>
+    <string name="spam_swipe_confirm_generic_fmt">Fold such %1$s pushes into Spam Filter?</string>
+    <string name="spam_swipe_only_this_btn">Only this</string>
+    <string name="spam_swipe_all_kind_fmt">All “%1$s”</string>
+    <string name="spam_swipe_undo_bar_fmt">Moved to Spam Filter: %1$s</string>
+    <string name="spam_swipe_undo_btn">Undo</string>
 </resources>

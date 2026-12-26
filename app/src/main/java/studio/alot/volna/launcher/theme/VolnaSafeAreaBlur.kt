@@ -3,6 +3,7 @@ package studio.alot.volna.launcher.theme
 import android.graphics.RenderEffect as PlatformRenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.DoNotInline
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ScrollState
@@ -108,8 +109,8 @@ private const val PROGRESSIVE_SAFE_AREA_BLUR_AGSL = """
     }
 """
 
-private class CachedProgressiveBlurHolder(
-    val shader: RuntimeShader?,
+internal class CachedProgressiveBlurHolder(
+    val shaderRef: Any?,
 ) {
     var lastWidth: Int = -1
     var lastHeight: Int = -1
@@ -159,20 +160,18 @@ fun Modifier.volnaProgressiveSafeAreaBlur(
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val holder = remember {
-            val compiled = runCatching { RuntimeShader(PROGRESSIVE_SAFE_AREA_BLUR_AGSL) }.getOrNull()
-            CachedProgressiveBlurHolder(compiled)
+            CachedProgressiveBlurHolder(Api33SafeAreaBlurHelper.createShader())
         }
-        if (holder.shader != null) {
-            return@composed this
-                .clipToBounds()
-                .agslSafeAreaBlurLayer(
-                    holder = holder,
-                    topZonePx = topZonePx,
-                    topStrength = topStrength,
-                    bottomZonePx = bottomZonePx,
-                    bottomStrength = bottomStrength,
-                    maxRadiusPx = maxRadiusPx,
-                )
+        if (holder.shaderRef != null) {
+            return@composed Api33SafeAreaBlurHelper.applyBlurLayer(
+                modifier = this.clipToBounds(),
+                holder = holder,
+                topZonePx = topZonePx,
+                topStrength = topStrength,
+                bottomZonePx = bottomZonePx,
+                bottomStrength = bottomStrength,
+                maxRadiusPx = maxRadiusPx,
+            )
         }
     }
 
@@ -222,54 +221,65 @@ fun Modifier.volnaProgressiveSafeAreaBlur(
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun Modifier.agslSafeAreaBlurLayer(
-    holder: CachedProgressiveBlurHolder,
-    topZonePx: Float,
-    topStrength: () -> Float,
-    bottomZonePx: Float,
-    bottomStrength: () -> Float,
-    maxRadiusPx: Float,
-): Modifier = this.graphicsLayer {
-    val topS = topStrength().coerceIn(0f, 1f)
-    val botS = bottomStrength().coerceIn(0f, 1f)
-    val w = size.width.roundToInt()
-    val h = size.height.roundToInt()
+internal object Api33SafeAreaBlurHelper {
+    @DoNotInline
+    fun createShader(): Any? = runCatching { RuntimeShader(PROGRESSIVE_SAFE_AREA_BLUR_AGSL) }.getOrNull()
 
-    if ((topS <= 0.004f && botS <= 0.004f) || w <= 2 || h <= 2) {
-        renderEffect = null
-    } else {
-        val topStep = (topS * 128f).roundToInt()
-        val botStep = (botS * 128f).roundToInt()
-        val tzInt = topZonePx.roundToInt()
-        val bzInt = bottomZonePx.roundToInt()
+    @DoNotInline
+    fun applyBlurLayer(
+        modifier: Modifier,
+        holder: CachedProgressiveBlurHolder,
+        topZonePx: Float,
+        topStrength: () -> Float,
+        bottomZonePx: Float,
+        bottomStrength: () -> Float,
+        maxRadiusPx: Float,
+    ): Modifier = modifier.graphicsLayer {
+        val topS = topStrength().coerceIn(0f, 1f)
+        val botS = bottomStrength().coerceIn(0f, 1f)
+        val w = size.width.roundToInt()
+        val h = size.height.roundToInt()
 
-        if (holder.cachedEffect == null ||
-            holder.lastWidth != w ||
-            holder.lastHeight != h ||
-            holder.lastTopStep != topStep ||
-            holder.lastBotStep != botStep ||
-            holder.lastTopZonePx != tzInt ||
-            holder.lastBotZonePx != bzInt
-        ) {
-            val shader = holder.shader!!
-            shader.setFloatUniform("uResolution", size.width, size.height)
-            shader.setFloatUniform("uTopZonePx", topZonePx.coerceAtMost(size.height * 0.48f))
-            shader.setFloatUniform("uTopStrength", topStep / 128f)
-            shader.setFloatUniform("uBottomZonePx", bottomZonePx.coerceAtMost(size.height * 0.48f))
-            shader.setFloatUniform("uBottomStrength", botStep / 128f)
-            shader.setFloatUniform("uMaxRadiusPx", maxRadiusPx)
+        if ((topS <= 0.004f && botS <= 0.004f) || w <= 2 || h <= 2) {
+            renderEffect = null
+        } else {
+            val topStep = (topS * 128f).roundToInt()
+            val botStep = (botS * 128f).roundToInt()
+            val tzInt = topZonePx.roundToInt()
+            val bzInt = bottomZonePx.roundToInt()
 
-            holder.lastWidth = w
-            holder.lastHeight = h
-            holder.lastTopStep = topStep
-            holder.lastBotStep = botStep
-            holder.lastTopZonePx = tzInt
-            holder.lastBotZonePx = bzInt
-            holder.cachedEffect = PlatformRenderEffect
-                .createRuntimeShaderEffect(shader, "uContent")
-                .asComposeRenderEffect()
+            if (holder.cachedEffect == null ||
+                holder.lastWidth != w ||
+                holder.lastHeight != h ||
+                holder.lastTopStep != topStep ||
+                holder.lastBotStep != botStep ||
+                holder.lastTopZonePx != tzInt ||
+                holder.lastBotZonePx != bzInt
+            ) {
+                val shader = holder.shaderRef as? RuntimeShader
+                if (shader != null) {
+                    shader.setFloatUniform("uResolution", size.width, size.height)
+                    shader.setFloatUniform("uTopZonePx", topZonePx.coerceAtMost(size.height * 0.48f))
+                    shader.setFloatUniform("uTopStrength", topStep / 128f)
+                    shader.setFloatUniform("uBottomZonePx", bottomZonePx.coerceAtMost(size.height * 0.48f))
+                    shader.setFloatUniform("uBottomStrength", botStep / 128f)
+                    shader.setFloatUniform("uMaxRadiusPx", maxRadiusPx)
+
+                    holder.lastWidth = w
+                    holder.lastHeight = h
+                    holder.lastTopStep = topStep
+                    holder.lastBotStep = botStep
+                    holder.lastTopZonePx = tzInt
+                    holder.lastBotZonePx = bzInt
+                    holder.cachedEffect = runCatching {
+                        PlatformRenderEffect
+                            .createRuntimeShaderEffect(shader, "uContent")
+                            .asComposeRenderEffect()
+                    }.getOrNull()
+                }
+            }
+            renderEffect = holder.cachedEffect
         }
-        renderEffect = holder.cachedEffect
     }
 }
 

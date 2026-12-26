@@ -51,3 +51,13 @@
 -dontwarn java.awt.**
 -dontwarn org.apache.commons.io.**
 -dontwarn org.apache.commons.codec.**
+
+# 6. Android 8.0–12 (API 26–32) ART Class-Verification Isolation
+# Prevent R8 from inlining or merging @RequiresApi / @DoNotInline API 28–33 helper classes
+# (RuntimeShader, RenderEffect, VibrationEffect$Composition, VibrationAttributes, VibratorManager,
+# ApplicationExitInfo, BiometricPrompt, RoleManager) into HomeActivity or Compose lambdas,
+# eliminating NoClassDefFoundError on Android 8–12 (e.g. Huawei EMUI / Android 10 SDK 29).
+-keep,allowshrinking class studio.alot.volna.launcher.**Api*Helper { *; }
+-keepclassmembers class * {
+    @androidx.annotation.DoNotInline *;
+}

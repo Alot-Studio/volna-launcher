@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +53,10 @@ import studio.alot.volna.launcher.core.AppEntry
 import studio.alot.volna.launcher.core.AppSpamFilterMode
 import studio.alot.volna.launcher.core.AutoSpamPromptCandidate
 import studio.alot.volna.launcher.core.ClassifiedSpamNotification
+import kotlinx.coroutines.delay
 import studio.alot.volna.launcher.core.HapticsEngine
 import studio.alot.volna.launcher.core.LauncherNotificationHub
+import studio.alot.volna.launcher.core.RecentSpamSwipeUndo
 import studio.alot.volna.launcher.core.VolnaSpamKind
 import studio.alot.volna.launcher.core.VolnaSpamShieldEngine
 import studio.alot.volna.launcher.core.WaveLauncherState
@@ -74,6 +78,81 @@ import java.util.Locale
  * keeps 100% of items safe in Android's system shade until explicitly cleared, and provides 1-tap
  * symmetric controls to rescue a specific notification type or an entire app back onto Home.
  */
+@Composable
+fun VolnaSpamSwipeUndoBanner(
+    undo: RecentSpamSwipeUndo?,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    if (undo == null) return
+    val context = LocalContext.current
+    val primaryText = adaptivePrimaryTextColor()
+    val shieldTint = Color(0xFFF59E0B)
+
+    LaunchedEffect(undo.actionId) {
+        delay(4500L)
+        VolnaSpamShieldEngine.dismissRecentSpamSwipeUndo(undo.actionId)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = RoundedCornerShape(15.dp),
+                accentTint = shieldTint,
+                fillAlpha = 0.66f,
+                cornerRadiusDp = 15.dp,
+            )
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+    ) {
+        ShieldPrivateGlyph(size = 13.dp, color = shieldTint)
+        Text(
+            text = stringResource(R.string.spam_swipe_undo_bar_fmt, undo.appLabel),
+            color = primaryText.copy(alpha = 0.94f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(accent.copy(alpha = 0.22f))
+                .border(0.8.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(50))
+                .clickable {
+                    HapticsEngine.stage1Snap(context)
+                    VolnaSpamShieldEngine.undoRecentSpamSwipe(context, undo.actionId)
+                }
+                .padding(horizontal = 10.dp, vertical = 4.5.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.spam_swipe_undo_btn),
+                color = accent,
+                fontSize = 11.3.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(primaryText.copy(alpha = 0.08f))
+                .clickable {
+                    HapticsEngine.stage1Snap(context)
+                    VolnaSpamShieldEngine.dismissRecentSpamSwipeUndo(undo.actionId)
+                },
+        ) {
+            VolnaCloseCrossGlyph(size = 8.dp, color = MutedFrostText)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VolnaSpamFilterCapsule(
@@ -84,7 +163,41 @@ fun VolnaSpamFilterCapsule(
     onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (spamItems.isEmpty()) return
+    val recentUndo by VolnaSpamShieldEngine.recentSwipeUndo.collectAsState()
+    val capsuleUndo = recentUndo?.takeIf { it.surface == "capsule" }
+    if (spamItems.isEmpty() && capsuleUndo == null) return
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        if (capsuleUndo != null) {
+            VolnaSpamSwipeUndoBanner(
+                undo = capsuleUndo,
+                accent = accent,
+            )
+        }
+        if (spamItems.isNotEmpty()) {
+            VolnaSpamFilterCapsuleBody(
+                spamItems = spamItems,
+                allApps = allApps,
+                customNames = customNames,
+                accent = accent,
+                onOpenSettings = onOpenSettings,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VolnaSpamFilterCapsuleBody(
+    spamItems: List<ClassifiedSpamNotification>,
+    allApps: List<AppEntry>,
+    customNames: Map<String, String>,
+    accent: Color,
+    onOpenSettings: (() -> Unit)? = null,
+) {
 
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -101,7 +214,7 @@ fun VolnaSpamFilterCapsule(
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .specularGlass(
                 shape = RoundedCornerShape(18.dp),

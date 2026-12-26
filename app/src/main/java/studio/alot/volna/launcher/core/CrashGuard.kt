@@ -2,6 +2,8 @@ package studio.alot.volna.launcher.core
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import android.content.ClipData
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -149,33 +151,22 @@ object CrashGuard {
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val am = context.getSystemService(ActivityManager::class.java)
-            val exits = am?.getHistoricalProcessExitReasons(context.packageName, 0, 5).orEmpty()
-            val interesting = exits.firstOrNull {
-                it.reason == ApplicationExitInfo.REASON_CRASH ||
-                    it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                    it.reason == ApplicationExitInfo.REASON_ANR ||
-                    it.reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
-            }
-            if (interesting != null) {
-                val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-                return@runCatching "OS Exit: ${exitReasonName(interesting.reason)} (${fmt.format(Date(interesting.timestamp))})\n" +
-                    (interesting.description?.takeIf { it.isNotBlank() } ?: "process=${interesting.processName}, status=${interesting.status}")
-            }
+            val osPreview = Api30ExitReasonsHelper.readInterestingExitPreview(context)
+            if (osPreview != null) return@runCatching osPreview
         }
         null
     }.getOrNull()
 
     internal fun exitReasonName(reason: Int): String = when (reason) {
-        ApplicationExitInfo.REASON_CRASH -> "REASON_CRASH (JVM/Kotlin exception)"
-        ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE"
-        ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
-        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "REASON_INITIALIZATION_FAILURE"
-        ApplicationExitInfo.REASON_LOW_MEMORY -> "REASON_LOW_MEMORY"
-        ApplicationExitInfo.REASON_SIGNALED -> "REASON_SIGNALED"
-        ApplicationExitInfo.REASON_USER_REQUESTED -> "REASON_USER_REQUESTED"
-        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "REASON_EXCESSIVE_RESOURCE_USAGE"
-        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "REASON_PERMISSION_CHANGE"
+        4 -> "REASON_CRASH (JVM/Kotlin exception)"
+        5 -> "REASON_CRASH_NATIVE"
+        6 -> "REASON_ANR"
+        7 -> "REASON_INITIALIZATION_FAILURE"
+        3 -> "REASON_LOW_MEMORY"
+        2 -> "REASON_SIGNALED"
+        10 -> "REASON_USER_REQUESTED"
+        9 -> "REASON_EXCESSIVE_RESOURCE_USAGE"
+        8 -> "REASON_PERMISSION_CHANGE"
         else -> "REASON_$reason"
     }
 }
@@ -243,40 +234,10 @@ object VolnaDiagnosticsExporter {
             }
         }.getOrElse { "WaveLauncherState parse diagnostic: ${it.javaClass.name}: ${it.message}\n" }
 
-        val osExitSection = buildString {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                runCatching {
-                    val am = context.getSystemService(ActivityManager::class.java)
-                    val exits = am?.getHistoricalProcessExitReasons(context.packageName, 0, 8).orEmpty()
-                    if (exits.isEmpty()) {
-                        append("(no historical exit records reported by ActivityManager)\n")
-                    } else {
-                        exits.forEachIndexed { idx, info ->
-                            append("#").append(idx + 1).append(' ')
-                                .append(fmt.format(Date(info.timestamp)))
-                                .append(" | process=").append(info.processName)
-                                .append(" | reason=").append(CrashGuard.exitReasonName(info.reason))
-                                .append(" | status=").append(info.status)
-                                .append(" | pss=").append(info.pss / 1024).append("MB\n")
-                            if (!info.description.isNullOrBlank()) {
-                                append("   description: ").append(info.description).append('\n')
-                            }
-                            runCatching {
-                                info.traceInputStream?.bufferedReader()?.use { reader ->
-                                    val snippet = reader.lineSequence().take(45).joinToString("\n   ")
-                                    if (snippet.isNotBlank()) {
-                                        append("   os_trace:\n   ").append(snippet).append('\n')
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }.onFailure {
-                    append("(failed to query ActivityManager exit reasons: ${it.message})\n")
-                }
-            } else {
-                append("(ActivityManager historical exit reasons require Android 11 / API 30+)\n")
-            }
+        val osExitSection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Api30ExitReasonsHelper.buildHistoricalExitsReport(context, fmt)
+        } else {
+            "(ActivityManager historical exit reasons require Android 11 / API 30+)\n"
         }
 
         val crashLogFile = CrashGuard.crashLogFile(context)
@@ -425,4 +386,56 @@ class VolnaDiagnosticsFileProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
+
+@RequiresApi(Build.VERSION_CODES.R)
+internal object Api30ExitReasonsHelper {
+    @DoNotInline
+    fun readInterestingExitPreview(context: Context): String? = runCatching {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val exits = am?.getHistoricalProcessExitReasons(context.packageName, 0, 5).orEmpty()
+        val interesting = exits.firstOrNull {
+            it.reason == ApplicationExitInfo.REASON_CRASH ||
+                it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                it.reason == ApplicationExitInfo.REASON_ANR ||
+                it.reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
+        } ?: return@runCatching null
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        "OS Exit: ${CrashGuard.exitReasonName(interesting.reason)} (${fmt.format(Date(interesting.timestamp))})\n" +
+            (interesting.description?.takeIf { it.isNotBlank() }
+                ?: "process=${interesting.processName}, status=${interesting.status}")
+    }.getOrNull()
+
+    @DoNotInline
+    fun buildHistoricalExitsReport(context: Context, fmt: SimpleDateFormat): String = buildString {
+        runCatching {
+            val am = context.getSystemService(ActivityManager::class.java)
+            val exits = am?.getHistoricalProcessExitReasons(context.packageName, 0, 8).orEmpty()
+            if (exits.isEmpty()) {
+                append("(no historical exit records reported by ActivityManager)\n")
+            } else {
+                exits.forEachIndexed { idx, info ->
+                    append("#").append(idx + 1).append(' ')
+                        .append(fmt.format(Date(info.timestamp)))
+                        .append(" | process=").append(info.processName)
+                        .append(" | reason=").append(CrashGuard.exitReasonName(info.reason))
+                        .append(" | status=").append(info.status)
+                        .append(" | pss=").append(info.pss / 1024).append("MB\n")
+                    if (!info.description.isNullOrBlank()) {
+                        append("   description: ").append(info.description).append('\n')
+                    }
+                    runCatching {
+                        info.traceInputStream?.bufferedReader()?.use { reader ->
+                            val snippet = reader.lineSequence().take(45).joinToString("\n   ")
+                            if (snippet.isNotBlank()) {
+                                append("   os_trace:\n   ").append(snippet).append('\n')
+                            }
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            append("(failed to query ActivityManager exit reasons: ${it.message})\n")
+        }
+    }
 }

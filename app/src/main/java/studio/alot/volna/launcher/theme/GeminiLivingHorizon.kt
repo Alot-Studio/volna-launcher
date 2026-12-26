@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.RuntimeShader
+import androidx.annotation.DoNotInline
+import androidx.annotation.RequiresApi
 import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.animateFloatAsState
@@ -926,9 +928,11 @@ fun GeminiLivingHorizonBackground(
         }
     }
 
-    val agslShader = remember {
+    // IMPORTANT: Keep holder typed as `Any?` (Ljava/lang/Object;) so neither HomeActivity nor the
+    // Canvas DrawScope lambda captures an `Landroid/graphics/RuntimeShader;` field descriptor on Android 8–12!
+    val agslShaderHolder: Any? = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            RuntimeShader(GEMINI_LIVING_HORIZON_AGSL)
+            Api33HorizonAgslHelper.createShader()
         } else {
             null
         }
@@ -944,24 +948,29 @@ fun GeminiLivingHorizonBackground(
         val tiltX = cos(tiltAngle)
         val tiltY = sin(tiltAngle)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
-            agslShader.setFloatUniform("uResolution", w, h)
-            agslShader.setFloatUniform("uPhase", phase)
-            agslShader.setFloatUniform("uSunPos", sunX, sunY)
-            agslShader.setFloatUniform("uTiltOffset", tiltX, tiltY)
-            agslShader.setFloatUniform("uBattery", batteryFrac)
-            agslShader.setFloatUniform("uCharging", if (telemetry.isCharging) 1f else 0f)
-            agslShader.setFloatUniform("uRadioHarmony", radioHarmony)
-            agslShader.setFloatUniform("uLowBattEmber", lowBatteryEmber)
-            agslShader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
+        val agslBrush: Brush? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShaderHolder != null) {
+            Api33HorizonAgslHelper.configureBrush(
+                shaderRef = agslShaderHolder,
+                w = w,
+                h = h,
+                phase = phase,
+                sunX = sunX,
+                sunY = sunY,
+                tiltX = tiltX,
+                tiltY = tiltY,
+                batteryFrac = batteryFrac,
+                charging = if (telemetry.isCharging) 1f else 0f,
+                radioHarmony = radioHarmony,
+                lowBatteryEmber = lowBatteryEmber,
+                isDark = if (isDark) 1f else 0f,
+                palette = palette,
+            )
+        } else {
+            null
+        }
 
-            agslShader.setFloatUniform("uBase", palette.base.red, palette.base.green, palette.base.blue, 1f)
-            agslShader.setFloatUniform("uDeep", palette.deep.red, palette.deep.green, palette.deep.blue, 1f)
-            agslShader.setFloatUniform("uPrimary", palette.primary.red, palette.primary.green, palette.primary.blue, 1f)
-            agslShader.setFloatUniform("uSecondary", palette.secondary.red, palette.secondary.green, palette.secondary.blue, 1f)
-            agslShader.setFloatUniform("uTertiary", palette.tertiary.red, palette.tertiary.green, palette.tertiary.blue, 1f)
-
-            drawRect(brush = ShaderBrush(agslShader))
+        if (agslBrush != null) {
+            drawRect(brush = agslBrush)
         } else {
             // Smooth multi-radial silk fallback for Android 8–12
             drawRect(
@@ -1081,4 +1090,47 @@ fun GeminiLivingHorizonBackground(
             )
         }
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal object Api33HorizonAgslHelper {
+    @DoNotInline
+    fun createShader(): Any? = runCatching { RuntimeShader(GEMINI_LIVING_HORIZON_AGSL) }.getOrNull()
+
+    @DoNotInline
+    fun configureBrush(
+        shaderRef: Any,
+        w: Float,
+        h: Float,
+        phase: Float,
+        sunX: Float,
+        sunY: Float,
+        tiltX: Float,
+        tiltY: Float,
+        batteryFrac: Float,
+        charging: Float,
+        radioHarmony: Float,
+        lowBatteryEmber: Float,
+        isDark: Float,
+        palette: CircadianAuroraPalette,
+    ): Brush? = runCatching {
+        val agslShader = shaderRef as? RuntimeShader ?: return null
+        agslShader.setFloatUniform("uResolution", w, h)
+        agslShader.setFloatUniform("uPhase", phase)
+        agslShader.setFloatUniform("uSunPos", sunX, sunY)
+        agslShader.setFloatUniform("uTiltOffset", tiltX, tiltY)
+        agslShader.setFloatUniform("uBattery", batteryFrac)
+        agslShader.setFloatUniform("uCharging", charging)
+        agslShader.setFloatUniform("uRadioHarmony", radioHarmony)
+        agslShader.setFloatUniform("uLowBattEmber", lowBatteryEmber)
+        agslShader.setFloatUniform("uIsDark", isDark)
+
+        agslShader.setFloatUniform("uBase", palette.base.red, palette.base.green, palette.base.blue, 1f)
+        agslShader.setFloatUniform("uDeep", palette.deep.red, palette.deep.green, palette.deep.blue, 1f)
+        agslShader.setFloatUniform("uPrimary", palette.primary.red, palette.primary.green, palette.primary.blue, 1f)
+        agslShader.setFloatUniform("uSecondary", palette.secondary.red, palette.secondary.green, palette.secondary.blue, 1f)
+        agslShader.setFloatUniform("uTertiary", palette.tertiary.red, palette.tertiary.green, palette.tertiary.blue, 1f)
+
+        ShaderBrush(agslShader)
+    }.getOrNull()
 }

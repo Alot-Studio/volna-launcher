@@ -914,4 +914,14 @@
     <string name="diag_failed_toast">تعذّر حفظ ملف التشخيص</string>
     <string name="diag_last_crash_label">آخر عطل (التفاصيل في ملف .txt):</string>
     <string name="safe_mode_search_hint">بحث سريع عن تطبيق…</string>
+    <string name="spam_swipe_cue">إلى فلتر الإزعاج</string>
+    <string name="spam_swipe_immune_cue">مهم (محادثة / رمز)</string>
+    <string name="spam_swipe_immune_hint">الرموز والطلبات والمحادثات الشخصية محمية من فلتر الإزعاج</string>
+    <string name="spam_swipe_confirm_trusted_count_fmt">فتحت هذه القناة (%1$d×). نقل إلى الإزعاج؟</string>
+    <string name="spam_swipe_confirm_trusted_app_fmt">قناة %1$s تبدو مفيدة. نقل إلى الإزعاج؟</string>
+    <string name="spam_swipe_confirm_generic_fmt">إخفاء إشعارات %1$s المماثلة في فلتر الإزعاج؟</string>
+    <string name="spam_swipe_only_this_btn">هذا فقط</string>
+    <string name="spam_swipe_all_kind_fmt">كل «%1$s»</string>
+    <string name="spam_swipe_undo_bar_fmt">في فلتر الإزعاج: %1$s</string>
+    <string name="spam_swipe_undo_btn">تراجع</string>
 </resources>
