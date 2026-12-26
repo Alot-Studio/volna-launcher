@@ -698,12 +698,11 @@ fun WaveHome(
                     } else {
                         null
                     }
-                }
-                .padding(start = sidePadStart, end = sidePadEnd),
+                },
         ) {
             val maxContainerWidth = when {
-                posture.kind == VolnaPostureKind.TABLET_STUDIO && useDualWing -> 1240.dp
-                posture.isLargeScreen && !useDualWing -> 620.dp
+                posture.kind == VolnaPostureKind.TABLET_STUDIO && useDualWing -> 1304.dp
+                posture.isLargeScreen && !useDualWing -> 684.dp
                 else -> 2400.dp
             }
 
@@ -713,17 +712,19 @@ fun WaveHome(
                     .fillMaxSize(),
             ) {
                 if (hasTopSystemPrompt) {
-                    Spacer(Modifier.height(statusBarTopDp + 8.dp))
-                    configProblems.forEach {
-                        Text("launcher.json: $it", color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 4.dp))
+                    Column(modifier = Modifier.padding(start = sidePadStart, end = sidePadEnd)) {
+                        Spacer(Modifier.height(statusBarTopDp + 8.dp))
+                        configProblems.forEach {
+                            Text("launcher.json: $it", color = Color(0xFFFF8A80), modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                        DefaultPrompt(config, isDefaultLauncher)
+                        VolnaSystemWallpaperRestoreBanner(
+                            visible = showWallpaperRestoreBanner,
+                            accent = accent,
+                            onActivate = onRestoreSystemWallpaper,
+                            onDismiss = onDismissWallpaperRestoreBanner,
+                        )
                     }
-                    DefaultPrompt(config, isDefaultLauncher)
-                    VolnaSystemWallpaperRestoreBanner(
-                        visible = showWallpaperRestoreBanner,
-                        accent = accent,
-                        onActivate = onRestoreSystemWallpaper,
-                        onDismiss = onDismissWallpaperRestoreBanner,
-                    )
                 }
 
                 when {
@@ -743,7 +744,8 @@ fun WaveHome(
                                     bottomBlurZoneDp = 18.dp,
                                     bottomStrength = { leftWingScroll.bottomSafeBlurStrength(bottomRampPx) },
                                 )
-                                .verticalScroll(leftWingScroll),
+                                .verticalScroll(leftWingScroll)
+                                .padding(start = sidePadStart, end = sidePadEnd),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (!hasTopSystemPrompt) {
@@ -766,7 +768,8 @@ fun WaveHome(
                                     bottomBlurZoneDp = scrollBottomBlurZoneDp,
                                     bottomStrength = { rightWingScroll.bottomSafeBlurStrength(bottomRampPx) },
                                 )
-                                .verticalScroll(rightWingScroll, enabled = favoritesSwipesEnabled),
+                                .verticalScroll(rightWingScroll, enabled = favoritesSwipesEnabled)
+                                .padding(start = sidePadStart, end = sidePadEnd),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             VolnaTabletopFlexDeskDeck(
@@ -839,7 +842,8 @@ fun WaveHome(
                                         bottomBlurZoneDp = scrollBottomBlurZoneDp,
                                         bottomStrength = { leftWingScroll.bottomSafeBlurStrength(bottomRampPx) },
                                     )
-                                    .verticalScroll(leftWingScroll, enabled = favoritesSwipesEnabled),
+                                    .verticalScroll(leftWingScroll, enabled = favoritesSwipesEnabled)
+                                    .padding(start = sidePadStart),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val topPad = (if (hasTopSystemPrompt) 0.dp else statusBarTopDp) +
@@ -896,7 +900,8 @@ fun WaveHome(
                                         bottomBlurZoneDp = scrollBottomBlurZoneDp,
                                         bottomStrength = { rightWingScroll.bottomSafeBlurStrength(bottomRampPx) },
                                     )
-                                    .verticalScroll(rightWingScroll, enabled = favoritesSwipesEnabled),
+                                    .verticalScroll(rightWingScroll, enabled = favoritesSwipesEnabled)
+                                    .padding(end = sidePadEnd),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val topPad = (if (hasTopSystemPrompt) 0.dp else statusBarTopDp) +
@@ -955,7 +960,8 @@ fun WaveHome(
                                     bottomBlurZoneDp = scrollBottomBlurZoneDp,
                                     bottomStrength = { scrollState.bottomSafeBlurStrength(bottomRampPx) },
                                 )
-                                .verticalScroll(scrollState, enabled = favoritesSwipesEnabled),
+                                .verticalScroll(scrollState, enabled = favoritesSwipesEnabled)
+                                .padding(start = sidePadStart, end = sidePadEnd),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             val topLeadDp = (if (hasTopSystemPrompt) 0.dp else statusBarTopDp) +
@@ -1014,10 +1020,10 @@ fun WaveHome(
                         onOpenSettings = { onOpenSettings(0) },
                         onLongPressApp = onLongPressApp,
                         allApps = visibleApps,
-                        modifier = Modifier.padding(bottom = navBarBottomDp + 10.dp),
+                        modifier = Modifier.padding(start = sidePadStart, end = sidePadEnd, bottom = navBarBottomDp + 10.dp),
                     )
                 } else if (hasPinnedBottomBar) {
-                    Column(modifier = Modifier.padding(bottom = navBarBottomDp + 10.dp)) {
+                    Column(modifier = Modifier.padding(start = sidePadStart, end = sidePadEnd, bottom = navBarBottomDp + 10.dp)) {
                         if (recentResolvedApps.isNotEmpty()) {
                             Box(
                                 modifier = Modifier

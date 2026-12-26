@@ -369,6 +369,7 @@ fun WaveFavoriteAppRow(
         exit = shrinkVertically(
             animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
             shrinkTowards = Alignment.Top,
+            clip = false,
         ) + fadeOut(tween(115)),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -711,10 +712,12 @@ fun WaveFavoriteAppRow(
             enter = fadeIn(tween(150)) + expandVertically(
                 animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
                 expandFrom = Alignment.Top,
+                clip = false,
             ),
             exit = fadeOut(tween(150)) + shrinkVertically(
                 animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
                 shrinkTowards = Alignment.Top,
+                clip = false,
             ),
         ) {
             val visibleSlice = if (notifications.isNotEmpty()) notifications.take(4) else retainedNotifSlice
@@ -727,13 +730,7 @@ fun WaveFavoriteAppRow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-                    .padding(start = 8.dp, end = 10.dp, top = 2.dp, bottom = 8.dp),
+                    .padding(top = 2.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 visibleSlice.forEach { notif ->
@@ -760,13 +757,13 @@ fun WaveFavoriteAppRow(
 
         AnimatedVisibility(
             visible = rowSpamUndo != null,
-            enter = fadeIn(tween(140)) + expandVertically(waveSpring()),
-            exit = fadeOut(tween(130)) + shrinkVertically(tween(170, easing = FastOutSlowInEasing)),
+            enter = fadeIn(tween(140)) + expandVertically(animationSpec = waveSpring(), clip = false),
+            exit = fadeOut(tween(130)) + shrinkVertically(animationSpec = tween(170, easing = FastOutSlowInEasing), clip = false),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 10.dp, bottom = 6.dp),
+                    .padding(bottom = 6.dp),
             ) {
                 VolnaSpamSwipeUndoBanner(
                     undo = rowSpamUndo,
@@ -1107,6 +1104,7 @@ internal fun TwoStageSwipeNotificationCard(
         exit = shrinkVertically(
             animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
             shrinkTowards = Alignment.Top,
+            clip = false,
         ) + fadeOut(tween(durationMillis = 135)),
         modifier = Modifier.fillMaxWidth(),
     ) {
