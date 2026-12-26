@@ -216,6 +216,26 @@ fun GlassMenu(
                 glyph = { DockGlyph(size = 16.dp, color = it) },
             ) { onToggleDock(app) },
         )
+        val appSpamMode = studio.alot.volna.launcher.core.VolnaSpamShieldEngine.resolveAppMode(app.packageName, waveState)
+        val spamMenuLabelRes = when (appSpamMode) {
+            studio.alot.volna.launcher.core.AppSpamFilterMode.SPAM_ALL -> R.string.glass_menu_spam_smart
+            studio.alot.volna.launcher.core.AppSpamFilterMode.SMART -> R.string.glass_menu_spam_to_spam
+            studio.alot.volna.launcher.core.AppSpamFilterMode.ALLOW_ALL -> R.string.glass_menu_spam_smart
+        }
+        val nextSpamMode = when (appSpamMode) {
+            studio.alot.volna.launcher.core.AppSpamFilterMode.SPAM_ALL -> studio.alot.volna.launcher.core.AppSpamFilterMode.ALLOW_ALL
+            studio.alot.volna.launcher.core.AppSpamFilterMode.SMART -> studio.alot.volna.launcher.core.AppSpamFilterMode.SPAM_ALL
+            studio.alot.volna.launcher.core.AppSpamFilterMode.ALLOW_ALL -> studio.alot.volna.launcher.core.AppSpamFilterMode.SMART
+        }
+        add(
+            MenuAction(
+                title = stringResource(spamMenuLabelRes),
+                tone = GlassMenuRowTone.Regular,
+                glyph = { studio.alot.volna.launcher.home.wave.ShieldPrivateGlyph(size = 16.dp, color = it) },
+            ) {
+                studio.alot.volna.launcher.core.VolnaSpamShieldEngine.setAppMode(context, app.packageName, nextSpamMode)
+            },
+        )
         if (onRemoveFromScreen != null) {
             add(
                 MenuAction(

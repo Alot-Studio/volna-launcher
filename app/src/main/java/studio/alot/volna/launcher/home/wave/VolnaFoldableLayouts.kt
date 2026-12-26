@@ -73,6 +73,7 @@ import studio.alot.volna.launcher.core.InlineFolderState
 import studio.alot.volna.launcher.core.InlineNotificationItem
 import studio.alot.volna.launcher.core.LauncherNotificationHub
 import studio.alot.volna.launcher.core.NotificationOverloadAnalyzer
+import studio.alot.volna.launcher.core.rememberVolnaPartitionedNotifications
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import studio.alot.volna.launcher.core.WaveStateRepository
@@ -138,6 +139,16 @@ fun VolnaActionWingFavoritesSection(
     modifier: Modifier = Modifier,
 ) {
     val safeCols = columns.coerceIn(1, 3)
+    val rawLiveNotifs by LauncherNotificationHub.byPackage.collectAsState()
+    val connectedBridgeForSpam by LauncherNotificationHub.connectedDeviceBridge.collectAsState()
+    val excludedBridgePkg = connectedBridgeForSpam?.takeIf {
+        it.sendFilesIntent != null || it.sendClipboardIntent != null
+    }?.packageName
+    val spamPartition = rememberVolnaPartitionedNotifications(
+        rawByPkg = rawLiveNotifs,
+        waveState = waveState,
+        excludedBridgePkg = excludedBridgePkg,
+    )
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (safeCols == 1) {
@@ -160,6 +171,7 @@ fun VolnaActionWingFavoritesSection(
                         onOpenPopupWidget = onOpenPopupWidget,
                         onTriggerQuickNote = { onOpenSearch(". ") },
                         isEphemeralNotificationRow = true,
+                        hiddenSpamItems = spamPartition.spamByPkg[app.packageName].orEmpty(),
                     )
                 }
             }
@@ -188,6 +200,7 @@ fun VolnaActionWingFavoritesSection(
                                 onLongPressApp = onLongPressApp,
                                 onOpenPopupWidget = onOpenPopupWidget,
                                 onTriggerQuickNote = { onOpenSearch(". ") },
+                                hiddenSpamItems = spamPartition.spamByPkg[app.packageName].orEmpty(),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -213,6 +226,7 @@ fun VolnaActionWingFavoritesSection(
                 onLongPressApp = onLongPressApp,
                 onOpenPopupWidget = onOpenPopupWidget,
                 onTriggerQuickNote = { onOpenSearch(". ") },
+                spamByPkg = spamPartition.spamByPkg,
             )
         }
 
@@ -231,7 +245,8 @@ fun VolnaActionWingFavoritesSection(
         }
 
         var waveDetoxOpen by remember { mutableStateOf(false) }
-        if (waveState.showHomeNotificationsPanel && (regularNotifyingApps.isNotEmpty() || waveDetoxOpen)) {
+        val hasSpamOrPrompt = spamPartition.totalSpamCount > 0 || spamPartition.autoPromptCandidate != null
+        if (waveState.showHomeNotificationsPanel && (regularNotifyingApps.isNotEmpty() || hasSpamOrPrompt || waveDetoxOpen)) {
             val regularNotifsMap = remember(
                 regularNotifyingApps,
                 notificationsByPkg,
@@ -249,8 +264,8 @@ fun VolnaActionWingFavoritesSection(
                     }
                 }.filterValues { it.isNotEmpty() }
             }
-            val inspectorNotifsMap = remember(notificationsByPkg, activeBridge?.packageName) {
-                notificationsByPkg.filter { (pkg, list) -> list.isNotEmpty() && pkg != activeBridge?.packageName }
+            val inspectorNotifsMap = remember(rawLiveNotifs, activeBridge?.packageName) {
+                rawLiveNotifs.filter { (pkg, list) -> list.isNotEmpty() && pkg != activeBridge?.packageName }
             }
             val waveOverloadReport = remember(
                 regularNotifsMap,
@@ -338,6 +353,7 @@ fun VolnaActionWingFavoritesSection(
                         onLongPressApp = onLongPressApp,
                         onOpenPopupWidget = onOpenPopupWidget,
                         onTriggerQuickNote = { onOpenSearch(". ") },
+                        hiddenSpamItems = spamPartition.spamByPkg[app.packageName].orEmpty(),
                     )
                 }
             }
@@ -354,6 +370,27 @@ fun VolnaActionWingFavoritesSection(
                     accent = accent,
                     onToggleExpand = { waveExpandAllNoise = !waveExpandAllNoise },
                     onOpenDetox = { waveDetoxOpen = true },
+                )
+            }
+
+            if (spamPartition.autoPromptCandidate != null) {
+                Spacer(Modifier.height(4.dp))
+                VolnaAutoSpamPromptBanner(
+                    candidate = spamPartition.autoPromptCandidate,
+                    allApps = visibleApps,
+                    customNames = waveState.customNames,
+                    accent = accent,
+                )
+            }
+
+            if (spamPartition.allSpamItems.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                VolnaSpamFilterCapsule(
+                    spamItems = spamPartition.allSpamItems,
+                    allApps = visibleApps,
+                    customNames = waveState.customNames,
+                    accent = accent,
+                    onOpenSettings = { waveDetoxOpen = true },
                 )
             }
         }

@@ -233,7 +233,12 @@ fun WaveHome(
     val primaryText = adaptivePrimaryTextColor()
 
     val gigaModelState by GigaTranscribeManager.modelState.collectAsState()
-    val notificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
+    val rawNotificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
+    val spamPartition = studio.alot.volna.launcher.core.rememberVolnaPartitionedNotifications(
+        rawByPkg = rawNotificationsByPkg,
+        waveState = waveState,
+    )
+    val notificationsByPkg = spamPartition.visibleByPkg
     val notifConnected by LauncherNotificationHub.connected.collectAsState()
     val notifAllowed = remember(notifConnected, now) {
         notifConnected || LauncherNotificationHub.isListenerAllowed(context)

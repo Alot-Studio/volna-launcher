@@ -207,6 +207,17 @@ object SmartAppCategorizer {
     }.getOrDefault(SystemAppCapabilitySets.EMPTY)
 
 
+    fun isSocialOrMessagingPackage(packageName: String): Boolean {
+        val pkgLow = packageName.trim().lowercase(Locale.ROOT)
+        if (EXACT_PACKAGE_CATEGORIES[pkgLow] == SmartCategory.SOCIAL) return true
+        return containsAny(
+            pkgLow,
+            "messenger", "chat", "telegram", "challegram", "nekogram", "ayugram",
+            "whatsapp", "viber", "dialer", "telecom", "contacts", "messaging", "mms",
+            "sms", "mail", "gmail", "outlook", "protonmail", "slack", "teams", "discord", "vk.im",
+        )
+    }
+
     fun isFinancePackage(packageName: String, label: String): Boolean {
         val pkgLow = packageName.lowercase(Locale.ROOT)
         if (EXACT_PACKAGE_CATEGORIES[pkgLow] == SmartCategory.FINANCE) return true

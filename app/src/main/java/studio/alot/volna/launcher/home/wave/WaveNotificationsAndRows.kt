@@ -17,7 +17,13 @@ import androidx.compose.foundation.verticalScroll
 import studio.alot.volna.launcher.core.NoisyChannelOffender
 import studio.alot.volna.launcher.core.NotificationOverloadAnalyzer
 import studio.alot.volna.launcher.core.NotificationOverloadReport
+import androidx.compose.runtime.collectAsState
+import studio.alot.volna.launcher.core.AppSpamFilterMode
+import studio.alot.volna.launcher.core.ClassifiedSpamNotification
+import studio.alot.volna.launcher.core.VolnaSpamKind
+import studio.alot.volna.launcher.core.VolnaSpamShieldEngine
 import studio.alot.volna.launcher.core.WaveLauncherState
+import studio.alot.volna.launcher.core.rememberVolnaPartitionedNotifications
 import studio.alot.volna.launcher.theme.VolnaButtonTone
 import studio.alot.volna.launcher.theme.VolnaDialogHeader
 import studio.alot.volna.launcher.theme.VolnaDialogSecondaryButton
@@ -233,6 +239,7 @@ fun WaveFavoriteAppRow(
     onOpenPopupWidget: (String, PopupWidgetBinding) -> Unit,
     onTriggerQuickNote: () -> Unit,
     isEphemeralNotificationRow: Boolean = false,
+    hiddenSpamItems: List<ClassifiedSpamNotification> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -718,6 +725,13 @@ fun WaveFavoriteAppRow(
                         )
                     }
                 }
+                if (hiddenSpamItems.isNotEmpty()) {
+                    VolnaInlineAppSpamStrip(
+                        hiddenSpamItems = hiddenSpamItems,
+                        appLabel = displayLabel,
+                        accent = accent,
+                    )
+                }
             }
         }
     }
@@ -828,6 +842,7 @@ internal fun TwoStageSwipeNotificationCard(
                 LauncherNotificationHub.snooze(targetKey, snoozeDurationMs)
                 Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
             } else {
+                VolnaSpamShieldEngine.recordNotificationDismissed(context, liveItem)
                 LauncherNotificationHub.dismiss(targetKey)
             }
         }
@@ -1114,6 +1129,7 @@ internal fun TwoStageSwipeNotificationCard(
                 )
                 .clickable {
                     HapticsEngine.stage1Snap(context)
+                    VolnaSpamShieldEngine.recordNotificationOpened(context, item)
                     LauncherNotificationHub.fireNotificationClick(
                         context = context,
                         intent = item.contentIntent,
@@ -1200,22 +1216,82 @@ internal fun TwoStageSwipeNotificationCard(
             }
 
             if (showChannelQuickStrip) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                val curState by WaveStateRepository.state.collectAsState()
+                val liveEval = remember(item, curState.appSpamFilterModes, curState.allowedSpamTypeRules, curState.forcedSpamTypeRules) {
+                    VolnaSpamShieldEngine.evaluate(item, curState)
+                }
+                val effectiveKind = if (liveEval.kind == VolnaSpamKind.MANUAL_RULE) VolnaSpamKind.BULK_DIGEST else liveEval.kind
+                val shortKindLabel = stringResource(effectiveKind.shortChipRes)
+                val shieldAmber = Color(0xFFF59E0B)
+                val pushedToast = stringResource(R.string.spam_pushed_toast_fmt, shortKindLabel)
+
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val chLabel = if (item.channelName.isNotBlank()) {
-                        stringResource(R.string.notif_detox_channel_named_fmt, item.channelName.take(22))
-                    } else {
-                        stringResource(R.string.notif_detox_channel_generic_btn)
+                    if (!liveEval.isImmune) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(shieldAmber.copy(alpha = 0.18f))
+                                .border(0.75.dp, shieldAmber.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    HapticsEngine.stage1Snap(context)
+                                    showChannelQuickStrip = false
+                                    VolnaSpamShieldEngine.pushTypeToSpam(
+                                        context = context,
+                                        packageName = item.packageName,
+                                        kind = effectiveKind,
+                                        sampleItem = item,
+                                    )
+                                    Toast.makeText(context, pushedToast, Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.spam_push_type_fmt, shortKindLabel),
+                                color = shieldAmber,
+                                fontSize = 11.3.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
+
                     Box(
                         modifier = Modifier
-                            .weight(1f, fill = false)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(accent.copy(alpha = 0.18f))
-                            .border(0.75.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                            .background(primaryText.copy(alpha = 0.08f))
+                            .border(0.7.dp, primaryText.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                showChannelQuickStrip = false
+                                VolnaSpamShieldEngine.setAppMode(
+                                    context = context,
+                                    packageName = item.packageName,
+                                    mode = AppSpamFilterMode.SPAM_ALL,
+                                )
+                                Toast.makeText(context, pushedToast, Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.spam_push_all_app_btn),
+                            color = primaryText.copy(alpha = 0.90f),
+                            fontSize = 11.3.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accent.copy(alpha = 0.15f))
+                            .border(0.7.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
                             .clickable {
                                 HapticsEngine.stage1Snap(context)
                                 showChannelQuickStrip = false
@@ -1228,32 +1304,10 @@ internal fun TwoStageSwipeNotificationCard(
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            text = chLabel,
+                            text = stringResource(R.string.spam_os_channel_short_btn),
                             color = accent,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.3.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(primaryText.copy(alpha = 0.08f))
-                            .clickable {
-                                HapticsEngine.stage1Snap(context)
-                                showChannelQuickStrip = false
-                                WaveStateRepository.update(context) { st ->
-                                    st.copy(mutedBottomNotificationPackages = st.mutedBottomNotificationPackages + item.packageName)
-                                }
-                            }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.notif_detox_mute_from_home_btn),
-                            color = primaryText.copy(alpha = 0.88f),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1368,6 +1422,7 @@ fun WaveInlineFolderRow(
     onLongPressApp: (AppEntry) -> Unit,
     onOpenPopupWidget: (String, PopupWidgetBinding) -> Unit,
     onTriggerQuickNote: () -> Unit,
+    spamByPkg: Map<String, List<ClassifiedSpamNotification>> = emptyMap(),
 ) {
     if (resolvedApps.isEmpty()) return
     val context = LocalContext.current
@@ -1692,6 +1747,7 @@ fun WaveInlineFolderRow(
                                     onLongPressApp = onLongPressApp,
                                     onOpenPopupWidget = onOpenPopupWidget,
                                     onTriggerQuickNote = onTriggerQuickNote,
+                                    hiddenSpamItems = spamByPkg[app.packageName].orEmpty(),
                                 )
                             }
                             if (reorderingTop3) {
@@ -1879,6 +1935,8 @@ fun VolnaCalmNotificationDigestBar(
 }
 
 private enum class NotifChannelFilterTab {
+    SPAM,
+    RULES,
     ALL,
     PRIORITY,
     PROMO,
@@ -1909,10 +1967,30 @@ fun VolnaNotificationDetoxDialog(
     val warnAmber = Color(0xFFF59E0B)
     val snoozeAmber = Color(0xFFFFB74D)
 
+    val liveRawNotifs by LauncherNotificationHub.byPackage.collectAsState()
+    val liveSpamPartition = rememberVolnaPartitionedNotifications(liveRawNotifs, waveState)
+    val spamRulePkgs = remember(
+        liveSpamPartition.spamByPkg,
+        waveState.appSpamFilterModes,
+        waveState.allowedSpamTypeRules,
+        waveState.forcedSpamTypeRules,
+    ) {
+        buildSet {
+            addAll(liveSpamPartition.spamByPkg.keys)
+            addAll(waveState.appSpamFilterModes.keys)
+            waveState.allowedSpamTypeRules.forEach { add(it.substringBefore('|')) }
+            waveState.forcedSpamTypeRules.forEach { add(it.substringBefore('|')) }
+        }.filter { it.isNotBlank() }.sorted()
+    }
+
     var expandedChannels by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showHelpGuide by remember { mutableStateOf(false) }
     var showScreenOptions by remember { mutableStateOf(false) }
-    var activeFilter by remember { mutableStateOf(NotifChannelFilterTab.ALL) }
+    var activeFilter by remember {
+        mutableStateOf(
+            if (liveSpamPartition.totalSpamCount > 0) NotifChannelFilterTab.SPAM else NotifChannelFilterTab.ALL,
+        )
+    }
 
     // Combine live active channels with saved Priority / Hidden channel rules so rules remain editable even at 0 unread!
     val allEntries = remember(
@@ -1971,11 +2049,7 @@ fun VolnaNotificationDetoxDialog(
         list
     }
 
-    LaunchedEffect(report.totalCount, allEntries.size) {
-        if (report.totalCount == 0 && allEntries.isEmpty()) {
-            onDismiss()
-        }
-    }
+    // Studio stays open even at 0 active notifications so users can configure spam rules & modes anytime!
 
     fun isEntryPriority(off: NoisyChannelOffender): Boolean =
         NotificationOverloadAnalyzer.isChannelPriority(
@@ -2007,6 +2081,8 @@ fun VolnaNotificationDetoxDialog(
             val prio = isEntryPriority(off)
             val hid = isEntryHidden(off, prio)
             when (activeFilter) {
+                NotifChannelFilterTab.SPAM -> false
+                NotifChannelFilterTab.RULES -> false
                 NotifChannelFilterTab.ALL -> true
                 NotifChannelFilterTab.PRIORITY -> prio
                 NotifChannelFilterTab.PROMO -> off.isLikelyPromoOrBulk && !prio
@@ -2175,6 +2251,8 @@ fun VolnaNotificationDetoxDialog(
             modifier = Modifier.fillMaxWidth(),
         ) {
             val tabs = buildList {
+                add(NotifChannelFilterTab.SPAM to stringResource(R.string.spam_detox_tab_spam_fmt, liveSpamPartition.totalSpamCount))
+                add(NotifChannelFilterTab.RULES to stringResource(R.string.spam_detox_tab_rules_fmt, spamRulePkgs.size))
                 add(NotifChannelFilterTab.ALL to stringResource(R.string.notif_detox_filter_all_fmt, allEntries.size))
                 if (prioCount > 0 || activeFilter == NotifChannelFilterTab.PRIORITY) {
                     add(NotifChannelFilterTab.PRIORITY to stringResource(R.string.notif_detox_filter_prio_fmt, prioCount))
@@ -2263,7 +2341,173 @@ fun VolnaNotificationDetoxDialog(
                         .verticalScroll(scrollState)
                         .padding(end = if (isListScrollable) 9.dp else 0.dp, top = 2.dp, bottom = 4.dp),
                 ) {
-                    if (filteredEntries.isEmpty()) {
+                    if (activeFilter == NotifChannelFilterTab.SPAM) {
+                        if (liveSpamPartition.allSpamItems.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.spam_empty_caught_hint),
+                                color = MutedFrostText,
+                                fontSize = 12.3.sp,
+                                lineHeight = 16.5.sp,
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                            )
+                        } else {
+                            val clearableSpamKeys = remember(liveSpamPartition.allSpamItems) {
+                                liveSpamPartition.allSpamItems.map { it.item }.filterNot { it.isOngoing }.map { it.key }
+                            }
+                            if (clearableSpamKeys.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(warnAmber.copy(alpha = 0.16f))
+                                        .border(0.75.dp, warnAmber.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            HapticsEngine.stage1Snap(context)
+                                            LauncherNotificationHub.dismissMany(clearableSpamKeys)
+                                            Toast.makeText(context, R.string.spam_capsule_cleared_toast, Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.spam_capsule_clear_all_fmt, clearableSpamKeys.size),
+                                        color = primaryText,
+                                        fontSize = 11.8.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            liveSpamPartition.allSpamItems.take(30).forEach { classified ->
+                                val app = appByPkg[classified.item.packageName]
+                                val appLabel = waveState.customNames[classified.item.packageName]
+                                    ?: app?.label
+                                    ?: classified.item.packageName.substringAfterLast('.')
+                                val bmp = app?.let { rememberAppIcon(it, iconPx) }
+                                VolnaSpamCaughtItemCard(
+                                    classified = classified,
+                                    appLabel = appLabel,
+                                    appIcon = bmp,
+                                    accent = accent,
+                                )
+                            }
+                        }
+                    } else if (activeFilter == NotifChannelFilterTab.RULES) {
+                        val candidateRuleApps = remember(spamRulePkgs, allApps, liveRawNotifs) {
+                            val activePkgs = liveRawNotifs.keys.sorted()
+                            (spamRulePkgs + activePkgs).distinct().take(40)
+                        }
+                        if (candidateRuleApps.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.notif_detox_empty_filter),
+                                color = MutedFrostText,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                            )
+                        }
+                        candidateRuleApps.forEach { pkg ->
+                            val app = appByPkg[pkg]
+                            val appLabel = waveState.customNames[pkg] ?: app?.label ?: pkg.substringAfterLast('.')
+                            val bmp = app?.let { rememberAppIcon(it, iconPx) }
+                            val pkgAllowedTypes = remember(pkg, waveState.allowedSpamTypeRules) {
+                                waveState.allowedSpamTypeRules.filter { it.startsWith("$pkg|") }
+                            }
+                            val pkgForcedTypes = remember(pkg, waveState.forcedSpamTypeRules) {
+                                waveState.forcedSpamTypeRules.filter { it.startsWith("$pkg|") }
+                            }
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .volnaTintedGlassSurface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        cornerRadiusDp = 14.dp,
+                                        tint = accent,
+                                        prominent = false,
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)),
+                                        )
+                                    }
+                                    Text(
+                                        text = appLabel,
+                                        color = primaryText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                VolnaAppSpamModeSelector(
+                                    packageName = pkg,
+                                    waveState = waveState,
+                                    accent = accent,
+                                )
+                                if (pkgAllowedTypes.isNotEmpty() || pkgForcedTypes.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        pkgAllowedTypes.forEach { rk ->
+                                            val parsedKind = VolnaSpamShieldEngine.parseTypeRuleKey(rk)?.second
+                                            val kindText = if (parsedKind != null) stringResource(parsedKind.shortChipRes) else rk.substringAfter('|')
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(accent.copy(alpha = 0.16f))
+                                                    .border(0.75.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(50))
+                                                    .clickable {
+                                                        HapticsEngine.stage1Snap(context)
+                                                        WaveStateRepository.update(context) { st ->
+                                                            VolnaSpamShieldEngine.applyClearSingleTypeRule(st, rk)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${stringResource(R.string.spam_rule_type_allowed_fmt, kindText)} ×",
+                                                    color = accent,
+                                                    fontSize = 10.8.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                        pkgForcedTypes.forEach { rk ->
+                                            val parsedKind = VolnaSpamShieldEngine.parseTypeRuleKey(rk)?.second
+                                            val kindText = if (parsedKind != null) stringResource(parsedKind.shortChipRes) else rk.substringAfter('|')
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(warnAmber.copy(alpha = 0.16f))
+                                                    .border(0.75.dp, warnAmber.copy(alpha = 0.42f), RoundedCornerShape(50))
+                                                    .clickable {
+                                                        HapticsEngine.stage1Snap(context)
+                                                        WaveStateRepository.update(context) { st ->
+                                                            VolnaSpamShieldEngine.applyClearSingleTypeRule(st, rk)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${stringResource(R.string.spam_rule_type_forced_fmt, kindText)} ×",
+                                                    color = warnAmber,
+                                                    fontSize = 10.8.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (filteredEntries.isEmpty()) {
                         Text(
                             text = stringResource(R.string.notif_detox_empty_filter),
                             color = MutedFrostText,
@@ -2830,6 +3074,55 @@ fun VolnaNotificationDetoxDialog(
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(primaryText.copy(alpha = 0.04f))
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                WaveStateRepository.update(context) { st ->
+                                    st.copy(spamShieldEnabled = !st.spamShieldEnabled)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        VolnaSelectBadge(selected = waveState.spamShieldEnabled, accent = accent)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.spam_shield_master_toggle),
+                                color = primaryText,
+                                fontSize = 12.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.spam_shield_master_sub),
+                                color = MutedFrostText,
+                                fontSize = 11.sp,
+                                lineHeight = 14.5.sp,
+                            )
+                        }
+                    }
+
+                    VolnaGlassButton(
+                        text = stringResource(R.string.spam_reset_learning_btn),
+                        accent = accent,
+                        tone = VolnaButtonTone.Neutral,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            WaveStateRepository.update(context) { st ->
+                                VolnaSpamShieldEngine.applyResetLearnedWeights(st)
+                            }
+                            Toast.makeText(context, R.string.spam_reset_learning_toast, Toast.LENGTH_SHORT).show()
+                        },
+                    )
+
                     Row(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(9.dp),

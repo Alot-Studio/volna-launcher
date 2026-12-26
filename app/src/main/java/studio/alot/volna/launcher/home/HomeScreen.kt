@@ -110,6 +110,11 @@ import studio.alot.volna.launcher.core.LocalSpecularTiltAngle
 import studio.alot.volna.launcher.core.LocalVolnaRingerBinding
 import studio.alot.volna.launcher.core.VolnaRingerBinding
 import studio.alot.volna.launcher.core.NotificationDots
+import studio.alot.volna.launcher.core.NotificationOverloadAnalyzer
+import studio.alot.volna.launcher.core.rememberVolnaPartitionedNotifications
+import studio.alot.volna.launcher.home.wave.VolnaAutoSpamPromptBanner
+import studio.alot.volna.launcher.home.wave.VolnaNotificationDetoxDialog
+import studio.alot.volna.launcher.home.wave.VolnaSpamFilterCapsule
 import studio.alot.volna.launcher.core.OpenGate
 import studio.alot.volna.launcher.core.PopupWidgetBinding
 import studio.alot.volna.launcher.core.PreIndexedCandidate
@@ -713,6 +718,11 @@ fun HomeScreen(
     }
 
     val dots by NotificationDots.packages.collectAsState()
+    val rootRawNotifs by LauncherNotificationHub.byPackage.collectAsState()
+    val rootSpamPartition = rememberVolnaPartitionedNotifications(rootRawNotifs, waveState)
+    val cleanDots = remember(dots, rootSpamPartition.pureSpamPackages) {
+        dots - rootSpamPartition.pureSpamPackages
+    }
     val tiltAngle by specularSensors.tiltAngleRad.collectAsState()
     val isCharging by specularSensors.isCharging.collectAsState()
     val batteryPercent by specularSensors.batteryLevelPercent.collectAsState()
@@ -740,7 +750,7 @@ fun HomeScreen(
     CompositionLocalProvider(
         LocalVolnaPosture provides posture,
         LocalIconPack provides effectiveIconPack,
-        LocalNotificationDots provides if (config.home.notificationDots || config.home.style == "wave") dots else emptySet(),
+        LocalNotificationDots provides if (config.home.notificationDots || config.home.style == "wave") cleanDots else emptySet(),
         LocalFocusNote provides focusNote,
         LocalOpenCustomize provides openCustomize,
         LocalHomeGestures provides gestures,
@@ -1330,7 +1340,10 @@ private fun CompactFlagshipHome(
     }
     val accent = MaterialTheme.colorScheme.primary
     val nowPlaying by LauncherNotificationHub.nowPlaying.collectAsState()
-    val notificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
+    val rawCompactNotifs by LauncherNotificationHub.byPackage.collectAsState()
+    val compactSpamPartition = rememberVolnaPartitionedNotifications(rawCompactNotifs, waveState)
+    val notificationsByPkg = compactSpamPartition.visibleByPkg
+    var compactDetoxOpen by remember { mutableStateOf(false) }
     val legacyDots = LocalNotificationDots.current
     val clipboardInsight by ClipboardAnalyzer.activeInsight.collectAsState()
     val audioReflex by audioReflexFlow.collectAsState()
@@ -1589,6 +1602,41 @@ private fun CompactFlagshipHome(
                     )
                     WaveClipboardPill(insight = clipboardInsight, accent = accent, onOpenClipboardSettings = { onOpenSettings(2) })
                     WaveStickyPinsStrip(pins = waveState.stickyPins, accent = accent)
+                    if (compactDetoxOpen) {
+                        val compactDialogReport = remember(
+                            rawCompactNotifs,
+                            waveState.calmOverloadDigestEnabled,
+                            waveState.priorityNotificationChannels,
+                        ) {
+                            NotificationOverloadAnalyzer.analyze(
+                                activeByPkg = rawCompactNotifs,
+                                calmDigestEnabled = waveState.calmOverloadDigestEnabled,
+                                priorityChannels = waveState.priorityNotificationChannels,
+                            )
+                        }
+                        VolnaNotificationDetoxDialog(
+                            report = compactDialogReport,
+                            allApps = allApps,
+                            waveState = waveState,
+                            accent = accent,
+                            onDismiss = { compactDetoxOpen = false },
+                        )
+                    }
+                    if (waveState.showHomeNotificationsPanel) {
+                        VolnaAutoSpamPromptBanner(
+                            candidate = compactSpamPartition.autoPromptCandidate,
+                            allApps = allApps,
+                            customNames = waveState.customNames,
+                            accent = accent,
+                        )
+                        VolnaSpamFilterCapsule(
+                            spamItems = compactSpamPartition.allSpamItems,
+                            allApps = allApps,
+                            customNames = waveState.customNames,
+                            accent = accent,
+                            onOpenSettings = { compactDetoxOpen = true },
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))

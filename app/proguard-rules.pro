@@ -22,6 +22,7 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class studio.alot.volna.launcher.**$$serializer { *; }
+-keepclassmembers enum studio.alot.volna.launcher.** { *; }
 -keepclassmembers class studio.alot.volna.launcher.** {
     *** Companion;
 }

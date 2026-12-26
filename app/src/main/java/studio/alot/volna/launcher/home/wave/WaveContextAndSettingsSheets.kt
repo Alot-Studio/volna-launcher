@@ -1517,6 +1517,22 @@ fun WaveAppContextSheet(
                         },
                     )
                 }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.spam_mode_label),
+                        color = MutedFrostText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    VolnaAppSpamModeSelector(
+                        packageName = app.packageName,
+                        waveState = waveState,
+                        accent = accent,
+                    )
+                }
                 if (!isFavorite) {
                     val isMutedBottom = app.packageName in waveState.mutedBottomNotificationPackages
                     VolnaGlassButton(
@@ -4197,6 +4213,13 @@ fun WaveSettingsSheet(
                                     ) { enabled ->
                                         WaveStateRepository.update(context) { it.copy(showHomeNotificationsPanel = enabled) }
                                     }
+                                    SettingToggleRow(
+                                        label = stringResource(R.string.spam_shield_master_toggle),
+                                        checked = waveState.spamShieldEnabled,
+                                        primaryText = primaryText,
+                                    ) { enabled ->
+                                        WaveStateRepository.update(context) { it.copy(spamShieldEnabled = enabled) }
+                                    }
                                     if (waveState.showHomeNotificationsPanel) {
                                         SettingToggleRow(
                                             label = stringResource(R.string.notif_detox_toggle_calm_digest),
@@ -4206,6 +4229,86 @@ fun WaveSettingsSheet(
                                             WaveStateRepository.update(context) { it.copy(calmOverloadDigestEnabled = enabled) }
                                         }
                                     }
+                                    if (waveState.appSpamFilterModes.isNotEmpty() ||
+                                        waveState.allowedSpamTypeRules.isNotEmpty() ||
+                                        waveState.forcedSpamTypeRules.isNotEmpty()
+                                    ) {
+                                        Spacer(Modifier.height(6.dp))
+                                        SectionHeader(stringResource(R.string.spam_rules_section_apps), primaryText)
+                                        val ruleApps = remember(
+                                            waveState.appSpamFilterModes,
+                                            waveState.allowedSpamTypeRules,
+                                            waveState.forcedSpamTypeRules,
+                                        ) {
+                                            buildSet {
+                                                addAll(waveState.appSpamFilterModes.keys)
+                                                waveState.allowedSpamTypeRules.forEach { add(it.substringBefore('|')) }
+                                                waveState.forcedSpamTypeRules.forEach { add(it.substringBefore('|')) }
+                                            }.filter { it.isNotBlank() }.sorted()
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            ruleApps.forEach { pkg ->
+                                                val appName = waveState.customNames[pkg]
+                                                    ?: allApps.firstOrNull { it.packageName == pkg }?.label
+                                                    ?: pkg
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                        .background(Color.White.copy(alpha = 0.05f))
+                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Text(
+                                                            text = appName,
+                                                            color = primaryText,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Text(
+                                                            text = stringResource(R.string.spam_rule_reset_chip),
+                                                            color = accent,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.clickable {
+                                                                HapticsEngine.stage1Snap(context)
+                                                                WaveStateRepository.update(context) { st ->
+                                                                    val pref = "$pkg|"
+                                                                    st.copy(
+                                                                        appSpamFilterModes = st.appSpamFilterModes - pkg,
+                                                                        allowedSpamTypeRules = st.allowedSpamTypeRules.filterNot { it.startsWith(pref) }.toSet(),
+                                                                        forcedSpamTypeRules = st.forcedSpamTypeRules.filterNot { it.startsWith(pref) }.toSet(),
+                                                                    )
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                    VolnaAppSpamModeSelector(
+                                                        packageName = pkg,
+                                                        waveState = waveState,
+                                                        accent = accent,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    VolnaGlassButton(
+                                        text = stringResource(R.string.spam_reset_learning_btn),
+                                        accent = accent,
+                                        tone = VolnaButtonTone.Neutral,
+                                        onClick = {
+                                            HapticsEngine.stage1Snap(context)
+                                            WaveStateRepository.update(context) { st ->
+                                                studio.alot.volna.launcher.core.VolnaSpamShieldEngine.applyResetLearnedWeights(st)
+                                            }
+                                            Toast.makeText(context, R.string.spam_reset_learning_toast, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
                                     Spacer(Modifier.height(6.dp))
                                     SectionHeader(stringResource(R.string.muted_bottom_notifs_title), primaryText)
                                     if (waveState.mutedBottomNotificationPackages.isEmpty() && waveState.mutedNotificationChannels.isEmpty()) {

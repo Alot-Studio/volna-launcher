@@ -263,6 +263,20 @@ data class WaveLauncherState(
     val volnaSystemWallpaperPreferred: Boolean = false,
     /** Displays the Specular-Glass Android Calendar & 1-Tap Webinar Agenda card on Home when READ_CALENDAR is granted. */
     val showHomeCalendarAgenda: Boolean = true,
+    /** Master toggle for the 4-Layer On-Device Notification Spam Shield. */
+    val spamShieldEnabled: Boolean = true,
+    /** Per-package spam filter mode overrides (`ALLOW_ALL` / `SPAM_ALL`; omitted packages use `SMART`). */
+    val appSpamFilterModes: Map<String, AppSpamFilterMode> = emptyMap(),
+    /** Notification semantic types/channels explicitly pulled OUT of spam onto Home (`"pkg|KIND:PROMO_DEALS"`). */
+    val allowedSpamTypeRules: Set<String> = emptySet(),
+    /** Notification semantic types/channels explicitly pushed INTO spam (`"pkg|KIND:PROMO_DEALS"`). */
+    val forcedSpamTypeRules: Set<String> = emptySet(),
+    /** Individual live notification keys rescued onto Home in 1 tap. */
+    val rescuedSpamNotificationKeys: Set<String> = emptySet(),
+    /** Individual live notification keys pushed into Spam Capsule in 1 tap. */
+    val manualSpamNotificationKeys: Set<String> = emptySet(),
+    /** Compact per-user online learner weights updated from × dismissals vs notification opens. */
+    val spamLearner: VolnaSpamLearnerState = VolnaSpamLearnerState(),
 ) {
     fun resolveActiveProfile(at: LocalDateTime): WaveFocusProfile? {
         if (selectedProfileMode == "all") return profiles.firstOrNull { it.id == "all" }

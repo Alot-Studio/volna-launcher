@@ -137,7 +137,10 @@ import studio.alot.volna.launcher.core.LauncherNotificationHub
 import studio.alot.volna.launcher.core.NotificationOverloadAnalyzer
 import studio.alot.volna.launcher.home.wave.SlidersVectorGlyph
 import studio.alot.volna.launcher.home.wave.VolnaCalmNotificationDigestBar
+import studio.alot.volna.launcher.core.rememberVolnaPartitionedNotifications
+import studio.alot.volna.launcher.home.wave.VolnaAutoSpamPromptBanner
 import studio.alot.volna.launcher.home.wave.VolnaNotificationDetoxDialog
+import studio.alot.volna.launcher.home.wave.VolnaSpamFilterCapsule
 import studio.alot.volna.launcher.core.LocalVolnaPosture
 import studio.alot.volna.launcher.core.NotificationDots
 import studio.alot.volna.launcher.core.VolnaPostureKind
@@ -421,8 +424,17 @@ fun GlassHome(
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
     val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
-    val notificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
+    val rawNotificationsByPkg by LauncherNotificationHub.byPackage.collectAsState()
     val connectedBridge by LauncherNotificationHub.connectedDeviceBridge.collectAsState()
+    val bridgePkgForPartition = connectedBridge?.takeIf {
+        it.sendFilesIntent != null || it.sendClipboardIntent != null
+    }?.packageName
+    val glassSpamPartition = rememberVolnaPartitionedNotifications(
+        rawByPkg = rawNotificationsByPkg,
+        waveState = waveState,
+        excludedBridgePkg = bridgePkgForPartition,
+    )
+    val notificationsByPkg = glassSpamPartition.visibleByPkg
     val clipboardInsight by ClipboardAnalyzer.activeInsight.collectAsState()
 
     val activeNav = if (waveState.ergonomics.showLiveActivities) rawNav else null
@@ -2615,18 +2627,24 @@ private fun GlassSmartHubNotificationsPanel(
     }?.packageName
 
     var detoxDialogOpen by remember { mutableStateOf(false) }
-    val allInspectorByPkg = remember(notificationsByPkg, bridgePkg) {
-        notificationsByPkg.filter { (pkg, list) -> list.isNotEmpty() && pkg != bridgePkg }
+    val rawLiveByPkg by LauncherNotificationHub.byPackage.collectAsState()
+    val spamPartition = rememberVolnaPartitionedNotifications(
+        rawByPkg = rawLiveByPkg,
+        waveState = waveState,
+        excludedBridgePkg = bridgePkg,
+    )
+    val allInspectorByPkg = remember(rawLiveByPkg, bridgePkg) {
+        rawLiveByPkg.filter { (pkg, list) -> list.isNotEmpty() && pkg != bridgePkg }
     }
     val activeByPkg = remember(
-        allInspectorByPkg,
+        spamPartition.visibleByPkg,
+        bridgePkg,
         waveState.mutedBottomNotificationPackages,
         waveState.mutedNotificationChannels,
     ) {
-        allInspectorByPkg.mapValues { (pkg, list) ->
-            if (pkg in waveState.mutedBottomNotificationPackages) {
-                emptyList()
-            } else {
+        spamPartition.visibleByPkg
+            .filterKeys { pkg -> pkg != bridgePkg && pkg !in waveState.mutedBottomNotificationPackages }
+            .mapValues { (pkg, list) ->
                 list.filterNot { item ->
                     NotificationOverloadAnalyzer.isChannelMuted(
                         packageName = pkg,
@@ -2636,9 +2654,10 @@ private fun GlassSmartHubNotificationsPanel(
                     )
                 }
             }
-        }.filterValues { it.isNotEmpty() }
+            .filterValues { it.isNotEmpty() }
     }
-    if (!waveState.showHomeNotificationsPanel || (activeByPkg.isEmpty() && !detoxDialogOpen)) return
+    val hasSpamOrPrompt = spamPartition.totalSpamCount > 0 || spamPartition.autoPromptCandidate != null
+    if (!waveState.showHomeNotificationsPanel || (activeByPkg.isEmpty() && !hasSpamOrPrompt && !detoxDialogOpen)) return
 
     val overloadReport = remember(
         activeByPkg,
@@ -2676,7 +2695,27 @@ private fun GlassSmartHubNotificationsPanel(
             onDismiss = { detoxDialogOpen = false },
         )
     }
-    if (activeByPkg.isEmpty()) return
+    if (activeByPkg.isEmpty()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            VolnaAutoSpamPromptBanner(
+                candidate = spamPartition.autoPromptCandidate,
+                allApps = allApps,
+                customNames = waveState.customNames,
+                accent = accent,
+            )
+            VolnaSpamFilterCapsule(
+                spamItems = spamPartition.allSpamItems,
+                allApps = allApps,
+                customNames = waveState.customNames,
+                accent = accent,
+                onOpenSettings = { detoxDialogOpen = true },
+            )
+        }
+        return
+    }
 
     // CALM OVERLOAD MODE: When notifications pile up (8+ items / 5+ apps / promo flood),
     // collapse the multi-chip panel into ONE quiet 1-line digest bar while keeping ★ Priority
@@ -2707,6 +2746,19 @@ private fun GlassSmartHubNotificationsPanel(
                     onOpenDetox = { detoxDialogOpen = true },
                 )
             }
+            VolnaAutoSpamPromptBanner(
+                candidate = spamPartition.autoPromptCandidate,
+                allApps = allApps,
+                customNames = waveState.customNames,
+                accent = accent,
+            )
+            VolnaSpamFilterCapsule(
+                spamItems = spamPartition.allSpamItems,
+                allApps = allApps,
+                customNames = waveState.customNames,
+                accent = accent,
+                onOpenSettings = { detoxDialogOpen = true },
+            )
         }
         return
     }
@@ -2950,6 +3002,19 @@ private fun GlassSmartHubNotificationsPanel(
                 }
             }
         }
+        VolnaAutoSpamPromptBanner(
+            candidate = spamPartition.autoPromptCandidate,
+            allApps = allApps,
+            customNames = waveState.customNames,
+            accent = accent,
+        )
+        VolnaSpamFilterCapsule(
+            spamItems = spamPartition.allSpamItems,
+            allApps = allApps,
+            customNames = waveState.customNames,
+            accent = accent,
+            onOpenSettings = { detoxDialogOpen = true },
+        )
     }
 }
 
