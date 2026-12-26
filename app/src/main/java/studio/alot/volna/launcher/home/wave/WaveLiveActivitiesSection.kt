@@ -95,7 +95,20 @@ import studio.alot.volna.launcher.core.LauncherNotificationHub
 import studio.alot.volna.launcher.core.LiveNotificationTelemetry
 import studio.alot.volna.launcher.core.ManeuverDirection
 import studio.alot.volna.launcher.core.MeetingJoinLink
+import android.widget.Toast
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import studio.alot.volna.launcher.core.ClipboardAnalyzer
+import studio.alot.volna.launcher.core.ContactResolver
+import studio.alot.volna.launcher.core.ExternalRouters
 import studio.alot.volna.launcher.core.NowPlayingState
+import studio.alot.volna.launcher.core.PhoneMessengerTarget
+import studio.alot.volna.launcher.core.PostCallWidgetMode
+import studio.alot.volna.launcher.core.RecentPostCallWidgetState
 import studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge
 import studio.alot.volna.launcher.core.VolnaCalendarEvent
 import studio.alot.volna.launcher.core.WaveLauncherState
@@ -134,8 +147,10 @@ fun WaveLiveActivitiesHub(
     insideHorizontalPager: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val liveEnabled = waveState.ergonomics.showLiveActivities
     val rawCall by LauncherNotificationHub.activeCall.collectAsState()
+    val rawPostCall by LauncherNotificationHub.recentPostCall.collectAsState()
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
     val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
@@ -144,7 +159,45 @@ fun WaveLiveActivitiesHub(
     val calendarGranted by VolnaCalendarAgendaBridge.permissionGranted.collectAsState()
     val rawCalendarEvents by VolnaCalendarAgendaBridge.upcomingEvents.collectAsState()
 
+    var postCallNowWallMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(rawPostCall?.sessionKey) {
+        val candidate = rawPostCall ?: return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            postCallNowWallMs = now
+            if (now >= candidate.expiresAtWallMs) {
+                LauncherNotificationHub.clearExpiredRecentPostCall(now)
+                break
+            }
+            val cPhone = candidate.phone
+            if (!candidate.isSavedContact && cPhone != null) {
+                val newlySaved = withContext(Dispatchers.IO) {
+                    ContactResolver.resolveByPhone(context, cPhone)
+                }
+                if (newlySaved != null) {
+                    LauncherNotificationHub.upgradePostCallIfContactSaved(cPhone.e164, newlySaved)
+                    if (candidate.mode == PostCallWidgetMode.UNKNOWN_INCOMING_ENDED) break
+                }
+            }
+            delay(15_000L)
+        }
+    }
+
     val activeCall = if (liveEnabled) rawCall else null
+    val activePostCall = if (
+        liveEnabled &&
+        waveState.ergonomics.showPostCallUnknownWidget &&
+        activeCall == null &&
+        LiveNotificationTelemetry.isPostCallWidgetActive(
+            state = rawPostCall,
+            nowWallMs = postCallNowWallMs,
+            blockedNumbers = waveState.blockedCallerNumbers,
+        )
+    ) {
+        rawPostCall
+    } else {
+        null
+    }
     val activeNav = if (liveEnabled) rawNav else null
     val activeDownloads = if (liveEnabled) rawDownloads else emptyList()
     val activeDeliveries = if (liveEnabled) rawDeliveries else emptyList()
@@ -154,13 +207,14 @@ fun WaveLiveActivitiesHub(
     }
 
     val callCollapsed = activeCall != null && LiveNotificationTelemetry.SESSION_CALL in collapsedSessions
+    val postCallCollapsed = activePostCall != null && LiveNotificationTelemetry.SESSION_POST_CALL in collapsedSessions
     val navCollapsed = activeNav != null && LiveNotificationTelemetry.SESSION_NAVIGATION in collapsedSessions
     val rideCollapsed = activeDeliveries.isNotEmpty() && LiveNotificationTelemetry.SESSION_RIDE_DELIVERY in collapsedSessions
     val dlCollapsed = activeDownloads.isNotEmpty() && LiveNotificationTelemetry.SESSION_DOWNLOADS in collapsedSessions
     val musicCollapsed = !btMusicWidgetPinned && nowPlaying != null && LiveNotificationTelemetry.SESSION_MUSIC in collapsedSessions
     val calendarCollapsed = activeCalendarEvents.isNotEmpty() && LiveNotificationTelemetry.SESSION_CALENDAR in collapsedSessions
 
-    val hasAnyOrbitChip = callCollapsed || navCollapsed || rideCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
+    val hasAnyOrbitChip = callCollapsed || postCallCollapsed || navCollapsed || rideCollapsed || dlCollapsed || musicCollapsed || calendarCollapsed
 
     Column(
         modifier = modifier
@@ -184,6 +238,7 @@ fun WaveLiveActivitiesHub(
         ) {
             WaveCollapsedLiveOrbitRow(
                 collapsedCall = if (callCollapsed) activeCall else null,
+                collapsedPostCall = if (postCallCollapsed) activePostCall else null,
                 collapsedNav = if (navCollapsed) activeNav else null,
                 collapsedDeliveries = if (rideCollapsed) activeDeliveries else emptyList(),
                 collapsedDownloads = if (dlCollapsed) activeDownloads else emptyList(),
@@ -211,6 +266,62 @@ fun WaveLiveActivitiesHub(
                             LauncherNotificationHub.setLiveSessionCollapsed(LiveNotificationTelemetry.SESSION_CALL, true)
                         },
                     )
+                }
+            }
+        }
+
+        // 1c. Dual Post-Call Dynamic Widgets:
+        // - Distinct Amber-Coral Missed Call Card (`↙` + `Перезвонить` lead action + `×N` count badge, 45-min TTL)
+        // - Cool Sky-Blue Unknown Incoming Card (`Кто звонил?` + `Скопировать` + Messengers + `В чёрный список`, 18-min TTL)
+        AnimatedVisibility(
+            visible = activePostCall != null && !postCallCollapsed,
+            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
+            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+        ) {
+            activePostCall?.let { postCall ->
+                SwipeCollapsibleLiveContainer(
+                    sessionKey = "${LiveNotificationTelemetry.SESSION_POST_CALL}:${postCall.sessionKey}",
+                    insideHorizontalPager = insideHorizontalPager,
+                    onMinimize = {
+                        LauncherNotificationHub.setLiveSessionCollapsed(
+                            LiveNotificationTelemetry.SESSION_POST_CALL,
+                            true,
+                        )
+                    },
+                ) {
+                    if (postCall.mode == PostCallWidgetMode.MISSED_CALL) {
+                        WaveMissedCallDynamicCard(
+                            call = postCall,
+                            waveState = waveState,
+                            nowWallMs = postCallNowWallMs,
+                            accent = accent,
+                            onMinimize = {
+                                LauncherNotificationHub.setLiveSessionCollapsed(
+                                    LiveNotificationTelemetry.SESSION_POST_CALL,
+                                    true,
+                                )
+                            },
+                            onDismiss = {
+                                LauncherNotificationHub.dismissRecentPostCall()
+                            },
+                        )
+                    } else {
+                        WaveUnknownIncomingPostCallCard(
+                            call = postCall,
+                            waveState = waveState,
+                            nowWallMs = postCallNowWallMs,
+                            accent = accent,
+                            onMinimize = {
+                                LauncherNotificationHub.setLiveSessionCollapsed(
+                                    LiveNotificationTelemetry.SESSION_POST_CALL,
+                                    true,
+                                )
+                            },
+                            onDismiss = {
+                                LauncherNotificationHub.dismissRecentPostCall()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -413,6 +524,7 @@ private fun SwipeCollapsibleLiveContainer(
 @Composable
 private fun WaveCollapsedLiveOrbitRow(
     collapsedCall: ActiveCallOrMeetingState? = null,
+    collapsedPostCall: RecentPostCallWidgetState? = null,
     collapsedNav: ActiveNavigationState?,
     collapsedDeliveries: List<ActiveRideOrDeliveryState> = emptyList(),
     collapsedDownloads: List<ActiveDownloadItem>,
@@ -500,6 +612,80 @@ private fun WaveCollapsedLiveOrbitRow(
                     maxLines = 1,
                 )
                 ExpandChevronMicroGlyph(color = callTint)
+            }
+        }
+
+        // 0b. Minimized Missed-Call (`↙`) or Unknown-Incoming (`📞`) Orbit Chip
+        if (collapsedPostCall != null) {
+            val isMissed = collapsedPostCall.mode == PostCallWidgetMode.MISSED_CALL
+            val baseTint = if (isMissed) Color(0xFFFB7185) else Color(0xFF38BDF8)
+            val chipTint = remember(baseTint, isDark) {
+                resolveAdaptiveAccent(baseTint, isDarkSurface = isDark)
+            }
+            val orbitLabel = buildString {
+                val who = collapsedPostCall.contactName ?: collapsedPostCall.phone?.displayFormatted.orEmpty()
+                append(who.take(18))
+                if (isMissed && collapsedPostCall.missedCount > 1) {
+                    append(" ×${collapsedPostCall.missedCount}")
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .specularGlass(
+                        shape = RoundedCornerShape(50),
+                        accentTint = baseTint,
+                        fillAlpha = if (isDark) 0.74f else 0.88f,
+                        cornerRadiusDp = 50.dp,
+                    )
+                    .border(0.95.dp, chipTint.copy(alpha = 0.50f), RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.setLiveSessionCollapsed(
+                                LiveNotificationTelemetry.SESSION_POST_CALL,
+                                false,
+                            )
+                        },
+                        onLongClick = {
+                            HapticsEngine.stage1Snap(context)
+                            val ph = collapsedPostCall.phone
+                            when {
+                                ph != null -> ExternalRouters.dialPhone(context, ph)
+                                collapsedPostCall.callBackActionIntent != null ->
+                                    LauncherNotificationHub.fireNotificationClick(
+                                        context = context,
+                                        intent = collapsedPostCall.callBackActionIntent,
+                                        notificationKey = collapsedPostCall.sourceNotificationKey,
+                                        fallbackPackage = collapsedPostCall.packageName,
+                                    )
+                                collapsedPostCall.contentIntent != null ->
+                                    LauncherNotificationHub.fireNotificationClick(
+                                        context = context,
+                                        intent = collapsedPostCall.contentIntent,
+                                        notificationKey = collapsedPostCall.sourceNotificationKey,
+                                        fallbackPackage = collapsedPostCall.packageName,
+                                    )
+                            }
+                        },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("orbit-chip-post-call"),
+            ) {
+                if (isMissed) {
+                    MissedCallBounceVectorGlyph(size = 13.5.dp, color = chipTint)
+                } else {
+                    PhoneVectorGlyph(size = 13.5.dp, color = chipTint)
+                }
+                Text(
+                    text = orbitLabel,
+                    color = primaryText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                ExpandChevronMicroGlyph(color = chipTint)
             }
         }
 
@@ -2596,6 +2782,653 @@ fun WaveLiveCallCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun rememberActivePhoneMessengers(
+    waveState: WaveLauncherState,
+): List<PhoneMessengerTarget> {
+    val context = LocalContext.current
+    val targets by produceState<List<PhoneMessengerTarget>>(
+        initialValue = emptyList(),
+        waveState.phoneMessengerPackages,
+        waveState.phoneAppsCustomized,
+        waveState.customNames,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            ExternalRouters.detectActivePhoneMessengers(
+                context = context,
+                selectedPackages = waveState.phoneMessengerPackages,
+                customized = waveState.phoneAppsCustomized,
+                customNames = waveState.customNames,
+            )
+        }
+    }
+    return targets
+}
+
+@Composable
+private fun PostCallCloseMicroButton(
+    primaryText: Color,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(primaryText.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        Canvas(Modifier.size(9.dp)) {
+            val s = this.size.minDimension
+            val sw = (s * 0.18f).coerceAtLeast(1.4f)
+            drawLine(primaryText.copy(alpha = 0.78f), Offset(0f, 0f), Offset(s, s), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(primaryText.copy(alpha = 0.78f), Offset(s, 0f), Offset(0f, s), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+    }
+}
+
+/**
+ * Distinct Warm Coral-Amber Missed Call Dynamic Widget (`↙`):
+ * - Purpose-built for missed calls (both unknown numbers and saved contacts!):
+ *   - Features a warm rose-amber glass tint, bounce-arrow emblem (`↙`) or contact avatar with corner badge,
+ *     optional `×2`/`×3` repeat-call counter pill, and a prominent emerald **`Перезвонить`** primary action button!
+ *   - For **saved contacts** (`isSavedContact == true`), shows clean personal actions (`Перезвонить`, `СМС`, Messengers)
+ *     without cluttering friends/family with `Кто звонил?`, `+ Контакт`, or `В чёрный список`.
+ *   - For **unknown numbers**, adds `Кто звонил?`, `Скопировать`, `+ Контакт`, and `В чёрный список`.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveMissedCallDynamicCard(
+    call: RecentPostCallWidgetState,
+    waveState: WaveLauncherState,
+    nowWallMs: Long,
+    accent: Color,
+    onMinimize: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val density = LocalDensity.current
+    val msgIconPx = with(density) { 18.dp.roundToPx() }
+
+    val missedBase = if (isDark) Color(0xFFFB7185) else Color(0xFFE11D48)
+    val amberAccent = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val missedTint = remember(missedBase, isDark) {
+        resolveAdaptiveAccent(missedBase, isDarkSurface = isDark)
+    }
+    val emeraldCallBack = remember(isDark) {
+        resolveAdaptiveAccent(Color(0xFF10B981), isDarkSurface = isDark)
+    }
+    val blockColor = remember(isDark) {
+        resolveAdaptiveAccent(Color(0xFFEF5350), isDarkSurface = isDark)
+    }
+    val lookupColor = remember(isDark) {
+        resolveAdaptiveAccent(Color(0xFFA78BFA), isDarkSurface = isDark)
+    }
+
+    val elapsedMin = ((nowWallMs - call.detectedAtWallMs).coerceAtLeast(0L) / 60_000L).toInt()
+    val timeLabel = if (elapsedMin <= 0) {
+        stringResource(R.string.unknown_call_just_now)
+    } else {
+        stringResource(R.string.unknown_call_min_ago_fmt, elapsedMin)
+    }
+    val headerPrefix = if (call.isSavedContact) {
+        stringResource(R.string.missed_call_saved_header)
+    } else {
+        stringResource(R.string.unknown_call_missed_header)
+    }
+
+    val messengerTargets = if (call.phone != null) {
+        rememberActivePhoneMessengers(waveState)
+    } else {
+        emptyList()
+    }
+
+    val primaryDisplayTitle = call.contactName?.takeIf { it.isNotBlank() }
+        ?: call.phone?.displayFormatted
+        ?: call.appName
+    val secondarySubtitle = when {
+        !call.contactName.isNullOrBlank() && call.phone != null -> call.phone.displayFormatted
+        !call.callerHint.isNullOrBlank() -> call.callerHint
+        else -> null
+    }
+
+    val shape = RoundedCornerShape(22.dp)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .specularGlass(
+                shape = shape,
+                accentTint = missedBase,
+                fillAlpha = if (isDark) 0.75f else 0.89f,
+                cornerRadiusDp = 22.dp,
+            )
+            .border(1.05.dp, missedTint.copy(alpha = 0.46f), shape)
+            .clickable(enabled = call.contentIntent != null || call.phone != null) {
+                HapticsEngine.stage1Snap(context)
+                when {
+                    call.contentIntent != null -> LauncherNotificationHub.fireNotificationClick(
+                        context = context,
+                        intent = call.contentIntent,
+                        notificationKey = call.sourceNotificationKey,
+                        fallbackPackage = call.packageName,
+                    )
+                    call.phone != null -> ExternalRouters.dialPhone(context, call.phone)
+                }
+            }
+            .padding(start = 13.dp, end = 11.dp, top = 11.dp, bottom = 11.dp)
+            .testTag("missed-call-dynamic-card"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (call.contactAvatar != null) {
+                Box(modifier = Modifier.size(38.dp)) {
+                    Image(
+                        bitmap = call.contactAvatar,
+                        contentDescription = primaryDisplayTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .border(1.dp, missedTint.copy(alpha = 0.55f), CircleShape),
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(if (isDark) Color(0xFF1F1622) else Color.White)
+                            .border(0.8.dp, missedTint.copy(alpha = 0.65f), CircleShape),
+                    ) {
+                        MissedCallBounceVectorGlyph(size = 10.dp, color = missedTint)
+                    }
+                }
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(missedTint.copy(alpha = if (isDark) 0.20f else 0.14f))
+                        .border(0.85.dp, missedTint.copy(alpha = 0.48f), RoundedCornerShape(12.dp)),
+                ) {
+                    MissedCallBounceVectorGlyph(size = 16.dp, color = missedTint)
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "$headerPrefix · $timeLabel",
+                        color = missedTint,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (call.missedCount > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(amberAccent.copy(alpha = if (isDark) 0.22f else 0.15f))
+                                .border(0.75.dp, amberAccent.copy(alpha = 0.48f), RoundedCornerShape(50))
+                                .padding(horizontal = 6.5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "×${call.missedCount}",
+                                color = amberAccent,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = primaryDisplayTitle,
+                    color = primaryText,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!secondarySubtitle.isNullOrBlank()) {
+                    Text(
+                        text = secondarySubtitle,
+                        color = MutedFrostText,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (onMinimize != null) {
+                MinimizeCardMicroButton(
+                    tint = missedTint,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onMinimize()
+                    },
+                )
+            }
+
+            if (onDismiss != null) {
+                PostCallCloseMicroButton(
+                    primaryText = primaryText,
+                    tag = "missed-call-close-btn",
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
+        ) {
+            // 1. Primary Missed-Call Action: Prominent Emerald "Перезвонить"
+            if (call.phone != null || call.callBackActionIntent != null || call.contentIntent != null) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.missed_call_callback_btn),
+                    tint = emeraldCallBack,
+                    onClick = {
+                        val ph = call.phone
+                        LauncherNotificationHub.markMissedCallHandledAndDismiss(call)
+                        when {
+                            ph != null -> ExternalRouters.dialPhone(context, ph)
+                            call.callBackActionIntent != null -> LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = call.callBackActionIntent,
+                                notificationKey = call.sourceNotificationKey,
+                                fallbackPackage = call.packageName,
+                            )
+                            call.contentIntent != null -> LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = call.contentIntent,
+                                notificationKey = call.sourceNotificationKey,
+                                fallbackPackage = call.packageName,
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("missed-call-callback"),
+                    leadingGlyph = { PhoneVectorGlyph(size = 14.dp, color = emeraldCallBack) },
+                )
+            }
+
+            // 2. SMS / Quick Reply
+            if ((call.phone != null && "sms" in waveState.phoneSystemActions) || call.messageActionIntent != null) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.phone_sms),
+                    tint = Color(0xFF90CAF9),
+                    onClick = {
+                        val ph = call.phone
+                        if (ph != null) {
+                            ExternalRouters.sendSms(context, ph)
+                        } else if (call.messageActionIntent != null) {
+                            HapticsEngine.stage1Snap(context)
+                            LauncherNotificationHub.fireNotificationClick(
+                                context = context,
+                                intent = call.messageActionIntent,
+                                notificationKey = call.sourceNotificationKey,
+                                fallbackPackage = call.packageName,
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("missed-call-sms"),
+                    leadingGlyph = { SmsVectorGlyph(size = 14.dp, color = Color(0xFFBBDEFB)) },
+                )
+            }
+
+            // 3. Installed Messengers (Telegram, WhatsApp, MAX, VK) when phone number is available
+            val phoneForMsg = call.phone
+            if (phoneForMsg != null) {
+                messengerTargets.forEach { msgTarget ->
+                    val tintColor = Color(msgTarget.brandColorArgb)
+                    val msgIconBmp by produceState<ImageBitmap?>(null, msgTarget.packageName) {
+                        val pkg = msgTarget.packageName
+                        value = if (pkg != null) {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.packageManager.getApplicationIcon(pkg).toBitmap(msgIconPx, msgIconPx).asImageBitmap()
+                                }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    VolnaCompactActionPill(
+                        label = msgTarget.label,
+                        tint = tintColor,
+                        onClick = { ExternalRouters.openPhoneInMessengerTarget(context, msgTarget, phoneForMsg) },
+                        modifier = Modifier.testTag("missed-call-${msgTarget.id}"),
+                        leadingGlyph = {
+                            if (msgIconBmp != null) {
+                                Image(
+                                    bitmap = msgIconBmp!!,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
+                                )
+                            } else {
+                                SendPlaneVectorGlyph(size = 13.dp, color = tintColor)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 4. Unknown-only inspection & anti-spam toolkit (hidden for saved contacts like "Мама" / "Алексей"!)
+            if (!call.isSavedContact && phoneForMsg != null) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.unknown_call_who_called_btn),
+                    tint = lookupColor,
+                    onClick = {
+                        ExternalRouters.lookupUnknownPhoneOnWeb(
+                            context = context,
+                            phone = phoneForMsg,
+                            preferredEngineIds = waveState.searchAnonEngines,
+                        )
+                    },
+                    modifier = Modifier.testTag("missed-call-who-called"),
+                    leadingGlyph = { WhoCalledSearchGlyph(size = 13.5.dp, color = lookupColor) },
+                )
+
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.unknown_call_copy_btn),
+                    tint = accent,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        ClipboardAnalyzer.copyInternal(context, "Phone", phoneForMsg.e164)
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.copied, phoneForMsg.displayFormatted),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    modifier = Modifier.testTag("missed-call-copy"),
+                    leadingGlyph = { CopyClipboardVectorGlyph(size = 13.5.dp, color = accent) },
+                )
+
+                if ("contact" in waveState.phoneSystemActions) {
+                    VolnaCompactActionPill(
+                        label = stringResource(R.string.phone_contact),
+                        tint = accent,
+                        onClick = { ExternalRouters.openOrSaveContact(context, phoneForMsg, null) },
+                        modifier = Modifier.testTag("missed-call-save-contact"),
+                        leadingGlyph = { UserContactGlyph(size = 14.dp, color = primaryText) },
+                    )
+                }
+
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.unknown_call_blacklist_btn),
+                    tint = blockColor,
+                    onClick = {
+                        LauncherNotificationHub.blockAndDismissPostCall(context, phoneForMsg)
+                        ExternalRouters.openSystemBlockNumberScreen(context, phoneForMsg)
+                    },
+                    modifier = Modifier.testTag("missed-call-blacklist"),
+                    leadingGlyph = { BlockBlacklistVectorGlyph(size = 13.5.dp, color = blockColor) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cool Sky-Blue Post-Call Unknown Incoming Dynamic Widget:
+ * - Shown automatically for 18 minutes after an answered or manually declined incoming call from an unsaved number.
+ * - Leads with quick verification & follow-up tools (`Кто звонил?`, `Скопировать`, Messengers, `Позвонить`, `СМС`,
+ *   `+ Контакт`, `В чёрный список`) without SBP bank-transfer clutter.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WaveUnknownIncomingPostCallCard(
+    call: RecentPostCallWidgetState,
+    waveState: WaveLauncherState,
+    nowWallMs: Long,
+    accent: Color,
+    onMinimize: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val phone = call.phone ?: return
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
+    val primaryText = adaptivePrimaryTextColor()
+    val density = LocalDensity.current
+    val msgIconPx = with(density) { 18.dp.roundToPx() }
+
+    val baseTint = Color(0xFF0EA5E9)
+    val statusColor = remember(baseTint, isDark) {
+        resolveAdaptiveAccent(baseTint, isDarkSurface = isDark)
+    }
+    val blockColor = remember(isDark) {
+        resolveAdaptiveAccent(Color(0xFFEF5350), isDarkSurface = isDark)
+    }
+    val lookupColor = remember(isDark) {
+        resolveAdaptiveAccent(Color(0xFFA78BFA), isDarkSurface = isDark)
+    }
+
+    val elapsedMin = ((nowWallMs - call.detectedAtWallMs).coerceAtLeast(0L) / 60_000L).toInt()
+    val timeLabel = if (elapsedMin <= 0) {
+        stringResource(R.string.unknown_call_just_now)
+    } else {
+        stringResource(R.string.unknown_call_min_ago_fmt, elapsedMin)
+    }
+    val headerLabel = stringResource(R.string.unknown_call_incoming_header)
+
+    val messengerTargets = rememberActivePhoneMessengers(waveState)
+    val shape = RoundedCornerShape(22.dp)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .ephemeralLiveGlass(
+                shape = shape,
+                accentTint = baseTint,
+                fillAlpha = if (isDark) 0.74f else 0.88f,
+                cornerRadiusDp = 22.dp,
+            )
+            .border(1.dp, statusColor.copy(alpha = 0.40f), shape)
+            .padding(start = 13.dp, end = 11.dp, top = 11.dp, bottom = 11.dp)
+            .testTag("unknown-incoming-call-card"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(statusColor.copy(alpha = if (isDark) 0.20f else 0.14f))
+                    .border(0.8.dp, statusColor.copy(alpha = 0.42f), CircleShape),
+            ) {
+                PhoneVectorGlyph(size = 15.dp, color = statusColor)
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$headerLabel · $timeLabel",
+                    color = statusColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = phone.displayFormatted,
+                    color = primaryText,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!call.callerHint.isNullOrBlank()) {
+                    Text(
+                        text = call.callerHint,
+                        color = MutedFrostText,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (onMinimize != null) {
+                MinimizeCardMicroButton(
+                    tint = statusColor,
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onMinimize()
+                    },
+                )
+            }
+
+            if (onDismiss != null) {
+                PostCallCloseMicroButton(
+                    primaryText = primaryText,
+                    tag = "unknown-call-close-btn",
+                    onClick = {
+                        HapticsEngine.stage1Snap(context)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
+        ) {
+            VolnaCompactActionPill(
+                label = stringResource(R.string.unknown_call_who_called_btn),
+                tint = lookupColor,
+                onClick = {
+                    ExternalRouters.lookupUnknownPhoneOnWeb(
+                        context = context,
+                        phone = phone,
+                        preferredEngineIds = waveState.searchAnonEngines,
+                    )
+                },
+                modifier = Modifier.testTag("unknown-call-who-called"),
+                leadingGlyph = { WhoCalledSearchGlyph(size = 13.5.dp, color = lookupColor) },
+            )
+
+            VolnaCompactActionPill(
+                label = stringResource(R.string.unknown_call_copy_btn),
+                tint = accent,
+                onClick = {
+                    HapticsEngine.stage1Snap(context)
+                    ClipboardAnalyzer.copyInternal(context, "Phone", phone.e164)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.copied, phone.displayFormatted),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                modifier = Modifier.testTag("unknown-call-copy"),
+                leadingGlyph = { CopyClipboardVectorGlyph(size = 13.5.dp, color = accent) },
+            )
+
+            messengerTargets.forEach { msgTarget ->
+                val tintColor = Color(msgTarget.brandColorArgb)
+                val msgIconBmp by produceState<ImageBitmap?>(null, msgTarget.packageName) {
+                    val pkg = msgTarget.packageName
+                    value = if (pkg != null) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                context.packageManager.getApplicationIcon(pkg).toBitmap(msgIconPx, msgIconPx).asImageBitmap()
+                            }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                }
+                VolnaCompactActionPill(
+                    label = msgTarget.label,
+                    tint = tintColor,
+                    onClick = { ExternalRouters.openPhoneInMessengerTarget(context, msgTarget, phone) },
+                    modifier = Modifier.testTag("unknown-call-${msgTarget.id}"),
+                    leadingGlyph = {
+                        if (msgIconBmp != null) {
+                            Image(
+                                bitmap = msgIconBmp!!,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
+                            )
+                        } else {
+                            SendPlaneVectorGlyph(size = 13.dp, color = tintColor)
+                        }
+                    },
+                )
+            }
+
+            if ("call" in waveState.phoneSystemActions) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.phone_call),
+                    tint = Color(0xFF81C784),
+                    onClick = { ExternalRouters.dialPhone(context, phone) },
+                    modifier = Modifier.testTag("unknown-call-dial"),
+                    leadingGlyph = { PhoneVectorGlyph(size = 14.dp, color = Color(0xFFA5D6A7)) },
+                )
+            }
+
+            if ("sms" in waveState.phoneSystemActions) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.phone_sms),
+                    tint = Color(0xFF90CAF9),
+                    onClick = { ExternalRouters.sendSms(context, phone) },
+                    modifier = Modifier.testTag("unknown-call-sms"),
+                    leadingGlyph = { SmsVectorGlyph(size = 14.dp, color = Color(0xFFBBDEFB)) },
+                )
+            }
+
+            if ("contact" in waveState.phoneSystemActions) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.phone_contact),
+                    tint = accent,
+                    onClick = { ExternalRouters.openOrSaveContact(context, phone, null) },
+                    modifier = Modifier.testTag("unknown-call-save-contact"),
+                    leadingGlyph = { UserContactGlyph(size = 14.dp, color = primaryText) },
+                )
+            }
+
+            VolnaCompactActionPill(
+                label = stringResource(R.string.unknown_call_blacklist_btn),
+                tint = blockColor,
+                onClick = {
+                    LauncherNotificationHub.blockAndDismissPostCall(context, phone)
+                    ExternalRouters.openSystemBlockNumberScreen(context, phone)
+                },
+                modifier = Modifier.testTag("unknown-call-blacklist"),
+                leadingGlyph = { BlockBlacklistVectorGlyph(size = 13.5.dp, color = blockColor) },
+            )
         }
     }
 }

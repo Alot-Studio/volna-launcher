@@ -844,4 +844,15 @@
     <string name="folder_size_1x1_badge">1×1</string>
     <string name="folder_reorder_top3_btn">Ordre top 3</string>
     <string name="glass_az_drum_hint">Tournez partout ← →</string>
+    <string name="unknown_call_incoming_header">Appel entrant inconnu</string>
+    <string name="unknown_call_missed_header">Manqué · inconnu</string>
+    <string name="missed_call_saved_header">Appel manqué</string>
+    <string name="missed_call_callback_btn">Rappeler</string>
+    <string name="unknown_call_just_now">à l’instant</string>
+    <string name="unknown_call_min_ago_fmt">il y a %1$d min</string>
+    <string name="unknown_call_copy_btn">Copier</string>
+    <string name="unknown_call_who_called_btn">Qui a appelé ?</string>
+    <string name="unknown_call_blacklist_btn">Liste noire</string>
+    <string name="unknown_call_block_copied_toast">%1$s copié — ajoutez aux numéros bloqués</string>
+    <string name="post_call_unknown_widget_toggle">Widgets d’appels manqués et inconnus</string>
 </resources>

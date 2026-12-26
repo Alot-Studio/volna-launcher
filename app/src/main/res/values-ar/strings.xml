@@ -852,4 +852,15 @@
     <string name="folder_size_1x1_badge">1×1</string>
     <string name="folder_reorder_top3_btn">ترتيب أول 3</string>
     <string name="glass_az_drum_hint">أدر الأسطوانة ← →</string>
+    <string name="unknown_call_incoming_header">وارد من رقم غير معروف</string>
+    <string name="unknown_call_missed_header">فائتة · رقم غير معروف</string>
+    <string name="missed_call_saved_header">مكالمة فائتة</string>
+    <string name="missed_call_callback_btn">معاودة الاتصال</string>
+    <string name="unknown_call_just_now">الآن</string>
+    <string name="unknown_call_min_ago_fmt">منذ %1$d د</string>
+    <string name="unknown_call_copy_btn">نسخ</string>
+    <string name="unknown_call_who_called_btn">من المتصل؟</string>
+    <string name="unknown_call_blacklist_btn">حظر الرقم</string>
+    <string name="unknown_call_block_copied_toast">تم نسخ %1$s — أضفه إلى الأرقام المحظورة</string>
+    <string name="post_call_unknown_widget_toggle">بطاقات المكالمات الفائتة والأرقام غير المعروفة</string>
 </resources>

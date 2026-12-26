@@ -165,6 +165,9 @@ object LauncherNotificationHub {
     private val _activeCall = MutableStateFlow<ActiveCallOrMeetingState?>(null)
     val activeCall: StateFlow<ActiveCallOrMeetingState?> = _activeCall
 
+    private val _recentPostCall = MutableStateFlow<RecentPostCallWidgetState?>(null)
+    val recentPostCall: StateFlow<RecentPostCallWidgetState?> = _recentPostCall
+
     private val _activeNavigation = MutableStateFlow<ActiveNavigationState?>(null)
     val activeNavigation: StateFlow<ActiveNavigationState?> = _activeNavigation
 
@@ -184,8 +187,89 @@ object LauncherNotificationHub {
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected
 
+    private data class PendingIncomingUnknownLatch(
+        val phone: NormalizedPhone,
+        val callerHint: String?,
+        val packageName: String,
+        val appName: String,
+        val appIcon: ImageBitmap?,
+        val firstSeenWallMs: Long,
+        val wasAnswered: Boolean = false,
+    )
+
+    @Volatile
+    private var pendingIncomingUnknown: PendingIncomingUnknownLatch? = null
+
+    private val lastDismissedPostCallByIdentity = ConcurrentHashMap<String, Long>()
+
     @Volatile
     private var lastCallPkg: String? = null
+
+    private fun postCallIdentityKey(state: RecentPostCallWidgetState): String =
+        state.phone?.e164 ?: "name:${state.contactName.orEmpty().lowercase()}"
+
+    fun dismissRecentPostCall() {
+        val cur = _recentPostCall.value
+        if (cur != null) {
+            lastDismissedPostCallByIdentity[postCallIdentityKey(cur)] = maxOf(cur.detectedAtWallMs, System.currentTimeMillis())
+        }
+        _recentPostCall.value = null
+        _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_POST_CALL
+    }
+
+    fun markMissedCallHandledAndDismiss(state: RecentPostCallWidgetState) {
+        lastDismissedPostCallByIdentity[postCallIdentityKey(state)] = maxOf(state.detectedAtWallMs, System.currentTimeMillis())
+        if (!state.sourceNotificationKey.isNullOrBlank()) {
+            dismiss(state.sourceNotificationKey)
+        }
+        _recentPostCall.value = null
+        _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_POST_CALL
+    }
+
+    fun clearExpiredRecentPostCall(nowWallMs: Long = System.currentTimeMillis()) {
+        val cur = _recentPostCall.value ?: return
+        if (nowWallMs >= cur.expiresAtWallMs) {
+            _recentPostCall.value = null
+            _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_POST_CALL
+        }
+    }
+
+    fun upgradePostCallIfContactSaved(e164: String, resolved: ResolvedContact) {
+        val cur = _recentPostCall.value ?: return
+        if (cur.phone?.e164 != e164) return
+        if (cur.mode == PostCallWidgetMode.UNKNOWN_INCOMING_ENDED) {
+            // Unknown answered call was just saved to Contacts -> job done, fold away cleanly!
+            _recentPostCall.value = null
+            _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_POST_CALL
+        } else if (!cur.isSavedContact) {
+            // Missed call was saved to Contacts -> upgrade in place to personal contact Missed Call card!
+            _recentPostCall.value = cur.copy(
+                contactName = resolved.displayName,
+                contactAvatar = resolved.avatar ?: cur.contactAvatar,
+                contactLookupUri = resolved.lookupUri ?: cur.contactLookupUri,
+                isSavedContact = true,
+            )
+        }
+    }
+
+    fun blockAndDismissPostCall(context: Context, phone: NormalizedPhone) {
+        lastDismissedPostCallByIdentity[phone.e164] = Long.MAX_VALUE / 2
+        if (pendingIncomingUnknown?.phone?.e164 == phone.e164) {
+            pendingIncomingUnknown = null
+        }
+        val cur = _recentPostCall.value
+        if (cur?.phone?.e164 == phone.e164) {
+            if (!cur.sourceNotificationKey.isNullOrBlank()) {
+                dismiss(cur.sourceNotificationKey)
+            }
+            _recentPostCall.value = null
+        }
+        _collapsedLiveSessions.value = _collapsedLiveSessions.value - LiveNotificationTelemetry.SESSION_POST_CALL
+        WaveStateRepository.update(context) { st ->
+            val merged = (st.blockedCallerNumbers + phone.e164).toList().takeLast(250).toSet()
+            st.copy(blockedCallerNumbers = merged)
+        }
+    }
 
     @Volatile
     private var lastNavPkg: String? = null
@@ -699,6 +783,9 @@ object LauncherNotificationHub {
         deliveries: List<ActiveRideOrDeliveryState> = emptyList(),
         deviceBridge: ConnectedDeviceBridgeState? = null,
         activeCall: ActiveCallOrMeetingState? = null,
+        incomingUnknownCandidate: RecentPostCallWidgetState? = null,
+        missedCallCandidate: RecentPostCallWidgetState? = null,
+        blockedNumbers: Set<String> = emptySet(),
     ) {
         latestLiveItemsByKey.clear()
         grouped.values.forEach { list ->
@@ -713,8 +800,113 @@ object LauncherNotificationHub {
         _activeDeliveries.value = deliveries
         _connectedDeviceBridge.value = deviceBridge
 
-        // Auto-clear collapsed flag when a session finishes or switches app so the next call/route opens fresh!
+        val nowWall = System.currentTimeMillis()
         var nextCollapsed = _collapsedLiveSessions.value
+
+        val existingPostCall = _recentPostCall.value
+        if (existingPostCall != null) {
+            val expiredOrBlocked = nowWall >= existingPostCall.expiresAtWallMs ||
+                (existingPostCall.phone?.e164 != null && existingPostCall.phone.e164 in blockedNumbers)
+            // If a Missed Call card came from a shade notification and the user cleared that notification in the shade
+            // (after a 3s grace period), clean up the missed-call widget automatically too!
+            val shadeCleared = existingPostCall.mode == PostCallWidgetMode.MISSED_CALL &&
+                existingPostCall.sourceNotificationKey != null &&
+                missedCallCandidate == null &&
+                (nowWall - existingPostCall.detectedAtWallMs) > 3_500L
+            if (expiredOrBlocked || shadeCleared) {
+                _recentPostCall.value = null
+                nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_POST_CALL
+            }
+        }
+
+        if (activeCall != null) {
+            val inPhone = incomingUnknownCandidate?.phone
+            if (incomingUnknownCandidate != null && inPhone != null && inPhone.e164 !in blockedNumbers) {
+                val prevLatch = pendingIncomingUnknown
+                pendingIncomingUnknown = PendingIncomingUnknownLatch(
+                    phone = inPhone,
+                    callerHint = incomingUnknownCandidate.callerHint ?: prevLatch?.callerHint,
+                    packageName = incomingUnknownCandidate.packageName,
+                    appName = incomingUnknownCandidate.appName,
+                    appIcon = incomingUnknownCandidate.appIcon,
+                    firstSeenWallMs = prevLatch?.takeIf { it.phone.e164 == inPhone.e164 }?.firstSeenWallMs ?: nowWall,
+                    wasAnswered = prevLatch?.takeIf { it.phone.e164 == inPhone.e164 }?.wasAnswered ?: false,
+                )
+            } else {
+                val prevLatch = pendingIncomingUnknown
+                if (prevLatch != null &&
+                    activeCall.packageName == prevLatch.packageName &&
+                    activeCall.phase != CallPhase.DIALING &&
+                    !prevLatch.wasAnswered
+                ) {
+                    pendingIncomingUnknown = prevLatch.copy(wasAnswered = true)
+                }
+            }
+        } else {
+            val latched = pendingIncomingUnknown
+            if (latched != null) {
+                pendingIncomingUnknown = null
+                if (latched.phone.e164 !in blockedNumbers && (nowWall - latched.firstSeenWallMs) <= 4 * 3_600_000L) {
+                    val matchingMissed = missedCallCandidate?.takeIf { it.phone?.e164 == latched.phone.e164 }
+                    val emitted = if (matchingMissed != null) {
+                        matchingMissed.copy(
+                            callerHint = matchingMissed.callerHint ?: latched.callerHint,
+                        )
+                    } else {
+                        RecentPostCallWidgetState(
+                            sessionKey = "unknown:${latched.phone.e164}:$nowWall",
+                            mode = PostCallWidgetMode.UNKNOWN_INCOMING_ENDED,
+                            phone = latched.phone,
+                            contactName = null,
+                            callerHint = latched.callerHint,
+                            missedCount = 1,
+                            isSavedContact = false,
+                            detectedAtWallMs = nowWall,
+                            expiresAtWallMs = nowWall + LiveNotificationTelemetry.UNKNOWN_INCOMING_TTL_MS,
+                            packageName = latched.packageName,
+                            appName = latched.appName,
+                            appIcon = latched.appIcon,
+                        )
+                    }
+                    _recentPostCall.value = emitted
+                    nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_POST_CALL
+                }
+            }
+
+            if (missedCallCandidate != null) {
+                val mPhone = missedCallCandidate.phone?.e164
+                val isBlocked = mPhone != null && mPhone in blockedNumbers
+                if (!isBlocked) {
+                    val idKey = postCallIdentityKey(missedCallCandidate)
+                    val dismissedFloor = lastDismissedPostCallByIdentity[idKey] ?: 0L
+                    if (missedCallCandidate.detectedAtWallMs > dismissedFloor) {
+                        val cur = _recentPostCall.value
+                        val sameCallerUpgrade = cur != null &&
+                            cur.phone?.e164 != null &&
+                            cur.phone.e164 == mPhone &&
+                            (cur.mode != PostCallWidgetMode.MISSED_CALL || missedCallCandidate.missedCount > cur.missedCount || cur.sourceNotificationKey != missedCallCandidate.sourceNotificationKey)
+                        if (cur == null ||
+                            missedCallCandidate.detectedAtWallMs > cur.detectedAtWallMs + 1500L ||
+                            sameCallerUpgrade
+                        ) {
+                            val isNewIdentity = cur == null || postCallIdentityKey(cur) != idKey
+                            _recentPostCall.value = if (cur != null && cur.phone?.e164 != null && cur.phone.e164 == mPhone) {
+                                missedCallCandidate.copy(
+                                    callerHint = missedCallCandidate.callerHint ?: cur.callerHint,
+                                )
+                            } else {
+                                missedCallCandidate
+                            }
+                            if (isNewIdentity) {
+                                nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_POST_CALL
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-clear collapsed flag when a session finishes or switches app so the next call/route opens fresh!
         if (activeCall == null || (lastCallPkg != null && lastCallPkg != activeCall.packageName)) {
             nextCollapsed = nextCollapsed - LiveNotificationTelemetry.SESSION_CALL
         }
@@ -1114,9 +1306,14 @@ class LauncherNotificationService : NotificationListenerService() {
         val liveDownloads = ArrayList<ActiveDownloadItem>(4)
         val liveDeliveries = ArrayList<ActiveRideOrDeliveryState>(3)
         var bestActiveCall: ActiveCallOrMeetingState? = null
+        var bestIncomingUnknownCandidate: RecentPostCallWidgetState? = null
+        var bestMissedCallCandidate: RecentPostCallWidgetState? = null
         var bestNavigation: ActiveNavigationState? = null
         var bestDeviceBridge: ConnectedDeviceBridgeState? = null
         var mediaIntentUpdated = false
+        val scanNowWallMs = System.currentTimeMillis()
+        val contactsPermGranted = ContactResolver.hasContactsPermission(this)
+        val blockedCallerSet = WaveStateRepository.state.value.blockedCallerNumbers
 
         for (sbn in active) {
             if (sbn.packageName == packageName || sbn.packageName == "android" || sbn.packageName == "com.android.systemui") continue
@@ -1242,7 +1439,7 @@ class LauncherNotificationService : NotificationListenerService() {
                 }
             }
 
-            val callExtraTitle = runCatching {
+            val (callExtraTitle, callPersonUri) = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     @Suppress("DEPRECATION")
                     val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1250,11 +1447,11 @@ class LauncherNotificationService : NotificationListenerService() {
                     } else {
                         extras.getParcelable(Notification.EXTRA_CALL_PERSON) as? Person
                     }
-                    person?.name?.toString()?.trim()
+                    (person?.name?.toString()?.trim().orEmpty()) to (person?.uri?.trim().orEmpty())
                 } else {
-                    null
+                    "" to ""
                 }
-            }.getOrNull().orEmpty()
+            }.getOrDefault("" to "")
             val effectiveCallTitle = rawTitle.ifEmpty { callExtraTitle }
 
             if (LiveNotificationTelemetry.isCallOrMeetingNotification(
@@ -1338,6 +1535,7 @@ class LauncherNotificationService : NotificationListenerService() {
                         ?: notif.fullScreenIntent
                         ?: sbn.groupKey?.let { groupSummaryIntents[it] }
 
+                    val callAppIcon = resolveCachedAppIcon(sbn.packageName)
                     bestActiveCall = ActiveCallOrMeetingState(
                         key = sbn.key,
                         packageName = sbn.packageName,
@@ -1351,13 +1549,126 @@ class LauncherNotificationService : NotificationListenerService() {
                         chronometerBaseWallMs = resolvedChronometerWallMs,
                         inlineDurationBadge = parsedCall.inlineDurationBadge,
                         postTimeMs = sbn.postTime,
-                        appIcon = resolveCachedAppIcon(sbn.packageName),
+                        appIcon = callAppIcon,
                         callerAvatar = avatarBmp,
                         contentIntent = primaryCallIntent,
                         actions = structuredCallActions,
                     )
+
+                    if (parsedCall.phase == CallPhase.INCOMING &&
+                        !LiveNotificationTelemetry.isConferenceOnlyPackage(sbn.packageName)
+                    ) {
+                        val preParsed = LiveNotificationTelemetry.extractUnknownCallerFromNotification(
+                            title = rawTitle,
+                            callExtraTitle = callExtraTitle,
+                            text = plainBody,
+                            subText = subText,
+                            fallbackTelUri = callPersonUri,
+                            contactsPermissionGranted = contactsPermGranted,
+                            isKnownSavedContact = false,
+                        )
+                        val resolvedSaved = preParsed?.let { resolveContactByPhoneCached(it.phone, contactsPermGranted, scanNowWallMs) }
+                        if (preParsed != null &&
+                            resolvedSaved == null &&
+                            preParsed.phone.e164 !in blockedCallerSet
+                        ) {
+                            bestIncomingUnknownCandidate = RecentPostCallWidgetState(
+                                sessionKey = "unknown:${preParsed.phone.e164}:${sbn.postTime}",
+                                mode = PostCallWidgetMode.UNKNOWN_INCOMING_ENDED,
+                                phone = preParsed.phone,
+                                contactName = null,
+                                callerHint = preParsed.callerHint,
+                                missedCount = 1,
+                                isSavedContact = false,
+                                detectedAtWallMs = scanNowWallMs,
+                                expiresAtWallMs = scanNowWallMs + LiveNotificationTelemetry.UNKNOWN_INCOMING_TTL_MS,
+                                packageName = sbn.packageName,
+                                appName = parsedCall.defaultAppName,
+                                appIcon = callAppIcon,
+                            )
+                        } else {
+                            bestIncomingUnknownCandidate = null
+                        }
+                    }
                 }
                 continue
+            }
+
+            // 0b. Fresh Missed-Call Notification (supports BOTH unknown missed numbers AND saved contacts!)
+            if (LiveNotificationTelemetry.isMissedCallNotification(
+                    packageName = sbn.packageName,
+                    category = notif.category,
+                    isOngoing = isOngoingLike,
+                    title = effectiveCallTitle,
+                    text = plainBody,
+                    subText = subText,
+                )
+            ) {
+                val ageMs = scanNowWallMs - sbn.postTime
+                if (ageMs in -60_000L..LiveNotificationTelemetry.MISSED_CALL_TTL_MS &&
+                    (bestMissedCallCandidate == null || sbn.postTime >= bestMissedCallCandidate.detectedAtWallMs)
+                ) {
+                    val quickPhoneProbe = listOf(callExtraTitle, rawTitle, plainBody, subText)
+                        .firstNotNullOfOrNull { RuEnSearchMatcher.extractPhoneFromClipboard(it) }
+                    val contactFromPhone = quickPhoneProbe?.let {
+                        resolveContactByPhoneCached(it, contactsPermGranted, scanNowWallMs)
+                    }
+                    val parsedMissed = LiveNotificationTelemetry.parseMissedCallNotification(
+                        title = rawTitle,
+                        callExtraTitle = callExtraTitle,
+                        text = plainBody,
+                        subText = subText,
+                        fallbackTelUri = callPersonUri,
+                        resolvedContactNameForPhone = contactFromPhone?.displayName,
+                    )
+                    if (parsedMissed != null) {
+                        val namedLookup = if (parsedMissed.phone == null && !parsedMissed.contactDisplayName.isNullOrBlank()) {
+                            resolvePhoneByNameCached(parsedMissed.contactDisplayName, contactsPermGranted, scanNowWallMs)
+                        } else {
+                            null
+                        }
+                        val finalPhone = parsedMissed.phone ?: namedLookup?.first
+                        val finalContact = contactFromPhone ?: namedLookup?.second
+                        val isBlocked = finalPhone != null && finalPhone.e164 in blockedCallerSet
+                        if (!isBlocked) {
+                            var callBackPi: PendingIntent? = null
+                            var msgPi: PendingIntent? = null
+                            notif.actions?.forEach { act ->
+                                val actTitle = act.title?.toString()?.trim().orEmpty()
+                                when (LiveNotificationTelemetry.classifyMissedCallInlineAction(actTitle)) {
+                                    MissedCallInlineActionRole.CALL_BACK -> if (callBackPi == null) callBackPi = act.actionIntent
+                                    MissedCallInlineActionRole.MESSAGE -> if (msgPi == null) msgPi = act.actionIntent
+                                    null -> Unit
+                                }
+                            }
+                            val notifAvatar = finalContact?.avatar ?: runCatching {
+                                notif.getLargeIcon()?.loadDrawable(this)?.toBitmap(96, 96)?.asImageBitmap()
+                            }.getOrNull()
+                            val effectiveDetectedMs = sbn.postTime.coerceAtMost(scanNowWallMs)
+                            val idPart = finalPhone?.e164 ?: parsedMissed.contactDisplayName.orEmpty()
+                            bestMissedCallCandidate = RecentPostCallWidgetState(
+                                sessionKey = "missed:$idPart:$effectiveDetectedMs:${parsedMissed.missedCount}",
+                                mode = PostCallWidgetMode.MISSED_CALL,
+                                phone = finalPhone,
+                                contactName = finalContact?.displayName ?: parsedMissed.contactDisplayName,
+                                contactAvatar = notifAvatar,
+                                contactLookupUri = finalContact?.lookupUri,
+                                callerHint = parsedMissed.callerHint,
+                                missedCount = parsedMissed.missedCount,
+                                isSavedContact = parsedMissed.isSavedContact || finalContact != null,
+                                detectedAtWallMs = effectiveDetectedMs,
+                                expiresAtWallMs = effectiveDetectedMs + LiveNotificationTelemetry.MISSED_CALL_TTL_MS,
+                                packageName = sbn.packageName,
+                                appName = resolveCachedAppLabel(sbn.packageName),
+                                appIcon = resolveCachedAppIcon(sbn.packageName),
+                                sourceNotificationKey = sbn.key,
+                                contentIntent = notif.contentIntent ?: sbn.groupKey?.let { groupSummaryIntents[it] },
+                                callBackActionIntent = callBackPi,
+                                messageActionIntent = msgPi,
+                            )
+                        }
+                    }
+                }
             }
 
             // 1. Live File / App / Store Downloads
@@ -1712,10 +2023,51 @@ class LauncherNotificationService : NotificationListenerService() {
             deliveries = sortedDeliveries,
             deviceBridge = bestDeviceBridge,
             activeCall = bestActiveCall,
+            incomingUnknownCandidate = bestIncomingUnknownCandidate,
+            missedCallCandidate = bestMissedCallCandidate,
+            blockedNumbers = blockedCallerSet,
         )
         if (mediaIntentUpdated && trackedController != null) {
             refreshMediaState()
         }
+    }
+
+    private data class CachedContactLookup<T>(val timestampMs: Long, val value: T?)
+
+    private val contactByPhoneCache = ConcurrentHashMap<String, CachedContactLookup<ResolvedContact>>()
+    private val phoneByNameCache = ConcurrentHashMap<String, CachedContactLookup<Pair<NormalizedPhone, ResolvedContact>>>()
+
+    private fun resolveContactByPhoneCached(
+        phone: NormalizedPhone,
+        contactsGranted: Boolean,
+        nowWallMs: Long,
+    ): ResolvedContact? {
+        if (!contactsGranted) return null
+        val cached = contactByPhoneCache[phone.e164]
+        if (cached != null && (nowWallMs - cached.timestampMs) in 0L..45_000L) {
+            return cached.value
+        }
+        val resolved = runCatching { ContactResolver.resolveByPhone(this, phone) }.getOrNull()
+        if (contactByPhoneCache.size > 160) contactByPhoneCache.clear()
+        contactByPhoneCache[phone.e164] = CachedContactLookup(nowWallMs, resolved)
+        return resolved
+    }
+
+    private fun resolvePhoneByNameCached(
+        displayName: String,
+        contactsGranted: Boolean,
+        nowWallMs: Long,
+    ): Pair<NormalizedPhone, ResolvedContact>? {
+        val key = displayName.trim()
+        if (!contactsGranted || key.isEmpty()) return null
+        val cached = phoneByNameCache[key]
+        if (cached != null && (nowWallMs - cached.timestampMs) in 0L..45_000L) {
+            return cached.value
+        }
+        val resolved = runCatching { ContactResolver.resolvePhoneByExactDisplayName(this, key) }.getOrNull()
+        if (phoneByNameCache.size > 128) phoneByNameCache.clear()
+        phoneByNameCache[key] = CachedContactLookup(nowWallMs, resolved)
+        return resolved
     }
 
     private fun extractLatestMessagingStylePair(extras: Bundle): Pair<String?, String?> = runCatching {

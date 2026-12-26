@@ -1878,6 +1878,64 @@ object ExternalRouters {
     fun buildYandexSearchUrl(query: String): String =
         "https://ya.ru/search/?text=${URLEncoder.encode(query.trim(), "UTF-8")}"
 
+    fun resolveUnknownPhoneLookupUrl(
+        phone: NormalizedPhone,
+        preferredEngineIds: List<String> = emptyList(),
+        localeLanguage: String = Locale.getDefault().language,
+    ): String {
+        val useYandex = when {
+            preferredEngineIds.isNotEmpty() && "yandex" !in preferredEngineIds -> false
+            preferredEngineIds.firstOrNull() == "yandex" -> true
+            phone.e164.startsWith("+7") || localeLanguage.startsWith("ru", ignoreCase = true) -> true
+            else -> false
+        }
+        return if (useYandex) buildYandexSearchUrl(phone.e164) else buildGoogleSearchUrl(phone.e164)
+    }
+
+    /** Opens a 1-tap web Caller-ID / spam lookup for an unknown incoming phone number inside a Volna-tinted Custom Tab. */
+    fun lookupUnknownPhoneOnWeb(
+        context: Context,
+        phone: NormalizedPhone,
+        preferredEngineIds: List<String> = emptyList(),
+    ) {
+        val url = resolveUnknownPhoneLookupUrl(phone, preferredEngineIds)
+        openUrlInVolnaCustomTab(context, url)
+    }
+
+    /**
+     * Copies [phone] internally (suppressing duplicate Volna clipboard cards) and opens Android's official
+     * `TelecomManager.createManageBlockedNumbersIntent()` Blocked Numbers screen (zero permissions required),
+     * with OEM AntiSpam & Dialer fallbacks.
+     */
+    fun openSystemBlockNumberScreen(context: Context, phone: NormalizedPhone) {
+        HapticsEngine.stage1Snap(context)
+        ClipboardAnalyzer.copyInternal(context, "BlockedPhone", phone.e164)
+        Toast.makeText(
+            context,
+            context.getString(R.string.unknown_call_block_copied_toast, phone.displayFormatted),
+            Toast.LENGTH_LONG,
+        ).show()
+
+        val telecomIntent = runCatching {
+            context.getSystemService(android.telecom.TelecomManager::class.java)
+                ?.createManageBlockedNumbersIntent()
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }.getOrNull()
+        if (telecomIntent != null && runCatching { context.startActivity(telecomIntent) }.isSuccess) {
+            return
+        }
+
+        val miuiFirewall = Intent("miui.intent.action.SET_FIREWALL")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(miuiFirewall) }.isSuccess) {
+            return
+        }
+
+        val dialFallback = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.e164}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startSafely(context, dialFallback)
+    }
+
     private fun findInstalledPackage(pm: PackageManager, candidates: List<String>): String? {
         for (pkg in candidates) {
             val exists = runCatching { pm.getPackageInfo(pkg, 0) != null }.getOrDefault(false)

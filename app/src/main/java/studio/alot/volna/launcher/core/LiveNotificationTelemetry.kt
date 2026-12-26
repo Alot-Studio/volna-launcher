@@ -235,6 +235,53 @@ data class ParsedCallOrMeetingFields(
     val inlineDurationBadge: String?,
 )
 
+enum class PostCallWidgetMode {
+    /** Cool sky-blue card shown for 18 min after an answered or declined incoming call from an unsaved number. */
+    UNKNOWN_INCOMING_ENDED,
+    /** Distinct warm amber-coral Missed Call card (`↙`) shown for 45 min after a missed call (unknown or saved contact). */
+    MISSED_CALL,
+}
+
+enum class MissedCallInlineActionRole {
+    CALL_BACK,
+    MESSAGE,
+}
+
+data class UnknownCallerParseResult(
+    val phone: NormalizedPhone,
+    val callerHint: String?,
+)
+
+data class MissedCallParseResult(
+    val phone: NormalizedPhone?,
+    val contactDisplayName: String?,
+    val callerHint: String?,
+    val missedCount: Int,
+    val isSavedContact: Boolean,
+)
+
+@Immutable
+data class RecentPostCallWidgetState(
+    val sessionKey: String,
+    val mode: PostCallWidgetMode,
+    val phone: NormalizedPhone?,
+    val contactName: String?,
+    val contactAvatar: ImageBitmap? = null,
+    val contactLookupUri: android.net.Uri? = null,
+    val callerHint: String?,
+    val missedCount: Int = 1,
+    val isSavedContact: Boolean = false,
+    val detectedAtWallMs: Long,
+    val expiresAtWallMs: Long,
+    val packageName: String,
+    val appName: String,
+    val appIcon: ImageBitmap? = null,
+    val sourceNotificationKey: String? = null,
+    val contentIntent: PendingIntent? = null,
+    val callBackActionIntent: PendingIntent? = null,
+    val messageActionIntent: PendingIntent? = null,
+)
+
 /**
  * Pure, zero-allocation-friendly & 100% JVM-unit-testable telemetry classifier and parser
  * extracting rich Turn-by-Turn Navigation (Yandex Maps, Yandex Navigator, 2GIS, Google Maps,
@@ -244,11 +291,18 @@ data class ParsedCallOrMeetingFields(
 object LiveNotificationTelemetry {
 
     const val SESSION_CALL = "call"
+    const val SESSION_POST_CALL = "post_call"
     const val SESSION_NAVIGATION = "nav"
     const val SESSION_RIDE_DELIVERY = "ride_delivery"
     const val SESSION_DOWNLOADS = "downloads"
     const val SESSION_MUSIC = "music"
     const val SESSION_CALENDAR = "calendar"
+
+    /** Auto-expiry window (18 minutes) for an answered/declined Unknown Incoming dynamic widget. */
+    const val UNKNOWN_INCOMING_TTL_MS = 18 * 60_000L
+
+    /** Extended auto-expiry window (45 minutes) for a Missed Call dynamic widget (`↙`). */
+    const val MISSED_CALL_TTL_MS = 45 * 60_000L
 
     private data class NavBrandSpec(val defaultLabel: String, val argb: Long)
 
@@ -1596,6 +1650,467 @@ object LiveNotificationTelemetry {
             isMutedHint = mutedFromActions || mutedFromText,
             inlineDurationBadge = inlineClock,
         )
+    }
+
+    private val CELLULAR_PHONE_DIALER_PACKAGES = setOf(
+        "com.google.android.dialer",
+        "com.android.incallui",
+        "com.android.dialer",
+        "com.android.phone",
+        "com.android.server.telecom",
+        "com.xiaomi.incallui",
+        "com.android.contacts",
+        "com.samsung.android.incallui",
+        "com.samsung.android.dialer",
+        "com.oplus.dialer",
+        "com.oneplus.dialer",
+        "com.asus.dialer",
+        "com.huawei.contacts",
+        "com.hihonor.contacts",
+        "com.nothing.dialer",
+        "com.truecaller",
+    )
+
+    private val CONFERENCE_ONLY_PACKAGES = setOf(
+        "ru.yandex.telemost",
+        "com.google.android.apps.meetings",
+        "com.google.android.apps.tachyon",
+        "us.zoom.videomeetings",
+        "ru.skbkontur.talk",
+        "ru.sberbank.jazz",
+        "ru.salutejazz.app",
+        "com.vk.calls",
+        "ru.mts.link",
+        "ru.webinar.mobile",
+        "com.trueconf.videochat",
+        "org.jitsi.meet",
+        "com.cisco.wx2.android",
+        "com.microsoft.teams",
+        "com.discord",
+    )
+
+    private val MISSED_CALL_NOTIFICATION_CUES = listOf(
+        "пропущенный вызов",
+        "пропущенные вызовы",
+        "пропущенных вызов",
+        "пропущенный звонок",
+        "пропущенные звонки",
+        "пропущенных звонк",
+        "неотвеченный вызов",
+        "неотвеченный звонок",
+        "missed call",
+        "missed calls",
+        "appel manqué",
+        "appels manqués",
+        "مكالمة فائتة",
+        "مكالمات فائتة",
+    )
+
+    private val GENERIC_CALL_HEADER_PREFIXES = listOf(
+        "входящий вызов",
+        "входящий звонок",
+        "входящий аудиовызов",
+        "входящий видеовызов",
+        "пропущенный вызов",
+        "пропущенные вызовы",
+        "пропущенных вызовов",
+        "пропущенных вызова",
+        "пропущенный звонок",
+        "пропущенные звонки",
+        "пропущенных звонков",
+        "пропущенных звонка",
+        "неотвеченный вызов",
+        "неотвеченный звонок",
+        "текущий вызов",
+        "активный вызов",
+        "вызов",
+        "звонок",
+        "телефон",
+        "неизвестный",
+        "незнакомый",
+        "возможно, спам",
+        "подозрение на спам",
+        "похоже на спам",
+        "нежелательный звонок",
+        "возможно, доставка",
+        "возможно, реклама",
+        "incoming call",
+        "incoming voice call",
+        "missed call",
+        "missed calls",
+        "ongoing call",
+        "active call",
+        "phone",
+        "unknown",
+        "unknown caller",
+        "suspected spam",
+        "likely spam",
+        "potential spam",
+        "scam likely",
+        "appel entrant",
+        "appel manqué",
+        "appels manqués",
+        "مكالمة واردة",
+        "مكالمة فائتة",
+    )
+
+    private val BOILERPLATE_CALL_SUBTITLES = setOf(
+        "входящий вызов",
+        "входящий звонок",
+        "пропущенный вызов",
+        "пропущенные вызовы",
+        "неотвеченный вызов",
+        "текущий вызов",
+        "идет вызов",
+        "идёт вызов",
+        "активный вызов",
+        "телефон",
+        "звонок",
+        "вызов",
+        "sim 1",
+        "sim 2",
+        "sim1",
+        "sim2",
+        "incoming call",
+        "missed call",
+        "missed calls",
+        "ongoing call",
+        "active call",
+        "phone",
+        "appel entrant",
+        "appel manqué",
+        "مكالمة واردة",
+        "مكالمة فائتة",
+    )
+
+    private val PAREN_TRAILING_COUNT_REGEX = Regex("\\((\\d{1,2})\\)$")
+    private val LEADING_MISSED_COUNT_REGEX = Regex(
+        "(?:^|\\s)(\\d{1,2})\\s+(?:пропущенн|неотвеченн|missed\\s+call|appels?\\s+manqu)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val INLINE_PHONE_CLEANUP_REGEX = Regex("\\+?\\d[\\d\\s().\\-]{6,22}\\d")
+
+    fun isCellularPhoneDialerPackage(packageName: String): Boolean {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        if (pkg.isEmpty()) return false
+        if (pkg in CELLULAR_PHONE_DIALER_PACKAGES) return true
+        return pkg.contains(".incallui") || pkg.endsWith(".dialer")
+    }
+
+    fun isConferenceOnlyPackage(packageName: String): Boolean {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        if (pkg in CONFERENCE_ONLY_PACKAGES) return true
+        return pkg.startsWith("ru.yandex.telemost") ||
+            pkg.startsWith("us.zoom.") ||
+            pkg.startsWith("ru.skbkontur.talk")
+    }
+
+    fun isMissedCallNotification(
+        packageName: String,
+        category: String?,
+        isOngoing: Boolean,
+        title: String,
+        text: String,
+        subText: String = "",
+    ): Boolean {
+        if (isOngoing) return false
+        if (isConferenceOnlyPackage(packageName)) return false
+        if (category == "missed_call") return true
+        if (!isCellularPhoneDialerPackage(packageName)) return false
+        val combined = "$title $text $subText".trim().lowercase(Locale.ROOT)
+        if (combined.isEmpty()) return false
+        return MISSED_CALL_NOTIFICATION_CUES.any { combined.contains(it) }
+    }
+
+    fun extractMissedCallCount(title: String, text: String, subText: String = ""): Int {
+        for (part in listOf(title.trim(), text.trim(), subText.trim())) {
+            val paren = PAREN_TRAILING_COUNT_REGEX.find(part)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (paren != null && paren in 2..99) return paren
+            val lead = LEADING_MISSED_COUNT_REGEX.find(part)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (lead != null && lead in 2..99) return lead
+        }
+        return 1
+    }
+
+    fun classifyMissedCallInlineAction(rawActionTitle: String): MissedCallInlineActionRole? {
+        val lower = rawActionTitle.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return null
+        if (listOf(
+                "перезвон",
+                "позвон",
+                "набрать",
+                "обратный вызов",
+                "call back",
+                "callback",
+                "call",
+                "rappeler",
+                "اتصال",
+                "معاودة الاتصال",
+            ).any { lower.contains(it) }
+        ) {
+            return MissedCallInlineActionRole.CALL_BACK
+        }
+        if (listOf(
+                "сообщен",
+                "смс",
+                "написать",
+                "message",
+                "sms",
+                "text",
+                "رسالة",
+            ).any { lower.contains(it) }
+        ) {
+            return MissedCallInlineActionRole.MESSAGE
+        }
+        return null
+    }
+
+    internal fun isGenericCallOrCallerIdHeader(rawHeader: String): Boolean {
+        val clean = rawHeader.trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return true
+        if (RuEnSearchMatcher.parsePhoneNumber(clean) != null) return true
+        val strippedCount = clean
+            .replace(PAREN_TRAILING_COUNT_REGEX, "")
+            .replace(Regex("^\\d{1,2}\\s+"), "")
+            .trim()
+        return GENERIC_CALL_HEADER_PREFIXES.any { prefix ->
+            strippedCount == prefix ||
+                strippedCount.startsWith("$prefix:") ||
+                strippedCount.startsWith("$prefix ·") ||
+                strippedCount.startsWith("$prefix (") ||
+                strippedCount.startsWith("$prefix —") ||
+                strippedCount.startsWith("$prefix -")
+        }
+    }
+
+    /**
+     * Extracts an unknown incoming caller from an active ringing call notification.
+     * Strictly returns `null` for saved contacts (`"Алексей"`, `"Мама"` or [isKnownSavedContact] = `true`).
+     */
+    fun extractUnknownCallerFromNotification(
+        title: String,
+        callExtraTitle: String = "",
+        text: String = "",
+        subText: String = "",
+        fallbackTelUri: String = "",
+        contactsPermissionGranted: Boolean = false,
+        isKnownSavedContact: Boolean = false,
+    ): UnknownCallerParseResult? {
+        if (isKnownSavedContact) return null
+
+        val primaryTitle = callExtraTitle.trim().ifEmpty { title.trim() }
+        val candidates = listOf(callExtraTitle.trim(), title.trim(), text.trim(), subText.trim())
+            .filter { it.isNotEmpty() }
+
+        var matchedPhone: NormalizedPhone? = null
+        var phoneSourceField = ""
+        for (field in candidates) {
+            val parsed = RuEnSearchMatcher.extractPhoneFromClipboard(field)
+            if (parsed != null) {
+                matchedPhone = parsed
+                phoneSourceField = field
+                break
+            }
+        }
+
+        if (matchedPhone == null && fallbackTelUri.startsWith("tel:", ignoreCase = true) && isGenericCallOrCallerIdHeader(primaryTitle)) {
+            val rawUriNum = java.net.URLDecoder.decode(fallbackTelUri.substring(4), "UTF-8")
+            matchedPhone = RuEnSearchMatcher.extractPhoneFromClipboard(rawUriNum)
+        }
+
+        val phone = matchedPhone ?: return null
+
+        if (!contactsPermissionGranted) {
+            val primaryIsDirectPhone = RuEnSearchMatcher.parsePhoneNumber(primaryTitle) != null
+            val primaryContainsPhoneWithoutPersonName = if (!primaryIsDirectPhone && primaryTitle.isNotEmpty()) {
+                val parsedInPrimary = RuEnSearchMatcher.extractPhoneFromClipboard(primaryTitle)
+                if (parsedInPrimary != null) {
+                    val residual = primaryTitle
+                        .replace(INLINE_PHONE_CLEANUP_REGEX, "")
+                        .replace(Regex("[:·•|\\-()]+"), " ")
+                        .trim()
+                    isGenericCallOrCallerIdHeader(residual)
+                } else {
+                    false
+                }
+            } else {
+                primaryIsDirectPhone
+            }
+            if (!primaryContainsPhoneWithoutPersonName && !isGenericCallOrCallerIdHeader(primaryTitle)) {
+                return null
+            }
+        }
+
+        val cleanHint = extractNonBoilerplateCallerHint(
+            primaryTitle = primaryTitle,
+            phoneSourceField = phoneSourceField,
+            text = text,
+            subText = subText,
+            phone = phone,
+        )
+
+        return UnknownCallerParseResult(
+            phone = phone,
+            callerHint = cleanHint,
+        )
+    }
+
+    /**
+     * Parses a Missed Call notification into a rich [MissedCallParseResult] supporting BOTH:
+     * 1. **Unknown missed numbers** (`phone != null`, `isSavedContact = false`, `callerHint` preserved), and
+     * 2. **Saved contact missed calls** (`contactDisplayName = "Алексей"`, optional `phone`, `isSavedContact = true`).
+     */
+    fun parseMissedCallNotification(
+        title: String,
+        callExtraTitle: String = "",
+        text: String = "",
+        subText: String = "",
+        fallbackTelUri: String = "",
+        resolvedContactNameForPhone: String? = null,
+    ): MissedCallParseResult? {
+        val missedCount = extractMissedCallCount(title, text, subText)
+        val primaryTitle = callExtraTitle.trim().ifEmpty { title.trim() }
+        val candidates = listOf(callExtraTitle.trim(), title.trim(), text.trim(), subText.trim())
+            .filter { it.isNotEmpty() }
+
+        var visiblePhone: NormalizedPhone? = null
+        var phoneSourceField = ""
+        for (field in candidates) {
+            val parsed = RuEnSearchMatcher.extractPhoneFromClipboard(field)
+            if (parsed != null) {
+                visiblePhone = parsed
+                phoneSourceField = field
+                break
+            }
+        }
+
+        val uriPhone = if (fallbackTelUri.startsWith("tel:", ignoreCase = true)) {
+            val rawUriNum = java.net.URLDecoder.decode(fallbackTelUri.substring(4), "UTF-8")
+            RuEnSearchMatcher.extractPhoneFromClipboard(rawUriNum)
+        } else {
+            null
+        }
+        val effectivePhone = visiblePhone ?: uriPhone
+
+        // Detect an explicit human contact name in non-generic fields (e.g. title="Пропущенный вызов", text="Алексей"
+        // OR title="Алексей", text="Пропущенный вызов")
+        val explicitPersonField = candidates.firstOrNull { field ->
+            !isGenericCallOrCallerIdHeader(field) &&
+                RuEnSearchMatcher.parsePhoneNumber(field) == null &&
+                run {
+                    val withoutPhone = field.replace(INLINE_PHONE_CLEANUP_REGEX, "").trim(' ', '·', '•', '-', '—', ':', ',', '|', '(', ')')
+                    withoutPhone.length in 2..48 &&
+                        withoutPhone.any { it.isLetter() } &&
+                        !isGenericCallOrCallerIdHeader(withoutPhone) &&
+                        withoutPhone.lowercase(Locale.ROOT) !in BOILERPLATE_CALL_SUBTITLES
+                }
+        }?.let { rawField ->
+            rawField.replace(INLINE_PHONE_CLEANUP_REGEX, "").trim(' ', '·', '•', '-', '—', ':', ',', '|', '(', ')').trim()
+        }
+
+        // Note: Region hints like "Московская обл." sit in subText/text when primaryTitle or text is a raw phone number!
+        val primaryIsGenericOrPhone = isGenericCallOrCallerIdHeader(primaryTitle) ||
+            RuEnSearchMatcher.extractPhoneFromClipboard(primaryTitle) != null
+
+        val resolvedContactName = resolvedContactNameForPhone?.trim()?.takeIf { it.isNotEmpty() }
+        if (resolvedContactName != null) {
+            return MissedCallParseResult(
+                phone = effectivePhone,
+                contactDisplayName = resolvedContactName,
+                callerHint = null,
+                missedCount = missedCount,
+                isSavedContact = true,
+            )
+        }
+
+        // Case A: Visible phone number AND primary identity is a raw number / generic missed-call header (unknown missed caller!)
+        if (visiblePhone != null && primaryIsGenericOrPhone) {
+            val hint = extractNonBoilerplateCallerHint(
+                primaryTitle = primaryTitle,
+                phoneSourceField = phoneSourceField,
+                text = text,
+                subText = subText,
+                phone = visiblePhone,
+            )
+            return MissedCallParseResult(
+                phone = visiblePhone,
+                contactDisplayName = null,
+                callerHint = hint,
+                missedCount = missedCount,
+                isSavedContact = false,
+            )
+        }
+
+        // Case B: Named saved contact in missed-call notification (e.g. title="Пропущенный вызов", text="Мама" or title="Алексей")
+        if (!explicitPersonField.isNullOrBlank()) {
+            return MissedCallParseResult(
+                phone = effectivePhone,
+                contactDisplayName = explicitPersonField,
+                callerHint = null,
+                missedCount = missedCount,
+                isSavedContact = true,
+            )
+        }
+
+        // Case C: Generic missed-call header + tel: URI fallback without contact name
+        if (uriPhone != null) {
+            return MissedCallParseResult(
+                phone = uriPhone,
+                contactDisplayName = null,
+                callerHint = null,
+                missedCount = missedCount,
+                isSavedContact = false,
+            )
+        }
+
+        return null
+    }
+
+    private fun extractNonBoilerplateCallerHint(
+        primaryTitle: String,
+        phoneSourceField: String,
+        text: String,
+        subText: String,
+        phone: NormalizedPhone,
+    ): String? {
+        val hintCandidates = buildList {
+            if (primaryTitle.isNotEmpty() && primaryTitle != phoneSourceField && RuEnSearchMatcher.parsePhoneNumber(primaryTitle) == null) {
+                add(primaryTitle)
+            }
+            if (text.isNotBlank() && text.trim() != phoneSourceField) add(text.trim())
+            if (subText.isNotBlank() && subText.trim() != phoneSourceField) add(subText.trim())
+        }
+        return hintCandidates
+            .map { raw ->
+                raw
+                    .replace(phone.displayFormatted, "")
+                    .replace(phone.e164, "")
+                    .replace(INLINE_PHONE_CLEANUP_REGEX, "")
+                    .replace(INLINE_CALL_CLOCK_REGEX, "")
+                    .trim(' ', '·', '•', '-', '—', ':', ',', '|')
+                    .trim()
+            }
+            .firstOrNull { candidate ->
+                val norm = candidate.lowercase(Locale.ROOT)
+                    .replace(PAREN_TRAILING_COUNT_REGEX, "")
+                    .replace(Regex("^\\d{1,2}\\s+"), "")
+                    .trim()
+                candidate.length in 3..46 &&
+                    candidate.any { it.isLetter() } &&
+                    norm !in BOILERPLATE_CALL_SUBTITLES &&
+                    !MISSED_CALL_NOTIFICATION_CUES.any { norm == it }
+            }
+    }
+
+    fun isPostCallWidgetActive(
+        state: RecentPostCallWidgetState?,
+        nowWallMs: Long,
+        blockedNumbers: Set<String>,
+    ): Boolean {
+        if (state == null) return false
+        val e164 = state.phone?.e164
+        if (e164 != null && e164 in blockedNumbers) return false
+        return nowWallMs < state.expiresAtWallMs
     }
 }
 

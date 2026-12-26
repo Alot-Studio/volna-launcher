@@ -3021,6 +3021,19 @@ fun WaveSettingsSheet(
                                         }
                                     }
 
+                                    if (waveState.ergonomics.showLiveActivities) {
+                                        SettingToggleRow(
+                                            label = stringResource(R.string.post_call_unknown_widget_toggle),
+                                            checked = waveState.ergonomics.showPostCallUnknownWidget,
+                                            primaryText = primaryText,
+                                        ) { enabled ->
+                                            HapticsEngine.stage1Snap(context)
+                                            WaveStateRepository.update(context) {
+                                                it.copy(ergonomics = it.ergonomics.copy(showPostCallUnknownWidget = enabled))
+                                            }
+                                        }
+                                    }
+
                                     var settingsCalGranted by remember {
                                         mutableStateOf(
                                             studio.alot.volna.launcher.core.VolnaCalendarAgendaBridge.hasCalendarPermission(context),

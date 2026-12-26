@@ -845,4 +845,15 @@
     <string name="folder_size_1x1_badge">1×1</string>
     <string name="folder_reorder_top3_btn">Top-3 order</string>
     <string name="glass_az_drum_hint">Spin anywhere ← →</string>
+    <string name="unknown_call_incoming_header">Unknown incoming</string>
+    <string name="unknown_call_missed_header">Missed · unknown</string>
+    <string name="missed_call_saved_header">Missed call</string>
+    <string name="missed_call_callback_btn">Call back</string>
+    <string name="unknown_call_just_now">just now</string>
+    <string name="unknown_call_min_ago_fmt">%1$d min ago</string>
+    <string name="unknown_call_copy_btn">Copy</string>
+    <string name="unknown_call_who_called_btn">Who called?</string>
+    <string name="unknown_call_blacklist_btn">Block number</string>
+    <string name="unknown_call_block_copied_toast">%1$s copied — add to blocked numbers</string>
+    <string name="post_call_unknown_widget_toggle">Missed &amp; unknown incoming call widgets</string>
 </resources>

@@ -117,4 +117,66 @@ object ContactResolver {
             }
         }.getOrNull()
     }
+
+    /**
+     * Resolves a saved contact's primary [NormalizedPhone] and [ResolvedContact] (with avatar) from an exact
+     * display name shown by the system dialer on a missed-call notification when `READ_CONTACTS` is granted.
+     */
+    fun resolvePhoneByExactDisplayName(
+        context: Context,
+        displayName: String,
+    ): Pair<NormalizedPhone, ResolvedContact>? {
+        val cleanName = displayName.trim()
+        if (cleanName.isEmpty() || !hasContactsPermission(context)) return null
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
+        )
+        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} = ?"
+        val args = arrayOf(cleanName)
+        return runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                projection,
+                selection,
+                args,
+                "${ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY} DESC, ${ContactsContract.CommonDataKinds.Phone.IS_PRIMARY} DESC",
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val rawNum = if (numIdx >= 0) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                    val parsedPhone = RuEnSearchMatcher.extractPhoneFromClipboard(rawNum) ?: continue
+                    val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                    val keyIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
+                    val photoIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
+                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                    val lookupKey = if (keyIdx >= 0) cursor.getString(keyIdx) else null
+                    val resolvedName = (if (nameIdx >= 0) cursor.getString(nameIdx)?.trim() else null).orEmpty().ifEmpty { cleanName }
+                    val lookupUri = if (id > 0L && !lookupKey.isNullOrEmpty()) {
+                        ContactsContract.Contacts.getLookupUri(id, lookupKey)
+                    } else {
+                        null
+                    }
+                    val photoUriStr = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+                    val avatar = photoUriStr?.let { str ->
+                        runCatching {
+                            context.contentResolver.openInputStream(Uri.parse(str))?.use { stream ->
+                                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                            }
+                        }.getOrNull()
+                    }
+                    return@use parsedPhone to ResolvedContact(
+                        displayName = resolvedName,
+                        lookupUri = lookupUri,
+                        avatar = avatar,
+                    )
+                }
+                null
+            }
+        }.getOrNull()
+    }
 }

@@ -848,4 +848,15 @@
     <string name="folder_size_1x1_badge">1×1</string>
     <string name="folder_reorder_top3_btn">Порядок топ-3</string>
     <string name="glass_az_drum_hint">Крутите барабан ← →</string>
+    <string name="unknown_call_incoming_header">Незнакомый входящий</string>
+    <string name="unknown_call_missed_header">Пропущенный · незнакомый</string>
+    <string name="missed_call_saved_header">Пропущенный вызов</string>
+    <string name="missed_call_callback_btn">Перезвонить</string>
+    <string name="unknown_call_just_now">только что</string>
+    <string name="unknown_call_min_ago_fmt">%1$d мин назад</string>
+    <string name="unknown_call_copy_btn">Скопировать</string>
+    <string name="unknown_call_who_called_btn">Кто звонил?</string>
+    <string name="unknown_call_blacklist_btn">В чёрный список</string>
+    <string name="unknown_call_block_copied_toast">%1$s скопирован — добавьте в чёрный список</string>
+    <string name="post_call_unknown_widget_toggle">Виджеты пропущенных и незнакомых звонков</string>
 </resources>

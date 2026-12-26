@@ -988,3 +988,107 @@ fun CallActionVectorGlyph(
         }
     }
 }
+
+@Composable
+fun MissedCallBounceVectorGlyph(size: Dp = 15.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = (s * 0.135f).coerceAtLeast(1.45f)
+        // Incoming bounce trajectory: top-right -> bottom-center -> bounce up-left with arrowhead
+        val p = Path().apply {
+            moveTo(s * 0.86f, s * 0.24f)
+            lineTo(s * 0.50f, s * 0.62f)
+            lineTo(s * 0.16f, s * 0.28f)
+        }
+        drawPath(
+            path = p,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val head = Path().apply {
+            moveTo(s * 0.40f, s * 0.28f)
+            lineTo(s * 0.16f, s * 0.28f)
+            lineTo(s * 0.16f, s * 0.52f)
+        }
+        drawPath(
+            path = head,
+            color = color,
+            style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        // Subtle base bar representing missed receiver cradle
+        drawLine(
+            color = color.copy(alpha = 0.58f),
+            start = Offset(s * 0.22f, s * 0.82f),
+            end = Offset(s * 0.78f, s * 0.82f),
+            strokeWidth = sw * 0.85f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun CopyClipboardVectorGlyph(size: Dp = 14.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = (s * 0.115f).coerceAtLeast(1.3f)
+        drawRoundRect(
+            color = color.copy(alpha = 0.72f),
+            topLeft = Offset(s * 0.14f, s * 0.12f),
+            size = Size(s * 0.54f, s * 0.58f),
+            cornerRadius = CornerRadius(s * 0.12f, s * 0.12f),
+            style = Stroke(width = sw),
+        )
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(s * 0.32f, s * 0.28f),
+            size = Size(s * 0.54f, s * 0.58f),
+            cornerRadius = CornerRadius(s * 0.12f, s * 0.12f),
+            style = Stroke(width = sw),
+        )
+    }
+}
+
+@Composable
+fun WhoCalledSearchGlyph(size: Dp = 14.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = (s * 0.12f).coerceAtLeast(1.35f)
+        drawCircle(
+            color = color,
+            radius = s * 0.29f,
+            center = Offset(s * 0.43f, s * 0.43f),
+            style = Stroke(width = sw),
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.64f, s * 0.64f),
+            end = Offset(s * 0.87f, s * 0.87f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun BlockBlacklistVectorGlyph(size: Dp = 14.dp, color: Color = Color.White) {
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        val sw = (s * 0.12f).coerceAtLeast(1.35f)
+        val r = s * 0.36f
+        val c = Offset(s * 0.50f, s * 0.50f)
+        drawCircle(
+            color = color,
+            radius = r,
+            center = c,
+            style = Stroke(width = sw),
+        )
+        val diag = r * 0.68f
+        drawLine(
+            color = color,
+            start = Offset(c.x - diag, c.y - diag),
+            end = Offset(c.x + diag, c.y + diag),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+    }
+}

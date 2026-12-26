@@ -122,6 +122,9 @@ import studio.alot.volna.launcher.R
 import studio.alot.volna.launcher.core.ActiveDownloadItem
 import studio.alot.volna.launcher.core.ActiveNavigationState
 import studio.alot.volna.launcher.core.ActiveRideOrDeliveryState
+import studio.alot.volna.launcher.core.LiveNotificationTelemetry
+import studio.alot.volna.launcher.core.PostCallWidgetMode
+import studio.alot.volna.launcher.core.RecentPostCallWidgetState
 import studio.alot.volna.launcher.core.AppEntry
 import studio.alot.volna.launcher.core.ClipboardAnalyzer
 import studio.alot.volna.launcher.core.ClipboardInsight
@@ -413,6 +416,8 @@ fun GlassHome(
     }
 
     val nowPlaying by LauncherNotificationHub.nowPlaying.collectAsState()
+    val rawActiveCall by LauncherNotificationHub.activeCall.collectAsState()
+    val rawPostCall by LauncherNotificationHub.recentPostCall.collectAsState()
     val rawNav by LauncherNotificationHub.activeNavigation.collectAsState()
     val rawDownloads by LauncherNotificationHub.activeDownloads.collectAsState()
     val rawDeliveries by LauncherNotificationHub.activeDeliveries.collectAsState()
@@ -423,6 +428,20 @@ fun GlassHome(
     val activeNav = if (waveState.ergonomics.showLiveActivities) rawNav else null
     val activeDownloads = if (waveState.ergonomics.showLiveActivities) rawDownloads else emptyList()
     val activeDeliveries = if (waveState.ergonomics.showLiveActivities) rawDeliveries else emptyList()
+    val activePostCall = if (
+        waveState.ergonomics.showLiveActivities &&
+        waveState.ergonomics.showPostCallUnknownWidget &&
+        rawActiveCall == null &&
+        LiveNotificationTelemetry.isPostCallWidgetActive(
+            state = rawPostCall,
+            nowWallMs = System.currentTimeMillis(),
+            blockedNumbers = waveState.blockedCallerNumbers,
+        )
+    ) {
+        rawPostCall
+    } else {
+        null
+    }
 
     val overlayOpen = menu != null ||
         folderMenu != null ||
@@ -1203,10 +1222,15 @@ fun GlassHome(
                                     activeNav = activeNav,
                                     activeDeliveries = activeDeliveries,
                                     activeDownloads = activeDownloads,
+                                    recentPostCall = activePostCall,
                                     nowPlaying = nowPlaying,
                                     clipboardInsight = clipboardInsight,
                                     accent = accent,
                                     onJumpToFirstPage = {
+                                        LauncherNotificationHub.setLiveSessionCollapsed(
+                                            LiveNotificationTelemetry.SESSION_POST_CALL,
+                                            false,
+                                        )
                                         scope.launch { pager.animateScrollToPage(0, animationSpec = waveSpring()) }
                                     },
                                 )
@@ -2934,6 +2958,7 @@ private fun GlassFloatingLiveOrbitBanner(
     activeNav: ActiveNavigationState?,
     activeDeliveries: List<ActiveRideOrDeliveryState> = emptyList(),
     activeDownloads: List<ActiveDownloadItem>,
+    recentPostCall: RecentPostCallWidgetState? = null,
     nowPlaying: NowPlayingState?,
     clipboardInsight: ClipboardInsight?,
     accent: Color,
@@ -2941,7 +2966,7 @@ private fun GlassFloatingLiveOrbitBanner(
 ) {
     val context = LocalContext.current
     val primaryText = adaptivePrimaryTextColor()
-    val hasAny = activeNav != null || activeDeliveries.isNotEmpty() || activeDownloads.isNotEmpty() || nowPlaying != null || clipboardInsight != null
+    val hasAny = activeNav != null || activeDeliveries.isNotEmpty() || activeDownloads.isNotEmpty() || recentPostCall != null || nowPlaying != null || clipboardInsight != null
 
     AnimatedVisibility(
         visible = hasAny,
@@ -2990,6 +3015,7 @@ private fun GlassFloatingLiveOrbitBanner(
                                 fallbackPackage = dl.packageName,
                             )
                         }
+                        recentPostCall != null -> onJumpToFirstPage()
                         nowPlaying != null -> LauncherNotificationHub.fireNotificationClick(
                             context = context,
                             intent = nowPlaying.notificationIntent ?: nowPlaying.sessionActivity,
@@ -3046,6 +3072,31 @@ private fun GlassFloatingLiveOrbitBanner(
                     val pct = dl.progressPercent?.let { " · $it%" }.orEmpty()
                     Text(
                         text = "${dl.title}$pct",
+                        color = primaryText,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                recentPostCall != null -> {
+                    val isMissed = recentPostCall.mode == PostCallWidgetMode.MISSED_CALL
+                    val callTint = if (isMissed) Color(0xFFFB7185) else Color(0xFF38BDF8)
+                    if (isMissed) {
+                        studio.alot.volna.launcher.home.wave.MissedCallBounceVectorGlyph(size = 14.dp, color = callTint)
+                    } else {
+                        studio.alot.volna.launcher.home.wave.PhoneVectorGlyph(size = 14.dp, color = callTint)
+                    }
+                    val headerText = when {
+                        isMissed && recentPostCall.isSavedContact -> stringResource(R.string.missed_call_saved_header)
+                        isMissed -> stringResource(R.string.unknown_call_missed_header)
+                        else -> stringResource(R.string.unknown_call_incoming_header)
+                    }
+                    val who = recentPostCall.contactName ?: recentPostCall.phone?.displayFormatted.orEmpty()
+                    val countSuffix = if (isMissed && recentPostCall.missedCount > 1) " ×${recentPostCall.missedCount}" else ""
+                    Text(
+                        text = "$headerText · $who$countSuffix",
                         color = primaryText,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,

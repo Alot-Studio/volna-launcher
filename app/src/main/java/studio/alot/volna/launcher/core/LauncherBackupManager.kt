@@ -138,6 +138,7 @@ data class ErgonomicsSettings(
     val hapticIntensity: HapticIntensity = HapticIntensity.CRISP,
     val showBottomSearchBar: Boolean = false,
     val showLiveActivities: Boolean = true,
+    val showPostCallUnknownWidget: Boolean = true,
     val showRingerSwitch: Boolean = true,
 )
 
@@ -248,6 +249,8 @@ data class WaveLauncherState(
     val mapAppsCustomized: Boolean = false,
     /** Granular user toggles for every clipboard reaction & bank transfer suggestion. */
     val clipboardReactions: ClipboardReactionsSettings = ClipboardReactionsSettings(),
+    /** E.164 phone numbers blacklisted from Post-Call & Missed-Call dynamic widgets. */
+    val blockedCallerNumbers: Set<String> = emptySet(),
     /** Enables Bluetooth audio device detection & pinned top music player widget. */
     val bluetoothMusicEnabled: Boolean = true,
     /** Default music app package automatically applied to newly connected Bluetooth devices when non-blank. */
