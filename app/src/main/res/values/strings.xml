@@ -913,6 +913,7 @@
     <string name="spam_swipe_confirm_trusted_count_fmt">You opened this channel (%1$d×). Move to spam?</string>
     <string name="spam_swipe_confirm_trusted_app_fmt">%1$s channel looks useful. Move to spam?</string>
     <string name="spam_swipe_confirm_generic_fmt">Fold such %1$s pushes into Spam Filter?</string>
+    <string name="spam_swipe_confirm_immune_single_fmt">Protected chat or code (%1$s). Hide this card?</string>
     <string name="spam_swipe_only_this_btn">Only this</string>
     <string name="spam_swipe_all_kind_fmt">All “%1$s”</string>
     <string name="spam_swipe_undo_bar_fmt">Moved to Spam Filter: %1$s</string>

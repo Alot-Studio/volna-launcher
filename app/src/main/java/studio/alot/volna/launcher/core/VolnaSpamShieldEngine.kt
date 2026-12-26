@@ -87,8 +87,10 @@ data class AutoSpamPromptCandidate(
 )
 
 enum class SpamSwipeDecisionKind {
-    /** Layer 1 Iron Immunity (chat reply, OTP, parcel code, order ID, banking op, courier, ★ priority). */
+    /** Hard OS safety categories (active incoming/ongoing call or alarm) — rubber-band stop. */
     BLOCKED_IMMUNE,
+    /** Layer 1 protected chat, code, or order: auto-filter never touches it; manual swipe offers safe single-item hide only (`Только это`). */
+    CONFIRM_IMMUNE_SINGLE_ONLY,
     /** Positive internal channel reputation (`opens >= 2` or `learnedDelta <= -15`). */
     CONFIRM_TRUSTED_CHANNEL,
     /** First 2 right-swipes ever, messaging/social app, or neutral low-suspicion push (`baseSuspicion < 24`). */
@@ -447,14 +449,14 @@ object VolnaSpamShieldEngine {
                 matchedRule = "RESCUED_ITEM",
             )
         }
-        if (item.key in state.manualSpamNotificationKeys && !immune) {
+        if (item.key in state.manualSpamNotificationKeys) {
             return VolnaSpamEvaluation(
                 isSpam = true,
                 isImmune = false,
                 score = 100,
                 baseSuspicion = baseSuspicion,
                 learnedDelta = learnedDelta,
-                kind = detectedKind,
+                kind = if (!immune && baseSuspicion >= 20) detectedKind else VolnaSpamKind.MANUAL_RULE,
                 matchedRule = "MANUAL_ITEM",
             )
         }
@@ -1067,11 +1069,20 @@ object VolnaSpamShieldEngine {
         val chKey = NotificationOverloadAnalyzer.buildChannelKey(item.packageName, item.channelId)
         val opens = state.spamLearner.channelStats[chKey]?.opens ?: 0
 
-        if (eval.isImmune) {
+        if (item.category in HARD_SAFETY_CATEGORIES) {
             return SpamSwipeAssessment(
                 decision = SpamSwipeDecisionKind.BLOCKED_IMMUNE,
                 evaluation = eval,
                 effectiveKind = effectiveKind,
+                channelOpenCount = opens,
+            )
+        }
+
+        if (eval.isImmune) {
+            return SpamSwipeAssessment(
+                decision = SpamSwipeDecisionKind.CONFIRM_IMMUNE_SINGLE_ONLY,
+                evaluation = eval,
+                effectiveKind = VolnaSpamKind.MANUAL_RULE,
                 channelOpenCount = opens,
             )
         }
@@ -1129,7 +1140,7 @@ object VolnaSpamShieldEngine {
         item: InlineNotificationItem,
         incrementSwipeCount: Boolean = true,
     ): WaveLauncherState {
-        if (hasTransactionalOrHumanImmunity(item, state.priorityNotificationChannels)) return state
+        if (item.category in HARD_SAFETY_CATEGORIES) return state
         val trimmedManual = (state.manualSpamNotificationKeys + item.key).toList().takeLast(64).toSet()
         val nextLearner = if (incrementSwipeCount) {
             state.spamLearner.copy(

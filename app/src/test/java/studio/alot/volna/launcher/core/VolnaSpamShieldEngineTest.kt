@@ -348,15 +348,31 @@ class VolnaSpamShieldEngineTest {
     }
 
     private fun assertRightSwipeReputationTiersAndUndoRoundTrip() {
-        // 1. Layer 1 Immune (OTP, parcel pickup code, live conversation) -> BLOCKED_IMMUNE
+        // 1. Hard safety (calls/alarms) -> BLOCKED_IMMUNE;
+        //    Layer 1 Immune (OTP, live Telegram bot/chat) -> auto-filter keeps 100% visible, while manual swipe
+        //    offers CONFIRM_IMMUNE_SINGLE_ONLY ("Только это") without ever muting future chats or codes!
+        val alarmCard = notif(
+            key = "alarm_1",
+            pkg = "com.android.deskclock",
+            title = "Будильник",
+            text = "07:30",
+            category = Notification.CATEGORY_ALARM,
+        )
         val otpCard = notif(
             key = "otp_1",
             pkg = "ru.sberbankmobile",
             title = "СберБанк",
             text = "Никому не сообщайте код подтверждения 5914",
         )
-        val chatCard = notif(
-            key = "tg_1",
+        val tgAlertBot = notif(
+            key = "tg_bot_1",
+            pkg = "org.telegram.messenger",
+            title = "AlotSys",
+            text = "Alertmanager: 1 firing, 0 resolved",
+            isConversation = true,
+        )
+        val tgPersonalChat = notif(
+            key = "tg_chat_2",
             pkg = "org.telegram.messenger",
             title = "Борис",
             text = "Привет, глянь свайп вправо",
@@ -365,12 +381,28 @@ class VolnaSpamShieldEngineTest {
         var state = WaveLauncherState()
         assertEquals(
             SpamSwipeDecisionKind.BLOCKED_IMMUNE,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(alarmCard, state).decision,
+        )
+        assertEquals(
+            SpamSwipeDecisionKind.CONFIRM_IMMUNE_SINGLE_ONLY,
             VolnaSpamShieldEngine.assessRightSwipeToSpam(otpCard, state).decision,
         )
         assertEquals(
-            SpamSwipeDecisionKind.BLOCKED_IMMUNE,
-            VolnaSpamShieldEngine.assessRightSwipeToSpam(chatCard, state).decision,
+            SpamSwipeDecisionKind.CONFIRM_IMMUNE_SINGLE_ONLY,
+            VolnaSpamShieldEngine.assessRightSwipeToSpam(tgAlertBot, state).decision,
         )
+        // Tapping "Только это" on tgAlertBot folds ONLY tg_bot_1 into Spam Capsule while tgPersonalChat stays visible!
+        val withSingleBotHidden = VolnaSpamShieldEngine.applyFoldSingleNotificationToSpam(
+            state,
+            tgAlertBot,
+            incrementSwipeCount = false,
+        )
+        val tgPart = VolnaSpamShieldEngine.partition(
+            mapOf("org.telegram.messenger" to listOf(tgAlertBot, tgPersonalChat)),
+            withSingleBotHidden,
+        )
+        assertEquals(listOf("tg_chat_2"), tgPart.visibleByPkg["org.telegram.messenger"]?.map { it.key })
+        assertEquals(listOf("tg_bot_1"), tgPart.allSpamItems.map { it.item.key })
 
         // 2. Commercial borderline promo (`baseSuspicion >= 24`, e.g. promo channel name +24 + decorative emoji +12 = 36):
         //    First 2 swipes EVER (`completedSpamSwipeCount < 2`) MUST ask inline (`CONFIRM_DOUBTFUL_OR_ONBOARDING`)!

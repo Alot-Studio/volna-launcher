@@ -34,7 +34,9 @@ import studio.alot.volna.launcher.theme.VolnaSelectBadge
 import studio.alot.volna.launcher.theme.volnaTintedGlassSurface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -107,6 +109,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -695,13 +698,26 @@ fun WaveFavoriteAppRow(
         val rowSpamUndo = recentSpamUndo?.takeIf { it.surface == rowUndoSurface }
         val cardUndoSurface = if (isEphemeralNotificationRow && notifications.size <= 1) "capsule" else rowUndoSurface
 
+        // Retain last non-empty slice during AnimatedVisibility exit so closing the final notification
+        // animates smoothly out instead of emptying to 0px on frame 1!
+        var retainedNotifSlice by remember(app.key) { mutableStateOf(notifications.take(4)) }
+        if (notifications.isNotEmpty()) {
+            retainedNotifSlice = notifications.take(4)
+        }
+
         // Expanded Niagara-Pro+ Inline Notification Stack
         AnimatedVisibility(
             visible = expandedNotifs && notifications.isNotEmpty(),
-            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
-            exit = fadeOut(waveSpring()) + shrinkVertically(waveSpring()),
+            enter = fadeIn(tween(150)) + expandVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                expandFrom = Alignment.Top,
+            ),
+            exit = fadeOut(tween(150)) + shrinkVertically(
+                animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
+                shrinkTowards = Alignment.Top,
+            ),
         ) {
-            val visibleSlice = remember(notifications) { notifications.take(4) }
+            val visibleSlice = if (notifications.isNotEmpty()) notifications.take(4) else retainedNotifSlice
             SideEffectRecordStackKeys(
                 items = visibleSlice,
                 seenKeys = seenStackKeys,
@@ -717,8 +733,8 @@ fun WaveFavoriteAppRow(
                             stiffness = Spring.StiffnessMediumLow,
                         ),
                     )
-                    .padding(start = 24.dp, end = 4.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(start = 8.dp, end = 10.dp, top = 2.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 visibleSlice.forEach { notif ->
                     key(notif.key) {
@@ -744,13 +760,13 @@ fun WaveFavoriteAppRow(
 
         AnimatedVisibility(
             visible = rowSpamUndo != null,
-            enter = fadeIn(waveSpring()) + expandVertically(waveSpring()),
-            exit = fadeOut(tween(120)) + shrinkVertically(waveSpring()),
+            enter = fadeIn(tween(140)) + expandVertically(waveSpring()),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(170, easing = FastOutSlowInEasing)),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 24.dp, end = 4.dp, bottom = 6.dp),
+                    .padding(start = 8.dp, end = 10.dp, bottom = 6.dp),
             ) {
                 VolnaSpamSwipeUndoBanner(
                     undo = rowSpamUndo,
@@ -840,10 +856,11 @@ internal fun TwoStageSwipeNotificationCard(
         }
     }
 
-    val stage1Px = with(density) { 68.dp.toPx() }
-    val stage2Px = with(density) { 140.dp.toPx() }
-    val rightSpamCommitPx = with(density) { 108.dp.toPx() }
-    val immuneRubberCapPx = with(density) { 56.dp.toPx() }
+    val stage1Px = with(density) { 62.dp.toPx() }
+    val stage2Px = with(density) { 122.dp.toPx() }
+    val rightSpamCommitPx = with(density) { 102.dp.toPx() }
+    val immuneRubberCapPx = with(density) { 64.dp.toPx() }
+    val dismissFlickVelocityPx = with(density) { 1050.dp.toPx() }
     val liveItem by rememberUpdatedState(item)
     val liveSwipeAssessment by rememberUpdatedState(swipeAssessment)
     val liveSpamSwipeEnabled by rememberUpdatedState(spamSwipeEnabled)
@@ -877,31 +894,31 @@ internal fun TwoStageSwipeNotificationCard(
         autoSpamCancelJob?.cancel()
         val targetKey = liveItem.key
         scope.launch {
-            val flyTargetX = if (isSnooze) -cardWidthPx * 0.48f else -cardWidthPx * 1.06f
+            val flyTargetX = if (isSnooze) -cardWidthPx * 0.56f else -cardWidthPx * 1.08f
             val flyJob = launch {
                 offsetX.animateTo(
                     targetValue = flyTargetX,
-                    animationSpec = tween(durationMillis = 165, easing = FastOutLinearInEasing),
+                    animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
                 )
             }
             val fadeJob = launch {
                 exitAlpha.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 155, easing = FastOutLinearInEasing),
+                    animationSpec = tween(durationMillis = 175, easing = FastOutLinearInEasing),
                 )
             }
             val scaleJob = launch {
                 exitScale.animateTo(
-                    targetValue = 0.94f,
-                    animationSpec = tween(durationMillis = 160),
+                    targetValue = 0.93f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                 )
             }
             flyJob.join()
             fadeJob.join()
             scaleJob.join()
-            // Collapse vertical slot height smoothly so the next card glides up instead of teleporting!
+            // Collapse vertical slot height completely before mutating hub list so sibling cards glide up smoothly!
             exitPhase = 2
-            kotlinx.coroutines.delay(175L)
+            kotlinx.coroutines.delay(195L)
             if (isSnooze) {
                 LauncherNotificationHub.snooze(targetKey, snoozeDurationMs)
                 Toast.makeText(context, R.string.snoozed_toast, Toast.LENGTH_SHORT).show()
@@ -923,27 +940,27 @@ internal fun TwoStageSwipeNotificationCard(
         scope.launch {
             val flyJob = launch {
                 offsetX.animateTo(
-                    targetValue = cardWidthPx * 1.06f,
-                    animationSpec = tween(durationMillis = 165, easing = FastOutLinearInEasing),
+                    targetValue = cardWidthPx * 1.08f,
+                    animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
                 )
             }
             val fadeJob = launch {
                 exitAlpha.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(durationMillis = 155, easing = FastOutLinearInEasing),
+                    animationSpec = tween(durationMillis = 175, easing = FastOutLinearInEasing),
                 )
             }
             val scaleJob = launch {
                 exitScale.animateTo(
-                    targetValue = 0.94f,
-                    animationSpec = tween(durationMillis = 160),
+                    targetValue = 0.93f,
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                 )
             }
             flyJob.join()
             fadeJob.join()
             scaleJob.join()
             exitPhase = 2
-            kotlinx.coroutines.delay(150L)
+            kotlinx.coroutines.delay(195L)
             VolnaSpamShieldEngine.commitSwipeToSpam(
                 context = context,
                 item = targetItem,
@@ -983,7 +1000,8 @@ internal fun TwoStageSwipeNotificationCard(
                 scope.launch { offsetX.snapTo(dampedNext) }
                 return dampedNext > 2f
             } else {
-                val rightNext = (curOffset + dragDeltaX * 0.88f).coerceIn(0f, rightSpamCommitPx * 1.32f)
+                val maxRightTravel = cardWidthPx.coerceAtLeast(rightSpamCommitPx * 1.6f)
+                val rightNext = (curOffset + dragDeltaX).coerceIn(0f, maxRightTravel)
                 if (!tensionFired && rightNext >= rightSpamCommitPx * 0.5f) {
                     tensionFired = true
                     HapticsEngine.swipeTensionTick(context)
@@ -1002,7 +1020,8 @@ internal fun TwoStageSwipeNotificationCard(
             }
         }
 
-        val next = (curOffset + dragDeltaX).coerceIn(-stage2Px * 1.35f, 0f)
+        val maxLeftTravel = cardWidthPx.coerceAtLeast(stage2Px * 1.8f)
+        val next = (curOffset + dragDeltaX).coerceIn(-maxLeftTravel, 0f)
         val absDrag = (-next).coerceAtLeast(0f)
         if (!tensionFired && absDrag >= stage1Px * 0.5f) {
             tensionFired = true
@@ -1025,8 +1044,21 @@ internal fun TwoStageSwipeNotificationCard(
         return kotlin.math.abs(next) > 2f
     }
 
-    fun commitOrResetSwipe() {
-        when (swipeStage) {
+    fun commitOrResetSwipe(velocityX: Float = 0f) {
+        val curX = offsetX.value
+        val fastLeftDismissFlick = curX <= -stage1Px * 0.80f && velocityX <= -dismissFlickVelocityPx
+        val fastRightSpamFlick = liveSpamSwipeEnabled &&
+            liveSwipeAssessment.decision != SpamSwipeDecisionKind.BLOCKED_IMMUNE &&
+            curX >= stage1Px * 0.90f &&
+            velocityX >= dismissFlickVelocityPx
+
+        val resolvedStage = when {
+            fastLeftDismissFlick -> 2
+            fastRightSpamFlick -> -1
+            else -> swipeStage
+        }
+
+        when (resolvedStage) {
             -2 -> {
                 swipeStage = 0
                 showImmuneHint = true
@@ -1047,6 +1079,9 @@ internal fun TwoStageSwipeNotificationCard(
             }
             2 -> {
                 swipeStage = 0
+                if (fastLeftDismissFlick) {
+                    HapticsEngine.stage2DeepSnoozeSnap(context)
+                }
                 animateExitAndCommit(isSnooze = false)
             }
             1 -> {
@@ -1061,15 +1096,38 @@ internal fun TwoStageSwipeNotificationCard(
         }
     }
 
+    val cardVisualMode = when {
+        pendingSpamConfirm -> 2
+        pendingSnoozePicker -> 1
+        else -> 0
+    }
+
     AnimatedVisibility(
         visible = exitPhase < 2,
         exit = shrinkVertically(
-            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing),
             shrinkTowards = Alignment.Top,
-        ) + fadeOut(tween(115)),
+        ) + fadeOut(tween(durationMillis = 135)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        if (pendingSpamConfirm) {
+        AnimatedContent(
+            targetState = cardVisualMode,
+            transitionSpec = {
+                (fadeIn(tween(150)) + scaleIn(initialScale = 0.96f, animationSpec = tween(150)))
+                    .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.96f, animationSpec = tween(110)))
+                    .using(
+                        SizeTransform(
+                            clip = false,
+                            sizeAnimationSpec = { _, _ ->
+                                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                            },
+                        ),
+                    )
+            },
+            label = "notifCardModeMorph",
+            modifier = Modifier.fillMaxWidth(),
+        ) { activeMode ->
+        if (activeMode == 2) {
             // Safe 6-second auto-cancel timeout: when in doubt, doing nothing returns the card untouched!
             LaunchedEffect(item.key) {
                 autoSpamCancelJob = launch {
@@ -1077,7 +1135,10 @@ internal fun TwoStageSwipeNotificationCard(
                     pendingSpamConfirm = false
                 }
             }
+            val isImmuneSingleOnly = swipeAssessment.decision == SpamSwipeDecisionKind.CONFIRM_IMMUNE_SINGLE_ONLY
             val confirmPromptText = when {
+                isImmuneSingleOnly ->
+                    stringResource(R.string.spam_swipe_confirm_immune_single_fmt, resolvedAppLabel)
                 swipeAssessment.decision == SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL && swipeAssessment.channelOpenCount >= 2 ->
                     stringResource(R.string.spam_swipe_confirm_trusted_count_fmt, swipeAssessment.channelOpenCount)
                 swipeAssessment.decision == SpamSwipeDecisionKind.CONFIRM_TRUSTED_CHANNEL ->
@@ -1159,33 +1220,35 @@ internal fun TwoStageSwipeNotificationCard(
                             softWrap = false,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(shieldAmber.copy(alpha = 0.22f))
-                            .border(0.8.dp, shieldAmber.copy(alpha = 0.52f), RoundedCornerShape(10.dp))
-                            .clickable(enabled = exitPhase == 0) {
-                                autoSpamCancelJob?.cancel()
-                                HapticsEngine.stage1Snap(context)
-                                animateSpamRightExitAndCommit(
-                                    singleOnly = false,
-                                    kind = swipeAssessment.effectiveKind,
-                                )
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.5.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.spam_swipe_all_kind_fmt, shortKindLabel),
-                            color = shieldAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    if (!isImmuneSingleOnly) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(shieldAmber.copy(alpha = 0.22f))
+                                .border(0.8.dp, shieldAmber.copy(alpha = 0.52f), RoundedCornerShape(10.dp))
+                                .clickable(enabled = exitPhase == 0) {
+                                    autoSpamCancelJob?.cancel()
+                                    HapticsEngine.stage1Snap(context)
+                                    animateSpamRightExitAndCommit(
+                                        singleOnly = false,
+                                        kind = swipeAssessment.effectiveKind,
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.5.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.spam_swipe_all_kind_fmt, shortKindLabel),
+                                color = shieldAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
-        } else if (pendingSnoozePicker) {
+        } else if (activeMode == 1) {
             // Quick Snooze Duration Bar (15 мин / 1 ч / Вечером + Отмена ×)
             LaunchedEffect(item.key) {
                 autoSnoozeJob = launch {
@@ -1245,24 +1308,95 @@ internal fun TwoStageSwipeNotificationCard(
                 }
             }
         } else {
+            // IMPORTANT: Attach `swipeGestureModifier` onto the stationary outer `Box` (BEFORE `graphicsLayer { translationX }`)!
+            // Attaching pointerInput after `translationX` shifted the local pointer coordinate frame on every drag step,
+            // creating an alternating +/- frame feedback loop that caused jitter and prevented full left-swipe from reaching Stage 2!
+            val swipeGestureModifier = Modifier.pointerInput(item.key) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    var lastX = startPos.x
+                    var lockedHorizontal = false
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            velocityTracker.addPosition(ptr.uptimeMillis, ptr.position)
+                            if (!ptr.pressed) {
+                                if (lockedHorizontal) ptr.consume()
+                                break
+                            }
+                            if (!lockedHorizontal) {
+                                if (ptr.isConsumed) break
+                                val totalDx = ptr.position.x - startPos.x
+                                val totalDy = ptr.position.y - startPos.y
+                                val absDx = kotlin.math.abs(totalDx)
+                                val absDy = kotlin.math.abs(totalDy)
+                                if (absDy > slop * 0.78f && absDy >= absDx) {
+                                    break
+                                }
+                                if (absDx > slop * 0.55f && absDx > absDy * 1.15f) {
+                                    lockedHorizontal = true
+                                    tensionFired = false
+                                    swipeStage = 0
+                                    holdUnlocked = true
+                                    onSwipeLockChanged?.invoke(true)
+                                    lastX = ptr.position.x
+                                    ptr.consume()
+                                    applyHorizontalStep(totalDx)
+                                }
+                            } else {
+                                val dx = ptr.position.x - lastX
+                                lastX = ptr.position.x
+                                ptr.consume()
+                                applyHorizontalStep(dx)
+                            }
+                        }
+                    } finally {
+                        val wasLocked = lockedHorizontal
+                        holdUnlocked = false
+                        if (wasLocked) {
+                            onSwipeLockChanged?.invoke(false)
+                        }
+                    }
+                    if (lockedHorizontal) {
+                        val vx = velocityTracker.calculateVelocity().x
+                        commitOrResetSwipe(velocityX = vx)
+                    } else if (offsetX.value != 0f && exitPhase == 0) {
+                        scope.launch { offsetX.animateTo(0f, waveSpring()) }
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() },
+                    .onSizeChanged { if (it.width > 0) cardWidthPx = it.width.toFloat() }
+                    .then(swipeGestureModifier),
             ) {
-                // Right-Swipe Background Cue: Spam Shield (amber) vs Protected Transactional/Chat Immunity (cyan)
-                if (offsetX.value > 8f) {
+                // Right-Swipe Background Cue: Spam Shield (amber) vs Hard-Safety Call/Alarm (cyan)
+                if (offsetX.value > 6f) {
                     val isImmuneGuard = swipeAssessment.decision == SpamSwipeDecisionKind.BLOCKED_IMMUNE
                     val isSpamArmed = !isImmuneGuard && (swipeStage == -1 || exitPhase != 0)
                     val cueTint = if (isImmuneGuard) accent else shieldAmber
+                    val revealProg = (offsetX.value / rightSpamCommitPx).coerceIn(0f, 1f)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .padding(start = 12.dp)
+                            .padding(start = 6.dp)
+                            .graphicsLayer {
+                                val sc = 0.88f + 0.12f * revealProg
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = ((offsetX.value - 6f) / (rightSpamCommitPx * 0.45f)).coerceIn(0f, 1f) * exitAlpha.value
+                            }
                             .clip(RoundedCornerShape(50))
-                            .background(cueTint.copy(alpha = if (isSpamArmed || isImmuneGuard) 0.24f else 0.12f))
+                            .background(cueTint.copy(alpha = if (isSpamArmed || isImmuneGuard) 0.24f else 0.13f))
                             .border(
                                 0.85.dp,
                                 cueTint.copy(alpha = if (isSpamArmed || isImmuneGuard) 0.65f else 0.34f),
@@ -1284,102 +1418,50 @@ internal fun TwoStageSwipeNotificationCard(
                     }
                 }
 
-                // Background Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
-                if (offsetX.value < -8f) {
+                // Left-Swipe Background Cue: Stage 1 (Half swipe = Clock / Snooze) vs Stage 2 (Full swipe = Check / Dismiss)
+                if (offsetX.value < -6f) {
+                    val absLeft = -offsetX.value
                     val isDismissFullStage = swipeStage >= 2 || exitPhase != 0
-            val isSnoozeHalfStage = swipeStage == 1
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 14.dp),
-            ) {
-                if (isDismissFullStage) {
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    val isSnoozeHalfStage = swipeStage == 1
+                    val leftProg = (absLeft / stage2Px).coerceIn(0f, 1f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
-                            .graphicsLayer { alpha = (exitAlpha.value * 1.35f).coerceIn(0f, 1f) }
-                            .clip(RoundedCornerShape(50))
-                            .background(accent.copy(alpha = 0.18f))
-                            .border(0.8.dp, accent.copy(alpha = 0.48f), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                            .graphicsLayer {
+                                val sc = 0.88f + 0.12f * leftProg
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = ((absLeft - 6f) / (stage1Px * 0.55f)).coerceIn(0f, 1f) * exitAlpha.value
+                            },
                     ) {
-                        CheckVectorGlyph(size = 16.dp, color = accent)
-                    }
-                } else {
-                    val snoozeTint = if (isSnoozeHalfStage) Color(0xFFFFB74D) else MutedFrostText
-                    ClockSnoozeGlyph(size = 17.dp, color = snoozeTint)
-                    if (isSnoozeHalfStage) {
-                        Text(
-                            text = stringResource(R.string.snooze_1h),
-                            color = snoozeTint,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Unified 0ms directional horizontal drag recognizer across Wave, Glass HorizontalPager, and Foldables:
-        // claims horizontal swipes starting directly on the message card before HorizontalPager's slop,
-        // while letting vertical scrolls and taps pass straight through with zero delay!
-        val swipeGestureModifier = Modifier.pointerInput(item.key) {
-            val slop = viewConfiguration.touchSlop
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startPos = down.position
-                var lastX = startPos.x
-                var lockedHorizontal = false
-                try {
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ptr = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ptr.pressed) {
-                            if (lockedHorizontal) ptr.consume()
-                            break
-                        }
-                        if (!lockedHorizontal) {
-                            if (ptr.isConsumed) break
-                            val totalDx = ptr.position.x - startPos.x
-                            val totalDy = ptr.position.y - startPos.y
-                            val absDx = kotlin.math.abs(totalDx)
-                            val absDy = kotlin.math.abs(totalDy)
-                            if (absDy > slop * 0.78f && absDy >= absDx) {
-                                break
-                            }
-                            if (absDx > slop * 0.55f && absDx > absDy * 1.15f) {
-                                lockedHorizontal = true
-                                tensionFired = false
-                                swipeStage = 0
-                                holdUnlocked = true
-                                onSwipeLockChanged?.invoke(true)
-                                lastX = ptr.position.x
-                                ptr.consume()
-                                applyHorizontalStep(totalDx * 0.65f)
+                        if (isDismissFullStage) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(accent.copy(alpha = 0.22f))
+                                    .border(0.85.dp, accent.copy(alpha = 0.54f), RoundedCornerShape(50))
+                                    .padding(horizontal = 11.dp, vertical = 5.5.dp),
+                            ) {
+                                CheckVectorGlyph(size = 16.dp, color = accent)
                             }
                         } else {
-                            val dx = ptr.position.x - lastX
-                            lastX = ptr.position.x
-                            ptr.consume()
-                            applyHorizontalStep(dx)
+                            val snoozeTint = if (isSnoozeHalfStage) Color(0xFFFFB74D) else MutedFrostText
+                            ClockSnoozeGlyph(size = 17.dp, color = snoozeTint)
+                            if (isSnoozeHalfStage) {
+                                Text(
+                                    text = stringResource(R.string.snooze_1h),
+                                    color = snoozeTint,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
-                } finally {
-                    val wasLocked = lockedHorizontal
-                    holdUnlocked = false
-                    if (wasLocked) {
-                        onSwipeLockChanged?.invoke(false)
-                    }
                 }
-                if (lockedHorizontal) {
-                    commitOrResetSwipe()
-                } else if (offsetX.value != 0f && exitPhase == 0) {
-                    scope.launch { offsetX.animateTo(0f, waveSpring()) }
-                }
-            }
-        }
 
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1387,14 +1469,19 @@ internal fun TwoStageSwipeNotificationCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     val ep = enterProgress.value
-                    translationX = offsetX.value
+                    val curX = offsetX.value
+                    translationX = curX
                     translationY = (1f - ep) * enterRisePx
-                    val lift = (if (holdUnlocked) 1.014f else 1f) * exitScale.value * (0.97f + 0.03f * ep)
+                    val lift = (if (holdUnlocked) 1.012f else 1f) * exitScale.value * (0.97f + 0.03f * ep)
                     scaleX = lift
                     scaleY = lift
-                    alpha = (exitAlpha.value * ep).coerceIn(0f, 1f)
+                    val dragEdgeFade = if (exitPhase == 0 && cardWidthPx > 1f) {
+                        1f - (kotlin.math.abs(curX) / (cardWidthPx * 1.15f)).coerceIn(0f, 1f) * 0.26f
+                    } else {
+                        1f
+                    }
+                    alpha = (exitAlpha.value * ep * dragEdgeFade).coerceIn(0f, 1f)
                 }
-                .then(swipeGestureModifier)
                 .specularGlass(RoundedCornerShape(16.dp), accentTint = accent, fillAlpha = 0.68f, cornerRadiusDp = 16.dp)
                 .animateContentSize(
                     animationSpec = spring(
@@ -1697,6 +1784,7 @@ internal fun TwoStageSwipeNotificationCard(
             }
         }
             }
+        }
         }
     }
 }

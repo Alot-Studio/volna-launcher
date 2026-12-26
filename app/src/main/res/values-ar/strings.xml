@@ -920,6 +920,7 @@
     <string name="spam_swipe_confirm_trusted_count_fmt">فتحت هذه القناة (%1$d×). نقل إلى الإزعاج؟</string>
     <string name="spam_swipe_confirm_trusted_app_fmt">قناة %1$s تبدو مفيدة. نقل إلى الإزعاج؟</string>
     <string name="spam_swipe_confirm_generic_fmt">إخفاء إشعارات %1$s المماثلة في فلتر الإزعاج؟</string>
+    <string name="spam_swipe_confirm_immune_single_fmt">محادثة أو رمز محمي (%1$s). إخفاء هذه البطاقة فقط؟</string>
     <string name="spam_swipe_only_this_btn">هذا فقط</string>
     <string name="spam_swipe_all_kind_fmt">كل «%1$s»</string>
     <string name="spam_swipe_undo_bar_fmt">في فلتر الإزعاج: %1$s</string>

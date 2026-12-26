@@ -912,6 +912,7 @@
     <string name="spam_swipe_confirm_trusted_count_fmt">Vous avez ouvert ce canal (%1$d×). Mettre en spam ?</string>
     <string name="spam_swipe_confirm_trusted_app_fmt">Le canal %1$s semble utile. Mettre en spam ?</string>
     <string name="spam_swipe_confirm_generic_fmt">Masquer ces notifications %1$s dans l’anti-spam ?</string>
+    <string name="spam_swipe_confirm_immune_single_fmt">Chat ou code protégé (%1$s). Masquer cette carte ?</string>
     <string name="spam_swipe_only_this_btn">Celle-ci</string>
     <string name="spam_swipe_all_kind_fmt">Tout « %1$s »</string>
     <string name="spam_swipe_undo_bar_fmt">Dans l’anti-spam : %1$s</string>

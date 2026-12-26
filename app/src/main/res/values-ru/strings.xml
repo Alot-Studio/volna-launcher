@@ -916,6 +916,7 @@
     <string name="spam_swipe_confirm_trusted_count_fmt">Вы открывали этот канал (%1$d×). Скрыть в спам?</string>
     <string name="spam_swipe_confirm_trusted_app_fmt">Канал %1$s отмечен полезным. Скрыть в спам?</string>
     <string name="spam_swipe_confirm_generic_fmt">Скрывать такие пуши %1$s в Спам-фильтр?</string>
+    <string name="spam_swipe_confirm_immune_single_fmt">Чат или важное (%1$s). Скрыть только это?</string>
     <string name="spam_swipe_only_this_btn">Только это</string>
     <string name="spam_swipe_all_kind_fmt">Все «%1$s»</string>
     <string name="spam_swipe_undo_bar_fmt">В спам-фильтре: %1$s</string>
