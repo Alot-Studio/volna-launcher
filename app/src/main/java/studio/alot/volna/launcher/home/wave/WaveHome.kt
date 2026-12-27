@@ -662,9 +662,10 @@ fun WaveHome(
         val scrollTrailingSpacerDp = if (hasPinnedBottomBar) baseBottomCushionDp else (navBarBottomDp + baseBottomCushionDp + 8.dp)
         val showDetentFooterCue = pullUpIsSearch && !waveState.ergonomics.showBottomSearchBar
 
+        val backdropBlurTable = studio.alot.volna.launcher.theme.rememberQuantizedBlurEffectTable(maxBlurDp = 14)
         val alphabetBgBlur by animateDpAsState(
-            targetValue = if (alphabetPopupOpen) 20.dp else 0.dp,
-            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 500f),
+            targetValue = if (alphabetPopupOpen) 14.dp else 0.dp,
+            animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 520f),
             label = "waveAlphabetBgBlur",
         )
         val alphabetRecede by animateFloatAsState(
@@ -692,12 +693,8 @@ fun WaveHome(
                     cameraDistance = 16f * this.density
                     rotationY = -dir * 2.4f * alphabetRecede
                     rotationX = 1.6f * qaPullProg01
-                    val blurPx = (alphabetBgBlur + (12f * qaPullProg01).dp).toPx()
-                    renderEffect = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && blurPx > 0.45f) {
-                        androidx.compose.ui.graphics.BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
-                    } else {
-                        null
-                    }
+                    val totalBlurDp = alphabetBgBlur.value + (10f * qaPullProg01)
+                    renderEffect = studio.alot.volna.launcher.theme.resolveQuantizedBlurEffect(backdropBlurTable, totalBlurDp)
                 },
         ) {
             val maxContainerWidth = when {

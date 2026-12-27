@@ -5,7 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import studio.alot.volna.launcher.home.wave.computeWaveDrumCardTransform
 import studio.alot.volna.launcher.home.wave.resolveDrumGridHitAppIndex
+import studio.alot.volna.launcher.home.wave.resolveUniformDrumGridHitAppIndex
 import studio.alot.volna.launcher.home.wave.shouldDelegateFolderGestureToInnerScroll
 import studio.alot.volna.launcher.home.buildCompactBentoSpecs
 import studio.alot.volna.launcher.home.glass.GlassDesktopCell
@@ -279,6 +281,91 @@ class VolnaV104LiveFoldersAndDrumTest {
         org.junit.Assert.assertEquals(
             -1,
             resolveDrumGridHitAppIndex(localX = 350f, localY = 120f, gridWidthPx = 400f, cols = 4, rowTopBottomPx = rowsY, rowCount = 2, totalApps = 6),
+        )
+    }
+
+    @Test
+    fun waveDrumCardTransformPreservesLeftScreenMarginAndRestores3dAndScrubZoom() {
+        val density = 2.0f // 720x1520 screen -> 360dp width
+        val screenWidthPx = 720f
+        val outerMarginPx = 18f * density // 36px (18dp)
+        val railClearancePx = 60f * density // 120px (60dp)
+        val cardWidthPx = screenWidthPx - outerMarginPx - railClearancePx // 564px (282dp)
+        val centers = buildDrumCumulativeCenters(floatArrayOf(380f, 380f, 380f), gapPx = 28f)
+        val arcRefPx = 720f
+
+        // 1. Front card at rest: exact 18dp left margin, 1.00x scale
+        val restFront = computeWaveDrumCardTransform(
+            cardIndex = 1,
+            liveDrumPos = 1f,
+            cumulativeCentersPx = centers,
+            arcScaleRefPx = arcRefPx,
+            cardWidthPx = cardWidthPx,
+            waveScrubProgress = 0f,
+            leftHanded = false,
+        )
+        org.junit.Assert.assertTrue(restFront.visible)
+        org.junit.Assert.assertEquals(1.0f, restFront.scale, 0.001f)
+        val restLeftEdgePx = outerMarginPx + (cardWidthPx * 0.5f * (1f - restFront.scale)) + restFront.translationX
+        org.junit.Assert.assertEquals(outerMarginPx, restLeftEdgePx, 0.5f)
+
+        // 2. Front card during full A-Z rail scrub: zooms back to ~0.915x, left edge >= 18dp (never clipped at x <= 0!),
+        //    and right edge opens >= 18dp extra clearance for the Gaussian A-Z wave arch!
+        val scrubFront = computeWaveDrumCardTransform(
+            cardIndex = 1,
+            liveDrumPos = 1f,
+            cumulativeCentersPx = centers,
+            arcScaleRefPx = arcRefPx,
+            cardWidthPx = cardWidthPx,
+            waveScrubProgress = 1f,
+            leftHanded = false,
+        )
+        org.junit.Assert.assertEquals(0.915f, scrubFront.scale, 0.005f)
+        val scrubLeftEdgePx = outerMarginPx + (cardWidthPx * 0.5f * (1f - scrubFront.scale)) + scrubFront.translationX
+        val scrubRightEdgePx = outerMarginPx + cardWidthPx - (cardWidthPx * 0.5f * (1f - scrubFront.scale)) + scrubFront.translationX
+        val extraRightClearancePx = (outerMarginPx + cardWidthPx) - scrubRightEdgePx
+        org.junit.Assert.assertTrue("Left margin must remain >= 18dp during scrub (was $scrubLeftEdgePx px)", scrubLeftEdgePx >= outerMarginPx)
+        org.junit.Assert.assertTrue("Right rail clearance must grow by >= 18dp during scrub (was $extraRightClearancePx px)", extraRightClearancePx >= 18f * density)
+
+        // 3. Left-handed mirror check: right outer margin remains >= 18dp during full scrub
+        val scrubFrontLh = computeWaveDrumCardTransform(
+            cardIndex = 1,
+            liveDrumPos = 1f,
+            cumulativeCentersPx = centers,
+            arcScaleRefPx = arcRefPx,
+            cardWidthPx = cardWidthPx,
+            waveScrubProgress = 1f,
+            leftHanded = true,
+        )
+        val lhRightMarginPx = outerMarginPx + (cardWidthPx * 0.5f * (1f - scrubFrontLh.scale)) - scrubFrontLh.translationX
+        org.junit.Assert.assertTrue("Right outer margin in left-handed mode must remain >= 18dp", lhRightMarginPx >= outerMarginPx)
+
+        // 4. Neighbor card (|rel| = 1.0): distinct 3D perspective zoom (< 0.84x vs 1.00x front card)
+        val neighbor = computeWaveDrumCardTransform(
+            cardIndex = 2,
+            liveDrumPos = 1f,
+            cumulativeCentersPx = centers,
+            arcScaleRefPx = arcRefPx,
+            cardWidthPx = cardWidthPx,
+            waveScrubProgress = 0f,
+            leftHanded = false,
+        )
+        org.junit.Assert.assertTrue("Neighbor facet must visibly zoom back (< 0.84x), got ${neighbor.scale}", neighbor.scale < 0.84f)
+    }
+
+    @Test
+    fun resolveUniformDrumGridHitAppIndexResolvesCellsAndRejectsEmptyTrailingSlots() {
+        org.junit.Assert.assertEquals(
+            0,
+            resolveUniformDrumGridHitAppIndex(localX = 30f, localY = 25f, gridWidthPx = 400f, cols = 4, rowPitchPx = 152f, totalApps = 6),
+        )
+        org.junit.Assert.assertEquals(
+            5,
+            resolveUniformDrumGridHitAppIndex(localX = 140f, localY = 180f, gridWidthPx = 400f, cols = 4, rowPitchPx = 152f, totalApps = 6),
+        )
+        org.junit.Assert.assertEquals(
+            -1,
+            resolveUniformDrumGridHitAppIndex(localX = 350f, localY = 180f, gridWidthPx = 400f, cols = 4, rowPitchPx = 152f, totalApps = 6),
         )
     }
 }

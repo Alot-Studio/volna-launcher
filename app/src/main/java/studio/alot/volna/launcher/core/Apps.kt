@@ -119,7 +119,7 @@ fun observeApps(context: Context): Flow<List<AppEntry>> = callbackFlow {
 
 internal object IconCache {
     // 1024 entries holds Home + Search (40dp) + Discovery (36dp) + Shortcuts (24dp) without eviction thrash!
-    private val icons = LruCache<String, ImageBitmap>(1024)
+    private val icons = LruCache<String, ImageBitmap>(1536)
     operator fun get(key: String): ImageBitmap? = icons.get(key)
     operator fun set(key: String, icon: ImageBitmap) { icons.put(key, icon) }
     fun clear() = icons.evictAll()
@@ -365,7 +365,9 @@ fun rememberFastDrumIconMap(
         }
     }
 
-    return if (asyncExtras.isEmpty()) syncSnapshot else (syncSnapshot + asyncExtras)
+    return remember(syncSnapshot, asyncExtras) {
+        if (asyncExtras.isEmpty()) syncSnapshot else (syncSnapshot + asyncExtras)
+    }
 }
 
 @Composable

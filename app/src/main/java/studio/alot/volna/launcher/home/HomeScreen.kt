@@ -1506,9 +1506,10 @@ private fun CompactFlagshipHome(
     }
     val effectiveCompactIconSize = config.home.iconSize.coerceIn(36, maxCompactIconDp)
 
+    val compactBlurTable = studio.alot.volna.launcher.theme.rememberQuantizedBlurEffectTable(maxBlurDp = 14)
     val compactAlphabetBlur by animateDpAsState(
-        targetValue = if (alphabetPopupOpen) 20.dp else 0.dp,
-        animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 500f),
+        targetValue = if (alphabetPopupOpen) 14.dp else 0.dp,
+        animationSpec = waveSpring(dampingRatio = 1.0f, stiffness = 520f),
         label = "compactAlphabetBlur",
     )
     val compactAlphabetRecede by animateFloatAsState(
@@ -1540,12 +1541,8 @@ private fun CompactFlagshipHome(
                 cameraDistance = 16f * this.density
                 rotationY = -dir * 2.4f * compactAlphabetRecede
                 rotationX = 1.6f * compactQaPullProg01
-                val blurPx = (compactAlphabetBlur + (12f * compactQaPullProg01).dp).toPx()
-                renderEffect = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && blurPx > 0.45f) {
-                    androidx.compose.ui.graphics.BlurEffect(blurPx, blurPx, androidx.compose.ui.graphics.TileMode.Clamp)
-                } else {
-                    null
-                }
+                val totalBlurDp = compactAlphabetBlur.value + (10f * compactQaPullProg01)
+                renderEffect = studio.alot.volna.launcher.theme.resolveQuantizedBlurEffect(compactBlurTable, totalBlurDp)
             }
             .padding(start = compactStartPad, end = compactEndPad),
         horizontalAlignment = Alignment.CenterHorizontally,
