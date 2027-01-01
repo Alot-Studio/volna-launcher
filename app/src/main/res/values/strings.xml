@@ -918,4 +918,7 @@
     <string name="spam_swipe_all_kind_fmt">All “%1$s”</string>
     <string name="spam_swipe_undo_bar_fmt">Moved to Spam Filter: %1$s</string>
     <string name="spam_swipe_undo_btn">Undo</string>
+    <string name="contact_search_enable_title">Calls &amp; messengers by name</string>
+    <string name="contact_search_enable_sub">Allow Contacts access to call and open chats in Telegram, WhatsApp, and MAX right from search.</string>
+    <string name="contact_search_enable_btn">Connect</string>
 </resources>

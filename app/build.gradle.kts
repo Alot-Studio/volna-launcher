@@ -98,8 +98,8 @@ android {
         applicationId = "studio.alot.volna.launcher"
         minSdk = 26
         targetSdk = 36
-        versionCode = 153
-        versionName = "1.0.4"
+        versionCode = 154
+        versionName = "1.0.5"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

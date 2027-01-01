@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -121,6 +122,12 @@ import studio.alot.volna.launcher.core.PreIndexedCandidate
 import studio.alot.volna.launcher.core.Profiles
 import studio.alot.volna.launcher.core.RuEnSearchMatcher
 import studio.alot.volna.launcher.core.Shortcuts
+import studio.alot.volna.launcher.core.ContactResolver
+import studio.alot.volna.launcher.core.SearchableContact
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.ContactsContract
 import studio.alot.volna.launcher.core.SpecularSensorController
 import studio.alot.volna.launcher.core.Speech
 import studio.alot.volna.launcher.core.SystemGestureExecutor
@@ -374,6 +381,64 @@ fun HomeScreen(
                     items = allSc,
                     originalLabel = { Shortcuts.label(it) },
                     packageName = { it.`package` },
+                )
+            }
+        }
+    }
+
+    var contactsPermGranted by remember {
+        mutableStateOf(ContactResolver.hasContactsPermission(context))
+    }
+    var contactsChangeEpoch by remember { mutableIntStateOf(0) }
+    LaunchedEffect(resumes) {
+        contactsPermGranted = ContactResolver.hasContactsPermission(context)
+    }
+    DisposableEffect(context, contactsPermGranted) {
+        if (!contactsPermGranted) {
+            onDispose { }
+        } else {
+            val mainHandler = Handler(Looper.getMainLooper())
+            var pendingBump: Runnable? = null
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    pendingBump?.let { mainHandler.removeCallbacks(it) }
+                    val r = Runnable { contactsChangeEpoch++ }
+                    pendingBump = r
+                    mainHandler.postDelayed(r, 450L)
+                }
+            }
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    true,
+                    observer,
+                )
+            }
+            onDispose {
+                pendingBump?.let { mainHandler.removeCallbacks(it) }
+                runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+
+    val preIndexedContacts by produceState<List<PreIndexedCandidate<SearchableContact>>>(
+        initialValue = emptyList(),
+        contactsPermGranted,
+        contactsChangeEpoch,
+        resumes,
+        waveState.customNames,
+    ) {
+        value = if (!contactsPermGranted) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                val contacts = ContactResolver.loadSearchableContacts(context, waveState.customNames)
+                RuEnSearchMatcher.preIndex(
+                    items = contacts,
+                    originalLabel = { it.displayName },
+                    customLabel = { c ->
+                        c.phones.joinToString(" ") { p -> p.digitsWithoutPlus }.takeIf { it.isNotBlank() }
+                    },
                 )
             }
         }
@@ -1039,6 +1104,12 @@ fun HomeScreen(
                 WaveUniversalSearchOverlay(
                     preIndexedApps = preIndexedApps,
                     preIndexedShortcuts = preIndexedShortcuts,
+                    preIndexedContacts = preIndexedContacts,
+                    contactsPermissionGranted = contactsPermGranted,
+                    onContactsPermissionChanged = { granted ->
+                        contactsPermGranted = granted || ContactResolver.hasContactsPermission(context)
+                        if (contactsPermGranted) contactsChangeEpoch++
+                    },
                     appsByPackage = appsByPackage,
                     recentlyOpenedApps = recentlyOpenedForSearch,
                     newlyInstalledApps = newlyInstalledForSearch,

@@ -1467,6 +1467,107 @@ object ExternalRouters {
         }
     }
 
+    fun openContactCardUri(context: Context, lookupUri: Uri?, fallbackPhone: NormalizedPhone?) {
+        HapticsEngine.stage1Snap(context)
+        if (lookupUri != null) {
+            val viewIntent = Intent(Intent.ACTION_VIEW, lookupUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(viewIntent) }.isSuccess) return
+        }
+        if (fallbackPhone != null) {
+            openOrSaveContact(context, fallbackPhone, null)
+        }
+    }
+
+    fun openContactMessengerAccount(
+        context: Context,
+        account: ContactMessengerAccount,
+        fallbackPhone: NormalizedPhone?,
+    ) {
+        HapticsEngine.stage1Snap(context)
+        val uri = account.dataUri
+        val targeted = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, account.mimeType)
+            setPackage(account.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(targeted) }.isSuccess) return
+
+        val untargeted = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, account.mimeType)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(untargeted) }.isSuccess) return
+
+        if (fallbackPhone != null) {
+            openPhoneInMessengerTarget(
+                context = context,
+                target = PhoneMessengerTarget(
+                    id = account.packageName,
+                    label = account.appLabel,
+                    packageName = account.packageName,
+                    brandColorArgb = account.brandColorArgb,
+                    testTag = "contact-msg-${account.packageName}",
+                ),
+                phone = fallbackPhone,
+            )
+        }
+    }
+
+    /**
+     * Resolves all phone-addressable messengers available on this device for Contact Search cards:
+     * - If the user explicitly customized Phone Hub messengers, respects their exact list.
+     * - Otherwise automatically surfaces ALL installed phone-deep-linkable messengers (`MAX`, primary `Telegram`,
+     *   `WhatsApp` or `WA Business`, `Viber`, and `Signal`) so the user can reach a contact in any installed messenger!
+     */
+    fun resolveContactSearchMessengerTargets(
+        selectedPackages: List<String>,
+        customized: Boolean,
+        isPackageInstalled: (String) -> Boolean,
+        appLabelResolver: (String) -> String,
+    ): List<PhoneMessengerTarget> {
+        if (customized) {
+            return resolvePhoneMessengerTargets(selectedPackages, true, isPackageInstalled, appLabelResolver)
+        }
+        val auto = ArrayList<PhoneMessengerTarget>(5)
+        if (isPackageInstalled(PKG_MAX)) {
+            auto.add(PhoneMessengerTarget("max", appLabelResolver(PKG_MAX).ifBlank { "MAX" }, PKG_MAX, 0xFFB39DDBL, "phone-hub-max"))
+        }
+        val tgPkg = TELEGRAM_PACKAGES.firstOrNull(isPackageInstalled)
+        if (tgPkg != null) {
+            auto.add(PhoneMessengerTarget("telegram", appLabelResolver(tgPkg).ifBlank { "Telegram" }, tgPkg, 0xFF4FC3F7L, "phone-hub-telegram"))
+        }
+        if (isPackageInstalled("com.whatsapp")) {
+            auto.add(PhoneMessengerTarget("whatsapp", appLabelResolver("com.whatsapp").ifBlank { "WhatsApp" }, "com.whatsapp", 0xFF66BB6AL, "phone-hub-whatsapp"))
+        } else if (isPackageInstalled("com.whatsapp.w4b")) {
+            auto.add(PhoneMessengerTarget("whatsapp_business", appLabelResolver("com.whatsapp.w4b").ifBlank { "WA Business" }, "com.whatsapp.w4b", 0xFF26A69AL, "phone-hub-wa-business"))
+        }
+        if (isPackageInstalled("com.viber.voip")) {
+            auto.add(PhoneMessengerTarget("viber", appLabelResolver("com.viber.voip").ifBlank { "Viber" }, "com.viber.voip", 0xFF9575CDL, "phone-hub-viber"))
+        }
+        if (isPackageInstalled("org.thoughtcrime.securesms")) {
+            auto.add(PhoneMessengerTarget("signal", appLabelResolver("org.thoughtcrime.securesms").ifBlank { "Signal" }, "org.thoughtcrime.securesms", 0xFF5C85FFL, "phone-hub-signal"))
+        }
+        return auto
+    }
+
+    fun detectContactSearchMessengers(
+        context: Context,
+        selectedPackages: List<String>,
+        customized: Boolean,
+        customNames: Map<String, String> = emptyMap(),
+    ): List<PhoneMessengerTarget> {
+        val pm = context.packageManager
+        return resolveContactSearchMessengerTargets(
+            selectedPackages = selectedPackages,
+            customized = customized,
+            isPackageInstalled = { pkg -> runCatching { pm.getPackageInfo(pkg, 0) != null }.getOrDefault(false) },
+            appLabelResolver = { pkg ->
+                customNames[pkg]?.takeIf { it.isNotBlank() }
+                    ?: runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault("")
+            },
+        )
+    }
+
     fun openPhoneInMessengerTarget(context: Context, target: PhoneMessengerTarget, phone: NormalizedPhone) {
         val pkg = target.packageName
         when {

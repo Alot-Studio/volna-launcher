@@ -167,6 +167,12 @@ import studio.alot.volna.launcher.core.LauncherConfig
 import studio.alot.volna.launcher.core.LocalVolnaPosture
 import studio.alot.volna.launcher.core.PreIndexedCandidate
 import studio.alot.volna.launcher.core.ResolvedContact
+import android.provider.Telephony
+import androidx.compose.ui.layout.ContentScale
+import studio.alot.volna.launcher.core.ContactMessengerAccount
+import studio.alot.volna.launcher.core.NormalizedPhone
+import studio.alot.volna.launcher.core.PhoneMessengerTarget
+import studio.alot.volna.launcher.core.SearchableContact
 import studio.alot.volna.launcher.core.RuEnSearchMatcher
 import studio.alot.volna.launcher.core.Shortcuts
 import studio.alot.volna.launcher.core.WaveStateRepository
@@ -765,6 +771,9 @@ fun computeSearchInitialWindowSize(
 fun WaveUniversalSearchOverlay(
     preIndexedApps: List<PreIndexedCandidate<AppEntry>>,
     preIndexedShortcuts: List<PreIndexedCandidate<ShortcutInfo>>,
+    preIndexedContacts: List<PreIndexedCandidate<SearchableContact>> = emptyList(),
+    contactsPermissionGranted: Boolean = false,
+    onContactsPermissionChanged: (Boolean) -> Unit = {},
     appsByPackage: Map<String, AppEntry>,
     recentlyOpenedApps: List<AppEntry>,
     newlyInstalledApps: List<AppEntry>,
@@ -1247,12 +1256,107 @@ fun WaveUniversalSearchOverlay(
         if (count == rankedApps.size) rankedApps else rankedApps.subList(0, count)
     }
 
-    val rankedShortcuts = remember(preIndexedShortcuts, flatQuery) {
+    val requestContactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onContactsPermissionChanged(granted)
+    }
+    var contactsBannerDismissedInSession by remember { mutableStateOf(false) }
+
+    val defaultSmsPkg = remember(context) {
+        runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull()
+    }
+    val smsPackagesSet = remember(defaultSmsPkg) {
+        buildSet {
+            defaultSmsPkg?.takeIf { it.isNotBlank() }?.let { add(it) }
+            add("com.google.android.apps.messaging")
+            add("com.android.mms")
+            add("com.samsung.android.messaging")
+        }
+    }
+
+    val rawMatchedShortcuts = remember(preIndexedShortcuts, flatQuery) {
         if (flatQuery.length < 2) {
             emptyList()
         } else {
-            RuEnSearchMatcher.rankPreIndexed(preIndexedShortcuts, flatQuery).take(5).map { it.item }
+            RuEnSearchMatcher.rankPreIndexed(preIndexedShortcuts, flatQuery).take(12).map { it.item }
         }
+    }
+
+    val rankedContacts = remember(preIndexedContacts, flatQuery, parsedPhone, stickyCmd, mathAnswer, parsedUrl, parsedEmail, parsedBankCard) {
+        if (
+            flatQuery.length < 2 ||
+            parsedPhone != null ||
+            stickyCmd != null ||
+            mathAnswer != null ||
+            parsedUrl != null ||
+            parsedEmail != null ||
+            parsedBankCard != null
+        ) {
+            emptyList()
+        } else {
+            val byName = RuEnSearchMatcher.rankPreIndexed(preIndexedContacts, flatQuery)
+                .sortedWith(
+                    compareByDescending<studio.alot.volna.launcher.core.RankedAppMatch<SearchableContact>> { it.score }
+                        .thenByDescending { it.item.starred },
+                )
+                .map { it.item }
+
+            val queryDigits = flatQuery.filter { it.isDigit() }
+            val byPartialDigits = if (queryDigits.length in 3..9) {
+                preIndexedContacts.asSequence()
+                    .map { it.item }
+                    .filter { c -> c.phones.any { p -> p.digitsWithoutPlus.contains(queryDigits) } }
+                    .toList()
+            } else {
+                emptyList()
+            }
+            (byName + byPartialDigits).distinctBy { it.contactId }.take(4)
+        }
+    }
+
+    val shortcutsByContactId = remember(rankedContacts, rawMatchedShortcuts) {
+        if (rankedContacts.isEmpty() || rawMatchedShortcuts.isEmpty()) {
+            emptyMap()
+        } else {
+            val firstWordCounts = HashMap<String, Int>()
+            for (c in rankedContacts) {
+                val fw = RuEnSearchMatcher.normalizePlain(c.displayName)
+                    .split(Regex("[^a-zа-я0-9]+"))
+                    .firstOrNull { it.isNotEmpty() }
+                if (!fw.isNullOrEmpty()) {
+                    firstWordCounts[fw] = (firstWordCounts[fw] ?: 0) + 1
+                }
+            }
+            buildMap<Long, List<ShortcutInfo>> {
+                for (contact in rankedContacts) {
+                    val fw = RuEnSearchMatcher.normalizePlain(contact.displayName)
+                        .split(Regex("[^a-zа-я0-9]+"))
+                        .firstOrNull { it.isNotEmpty() }
+                    val uniqueFirst = fw != null && (firstWordCounts[fw] ?: 0) == 1
+                    val matching = rawMatchedShortcuts.filter { sc ->
+                        ContactResolver.doesShortcutLabelMatchContact(
+                            shortcutLabel = Shortcuts.label(sc),
+                            contactName = contact.displayName,
+                            uniqueFirstTokenAmongMatches = uniqueFirst,
+                        )
+                    }
+                    if (matching.isNotEmpty()) {
+                        put(contact.contactId, matching)
+                    }
+                }
+            }
+        }
+    }
+
+    val absorbedShortcutKeys = remember(shortcutsByContactId) {
+        shortcutsByContactId.values.flatten().map { "${it.`package`}/${it.id}" }.toSet()
+    }
+
+    val rankedShortcuts = remember(rawMatchedShortcuts, absorbedShortcutKeys) {
+        rawMatchedShortcuts
+            .filter { "${it.`package`}/${it.id}" !in absorbedShortcutKeys }
+            .take(5)
     }
 
     val iconPx40 = remember(density) { with(density) { 40.dp.roundToPx() } }
@@ -2272,6 +2376,55 @@ fun WaveUniversalSearchOverlay(
                 }
             }
 
+            if (
+                !contactsPermissionGranted &&
+                flatQuery.length >= 2 &&
+                parsedPhone == null &&
+                stickyCmd == null &&
+                mathAnswer == null &&
+                parsedUrl == null &&
+                parsedEmail == null &&
+                parsedSocialHandle == null &&
+                parsedBankCard == null &&
+                (!contactsBannerDismissedInSession || rankedShortcuts.isNotEmpty())
+            ) {
+                item(key = "enable_contact_search_banner", contentType = "contact_perm") {
+                    WaveEnableContactSearchCard(
+                        accent = accent,
+                        primaryText = primaryText,
+                        showDismiss = rankedShortcuts.isEmpty(),
+                        onConnect = {
+                            HapticsEngine.stage1Snap(context)
+                            requestContactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        },
+                        onDismiss = {
+                            contactsBannerDismissedInSession = true
+                        },
+                    )
+                }
+            }
+
+            items(
+                items = rankedContacts,
+                key = { "contact_${it.contactId}" },
+                contentType = { "contact_card" },
+            ) { matchedContact ->
+                WaveContactSearchCard(
+                    contact = matchedContact,
+                    matchedPersonShortcuts = shortcutsByContactId[matchedContact.contactId].orEmpty(),
+                    smsPackages = smsPackagesSet,
+                    appsByPackage = appsByPackage,
+                    customNames = customNames,
+                    iconPx24 = iconPx24,
+                    accent = accent,
+                    primaryText = primaryText,
+                    onActionCommitted = {
+                        if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
+                        completeSearchActionAndClose()
+                    },
+                )
+            }
+
             items(
                 items = rankedShortcuts,
                 key = { "sc_${it.`package`}_${it.id}" },
@@ -2904,6 +3057,17 @@ fun WaveUniversalSearchOverlay(
                                                         ExternalRouters.openDeepLinkInApp(context, deepApp, parsedUrl.url)
                                                     } else {
                                                         ExternalRouters.openUrlNormally(context, parsedUrl.url)
+                                                    }
+                                                    closeOverlay()
+                                                }
+                                                rankedApps.isEmpty() && rankedContacts.isNotEmpty() -> {
+                                                    val topContact = rankedContacts.first()
+                                                    if (flatQuery.length >= 2) WaveStateRepository.recordSearchQuery(context, flatQuery)
+                                                    val phoneToDial = topContact.primaryPhone
+                                                    if (phoneToDial != null) {
+                                                        ExternalRouters.dialPhone(context, phoneToDial)
+                                                    } else {
+                                                        ExternalRouters.openContactCardUri(context, topContact.lookupUri, null)
                                                     }
                                                     closeOverlay()
                                                 }
@@ -3561,4 +3725,465 @@ private fun WaveIconSkeletonBox(
             .background(fill)
             .border(0.75.dp, accent.copy(alpha = 0.16f), shape),
     )
+}
+
+private sealed interface UnifiedContactMessengerAction {
+    val key: String
+    val label: String
+    val packageName: String?
+    val tintColor: Color
+    val verifiedAccount: Boolean
+
+    data class DirectShortcut(
+        override val key: String,
+        override val label: String,
+        override val packageName: String,
+        override val tintColor: Color,
+        val shortcut: ShortcutInfo,
+    ) : UnifiedContactMessengerAction {
+        override val verifiedAccount: Boolean = true
+    }
+
+    data class SyncedAccount(
+        override val key: String,
+        override val label: String,
+        val account: ContactMessengerAccount,
+    ) : UnifiedContactMessengerAction {
+        override val packageName: String = account.packageName
+        override val tintColor: Color = Color(account.brandColorArgb)
+        override val verifiedAccount: Boolean = true
+    }
+
+    data class PhoneDeepLink(
+        override val key: String,
+        val target: PhoneMessengerTarget,
+    ) : UnifiedContactMessengerAction {
+        override val label: String = target.label
+        override val packageName: String? = target.packageName
+        override val tintColor: Color = Color(target.brandColorArgb)
+        override val verifiedAccount: Boolean = false
+    }
+}
+
+@Composable
+private fun WaveEnableContactSearchCard(
+    accent: Color,
+    primaryText: Color,
+    showDismiss: Boolean,
+    onConnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .specularGlass(shape, accentTint = accent, fillAlpha = 0.68f, cornerRadiusDp = 16.dp)
+            .clickable(onClick = onConnect)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("enable-contact-search-card"),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF22C55E).copy(alpha = 0.18f))
+                .border(0.85.dp, Color(0xFF22C55E).copy(alpha = 0.44f), CircleShape),
+        ) {
+            PhoneVectorGlyph(size = 16.dp, color = Color(0xFF4ADE80))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.contact_search_enable_title),
+                color = primaryText,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.contact_search_enable_sub),
+                color = MutedFrostText,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        VolnaCompactActionPill(
+            label = stringResource(R.string.contact_search_enable_btn),
+            tint = accent,
+            prominent = true,
+            onClick = onConnect,
+            modifier = Modifier.testTag("enable-contact-search-btn"),
+        )
+        if (showDismiss) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+            ) {
+                CloseGlyph(size = 8.5.dp, color = MutedFrostText)
+            }
+        }
+    }
+}
+
+/**
+ * Unified Specular-Glass Contact Hub Card in Universal Search:
+ * - Combines 1-tap Call (`Позвонить`), SMS / matched `Сообщения` thread, synced `ContactsContract.Data` messenger
+ *   profiles (`Telegram`, `WhatsApp`, `VK`, `MAX`, `Viber`, `Signal`), matched dynamic conversation shortcuts
+ *   (e.g. `VK` chat shortcut + borrowed avatar photo), and installed phone-number messenger deep links!
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WaveContactSearchCard(
+    contact: SearchableContact,
+    matchedPersonShortcuts: List<ShortcutInfo>,
+    smsPackages: Set<String>,
+    appsByPackage: Map<String, AppEntry>,
+    customNames: Map<String, String>,
+    iconPx24: Int,
+    accent: Color,
+    primaryText: Color,
+    onActionCommitted: () -> Unit,
+) {
+    val context = LocalContext.current
+    val waveState by WaveStateRepository.state.collectAsState()
+    var selectedPhoneIdx by remember(contact.contactId) { mutableIntStateOf(0) }
+    val activePhone = contact.phones.getOrNull(selectedPhoneIdx) ?: contact.primaryPhone
+    val canCall = activePhone != null && "call" in waveState.phoneSystemActions
+
+    val directSmsShortcut = remember(matchedPersonShortcuts, smsPackages) {
+        matchedPersonShortcuts.firstOrNull { it.`package` in smsPackages }
+    }
+    val nonSmsShortcuts = remember(matchedPersonShortcuts, smsPackages) {
+        matchedPersonShortcuts.filter { it.`package` !in smsPackages }
+    }
+
+    var avatarBmp by remember(contact.contactId, contact.photoThumbnailUri, nonSmsShortcuts) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(contact.contactId, contact.photoThumbnailUri, nonSmsShortcuts) {
+        avatarBmp = withContext(Dispatchers.IO) {
+            ContactResolver.loadAvatarThumbnail(context, contact.photoThumbnailUri)
+                ?: nonSmsShortcuts.firstNotNullOfOrNull { sc -> Shortcuts.icon(context, sc, 96) }
+        }
+    }
+
+    val installedPhoneMessengers by produceState<List<PhoneMessengerTarget>>(
+        initialValue = emptyList(),
+        waveState.phoneMessengerPackages,
+        waveState.phoneAppsCustomized,
+        customNames,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            ExternalRouters.detectContactSearchMessengers(
+                context = context,
+                selectedPackages = waveState.phoneMessengerPackages,
+                customized = waveState.phoneAppsCustomized,
+                customNames = customNames,
+            )
+        }
+    }
+
+    val unifiedMessengers = remember(
+        nonSmsShortcuts,
+        contact.messengerAccounts,
+        installedPhoneMessengers,
+        activePhone,
+        appsByPackage,
+        customNames,
+    ) {
+        val seenPkgs = HashSet<String>()
+        val actions = ArrayList<UnifiedContactMessengerAction>()
+
+        // 1. Direct matched OS conversation shortcuts (e.g. "Джихад · VK")
+        for (sc in nonSmsShortcuts) {
+            val pkg = sc.`package`
+            if (!seenPkgs.add(pkg.lowercase())) continue
+            val parentApp = appsByPackage[pkg]
+            val appLbl = parentApp?.let { customNames[it.packageName]?.takeIf { n -> n.isNotBlank() } ?: it.label }
+                ?: pkg.substringAfterLast('.')
+            val brandColor = when {
+                pkg == "com.vkontakte.android" || pkg == "com.vk.im" -> Color(0xFF42A5F5)
+                pkg == "ru.oneme.app" -> Color(0xFFB39DDB)
+                "whatsapp" in pkg -> Color(0xFF66BB6A)
+                "telegram" in pkg || "challegram" in pkg || "nekogram" in pkg || "ayugram" in pkg -> Color(0xFF4FC3F7)
+                pkg == "com.viber.voip" -> Color(0xFF9575CD)
+                pkg == "org.thoughtcrime.securesms" -> Color(0xFF5C85FF)
+                else -> accent
+            }
+            actions.add(
+                UnifiedContactMessengerAction.DirectShortcut(
+                    key = "sc_$pkg",
+                    label = appLbl,
+                    packageName = pkg,
+                    tintColor = brandColor,
+                    shortcut = sc,
+                ),
+            )
+        }
+
+        // 2. Synced ContactsContract.Data messenger profiles (Telegram user_id, WhatsApp JID, VK profile, Viber, Signal)
+        for (acc in contact.messengerAccounts) {
+            val pkg = acc.packageName
+            if (!seenPkgs.add(pkg.lowercase())) continue
+            val lbl = customNames[pkg]?.takeIf { it.isNotBlank() } ?: acc.appLabel
+            actions.add(
+                UnifiedContactMessengerAction.SyncedAccount(
+                    key = "acc_${acc.dataId}",
+                    label = lbl,
+                    account = acc,
+                ),
+            )
+        }
+
+        // 3. Installed phone-number deep-linkable messengers (MAX, Telegram, WhatsApp, Viber, Signal)
+        val hasFullPhone = activePhone != null && activePhone.digitsWithoutPlus.length >= 10
+        if (hasFullPhone) {
+            for (target in installedPhoneMessengers) {
+                val pkgKey = (target.packageName ?: target.id).lowercase()
+                if (!seenPkgs.add(pkgKey)) continue
+                actions.add(
+                    UnifiedContactMessengerAction.PhoneDeepLink(
+                        key = "dl_$pkgKey",
+                        target = target,
+                    ),
+                )
+            }
+        }
+        actions
+    }
+
+    val shape = RoundedCornerShape(18.dp)
+    val callEmerald = Color(0xFF22C55E)
+    val callIconGreen = Color(0xFF86EFAC)
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .specularGlass(shape, accentTint = accent, fillAlpha = 0.72f, cornerRadiusDp = 18.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("search-contact-card-${contact.contactId}"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable {
+                        ExternalRouters.openContactCardUri(context, contact.lookupUri, activePhone)
+                        onActionCommitted()
+                    },
+            ) {
+                if (avatarBmp != null) {
+                    Image(
+                        bitmap = avatarBmp!!,
+                        contentDescription = contact.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .border(0.85.dp, accent.copy(alpha = 0.36f), CircleShape),
+                    )
+                } else {
+                    val monogram = contact.displayName.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "•"
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.18f))
+                            .border(0.85.dp, accent.copy(alpha = 0.34f), CircleShape),
+                    ) {
+                        Text(
+                            text = monogram,
+                            color = accent,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = contact.displayName,
+                        color = primaryText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (activePhone != null) {
+                        Text(
+                            text = activePhone.displayFormatted,
+                            color = MutedFrostText,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (canCall && activePhone != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(callEmerald.copy(alpha = 0.20f))
+                        .border(1.dp, callEmerald.copy(alpha = 0.54f), CircleShape)
+                        .clickable {
+                            ExternalRouters.dialPhone(context, activePhone)
+                            onActionCommitted()
+                        }
+                        .testTag("contact-quick-call-btn"),
+                ) {
+                    PhoneVectorGlyph(size = 16.dp, color = callIconGreen)
+                }
+            }
+        }
+
+        if (contact.phones.size > 1) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                contact.phones.forEachIndexed { idx, ph ->
+                    val isSel = idx == selectedPhoneIdx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSel) accent.copy(alpha = 0.20f) else primaryText.copy(alpha = 0.06f))
+                            .border(
+                                width = 0.75.dp,
+                                color = if (isSel) accent.copy(alpha = 0.52f) else primaryText.copy(alpha = 0.10f),
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .clickable {
+                                HapticsEngine.stage1Snap(context)
+                                selectedPhoneIdx = idx
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                    ) {
+                        Text(
+                            text = ph.displayFormatted,
+                            color = if (isSel) primaryText else MutedFrostText,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.5.dp),
+        ) {
+            if (canCall && activePhone != null) {
+                VolnaCompactActionPill(
+                    label = stringResource(R.string.phone_call),
+                    tint = Color(0xFF4ADE80),
+                    prominent = true,
+                    onClick = {
+                        ExternalRouters.dialPhone(context, activePhone)
+                        onActionCommitted()
+                    },
+                    modifier = Modifier.testTag("contact-card-call"),
+                    leadingGlyph = { PhoneVectorGlyph(size = 13.5.dp, color = callIconGreen) },
+                )
+            }
+
+            if ("sms" in waveState.phoneSystemActions && (activePhone != null || directSmsShortcut != null)) {
+                val smsApp = directSmsShortcut?.let { appsByPackage[it.`package`] }
+                val smsAppBmp = smsApp?.let { rememberAppIcon(it, iconPx24) }
+                val smsLabel = if (directSmsShortcut != null && smsApp != null) {
+                    customNames[smsApp.packageName]?.takeIf { it.isNotBlank() } ?: smsApp.label
+                } else {
+                    stringResource(R.string.phone_sms)
+                }
+                VolnaCompactActionPill(
+                    label = smsLabel,
+                    tint = Color(0xFF60A5FA),
+                    prominent = directSmsShortcut != null,
+                    onClick = {
+                        if (directSmsShortcut != null) {
+                            HapticsEngine.stage1Snap(context)
+                            Shortcuts.start(context, directSmsShortcut)
+                        } else if (activePhone != null) {
+                            ExternalRouters.sendSms(context, activePhone)
+                        }
+                        onActionCommitted()
+                    },
+                    modifier = Modifier.testTag("contact-card-sms"),
+                    leadingGlyph = {
+                        if (smsAppBmp != null) {
+                            Image(
+                                bitmap = smsAppBmp,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
+                            )
+                        } else {
+                            SmsVectorGlyph(size = 13.5.dp, color = Color(0xFF93C5FD))
+                        }
+                    },
+                )
+            }
+
+            unifiedMessengers.forEach { action ->
+                val appEntry = action.packageName?.let { appsByPackage[it] }
+                val iconBmp = appEntry?.let { rememberAppIcon(it, iconPx24) }
+                VolnaCompactActionPill(
+                    label = action.label,
+                    tint = action.tintColor,
+                    prominent = action.verifiedAccount,
+                    onClick = {
+                        when (action) {
+                            is UnifiedContactMessengerAction.DirectShortcut -> {
+                                HapticsEngine.stage1Snap(context)
+                                Shortcuts.start(context, action.shortcut)
+                            }
+                            is UnifiedContactMessengerAction.SyncedAccount -> {
+                                ExternalRouters.openContactMessengerAccount(context, action.account, activePhone)
+                            }
+                            is UnifiedContactMessengerAction.PhoneDeepLink -> {
+                                if (activePhone != null) {
+                                    ExternalRouters.openPhoneInMessengerTarget(context, action.target, activePhone)
+                                }
+                            }
+                        }
+                        onActionCommitted()
+                    },
+                    modifier = Modifier.testTag("contact-card-msg-${action.key}"),
+                    leadingGlyph = {
+                        if (iconBmp != null) {
+                            Image(
+                                bitmap = iconBmp,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)),
+                            )
+                        } else {
+                            SendPlaneVectorGlyph(size = 13.dp, color = action.tintColor)
+                        }
+                    },
+                )
+            }
+        }
+    }
 }

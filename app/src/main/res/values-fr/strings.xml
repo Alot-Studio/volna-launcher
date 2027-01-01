@@ -917,4 +917,7 @@
     <string name="spam_swipe_all_kind_fmt">Tout « %1$s »</string>
     <string name="spam_swipe_undo_bar_fmt">Dans l’anti-spam : %1$s</string>
     <string name="spam_swipe_undo_btn">Annuler</string>
+    <string name="contact_search_enable_title">Appels et messageries par nom</string>
+    <string name="contact_search_enable_sub">Autorisez l’accès aux contacts pour appeler et ouvrir Telegram, WhatsApp et MAX depuis la recherche.</string>
+    <string name="contact_search_enable_btn">Activer</string>
 </resources>

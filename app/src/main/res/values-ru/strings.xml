@@ -921,4 +921,7 @@
     <string name="spam_swipe_all_kind_fmt">Все «%1$s»</string>
     <string name="spam_swipe_undo_bar_fmt">В спам-фильтре: %1$s</string>
     <string name="spam_swipe_undo_btn">Отменить</string>
+    <string name="contact_search_enable_title">Звонки и мессенджеры по имени</string>
+    <string name="contact_search_enable_sub">Разрешите доступ к контактам, чтобы сразу звонить и открывать чаты в Telegram, WhatsApp и MAX.</string>
+    <string name="contact_search_enable_btn">Подключить</string>
 </resources>

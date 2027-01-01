@@ -175,6 +175,9 @@
         <package android:name="com.reddit.frontpage" />
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.viber.voip" />
+        <package android:name="org.thoughtcrime.securesms" />
+        <package android:name="com.yandex.messenger" />
         <package android:name="org.mozilla.firefox" />
         <package android:name="org.mozilla.fenix" />
         <package android:name="org.mozilla.firefox_beta" />
